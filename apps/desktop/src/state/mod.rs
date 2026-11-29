@@ -3080,8 +3080,10 @@ impl State {
         let mut wanted: Vec<String> = shown.iter().filter(|url| self.gifs.wants(url, now)).cloned().collect();
         self.gifs.show(shown, self.window_focused);
         wanted.sort_unstable();
-        // One shown before (a chat opened again) plays from its kept file at once.
+        // One shown before (a chat opened again) plays from its kept file at once, as does one
+        // stopped to make room, once there is room again.
         wanted.retain(|url| !self.gifs.reuse(url));
+        self.gifs.resume_stopped();
         for url in wanted {
             let request = self.dispatch(Command::FetchGif { url: url.clone() }, Purpose::Gif(url.clone()));
             self.gifs.fetching(&url, request);

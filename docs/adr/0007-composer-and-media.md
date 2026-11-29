@@ -552,7 +552,8 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
   - Past 128 MiB of frames across them, those off screen are forgotten, the one shown longest
     ago first, and fetched again if they come back; those on screen keep theirs. Each frame is
     still copied into the picture as it shows: Rune's `Pixels::set` takes an owned buffer.
-  - One stopped to make room is marked, not forgotten, so it isn't refetched while shown.
+  - One stopped to make room is marked, not forgotten, so it isn't refetched while shown; it
+    plays again from its kept file once there is room (`GifCache::resume_stopped`).
   - GIFs of timelines no longer shown, or all with linked GIFs off, are let go; a download
     finishing after that is dropped, not played. Their downloaded files stay, up to 32 MiB per
     cache, the latest started kept longest (`GifCache::reuse`), so a chat opened again plays its

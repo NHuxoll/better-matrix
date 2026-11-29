@@ -9,7 +9,7 @@ use super::components::{icon_button, media_avatar, when};
 use super::icons;
 use super::overview::room_mark;
 use super::theme::{Palette, font};
-use crate::i18n::t;
+use crate::i18n::{t, tf};
 use crate::state::{AccountData, State};
 
 /// The drafts this page lists: those of rooms the account is still in.
@@ -73,7 +73,7 @@ fn draft_row(s: &State, draft: &KeptDraft, room: &RoomSummary, p: &Palette) -> E
         .w_full()
         .gap(6.0)
         .center_y()
-        .child(text(name.into_owned()).font(font::BODY_STRONG).color(p.text).shrink().truncate())
+        .child(text(name.clone().into_owned()).font(font::BODY_STRONG).color(p.text).shrink().truncate())
         .children(draft.key.thread.as_ref().map(|_| {
             row()
                 .gap(4.0)
@@ -98,7 +98,7 @@ fn draft_row(s: &State, draft: &KeptDraft, room: &RoomSummary, p: &Palette) -> E
         .role("button")
         .cursor(rune::Cursor::Pointer)
         .focusable(true)
-        .label(t!("drafts.open"))
+        .label(tf!("drafts.open", room = name))
         .on_press_tx(crate::state::navigate(move |s| s.open_draft(&open)))
         .child(mark)
         .child(
@@ -109,6 +109,7 @@ fn draft_row(s: &State, draft: &KeptDraft, room: &RoomSummary, p: &Palette) -> E
         .child(
             icon_button(&icons::TRASH, t!("drafts.discard"), false, p.text_muted, p)
                 .key(format!("draft-discard-{id}"))
+                .label(tf!("drafts.discard_in", room = name))
                 .help(t!("drafts.discard"))
                 .on_press(move |s: &mut State| s.ask_to_discard_draft(&discard)),
         )

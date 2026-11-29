@@ -351,6 +351,26 @@ impl GifCache {
         true
     }
 
+    /// Plays again, from their kept files, the GIFs on screen stopped to make room, while there
+    /// is room for them now (other chats' GIFs let go since).
+    pub fn resume_stopped(&mut self) {
+        let stopped: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|(url, entry)| matches!(entry, Entry::Stopped) && self.on_screen.contains(*url))
+            .map(|(url, _)| url.clone())
+            .collect();
+        for url in stopped {
+            if self.playing.len() >= self.max_players {
+                return;
+            }
+            if self.files.iter().any(|(kept, _)| *kept == url) {
+                self.entries.remove(&url);
+                self.reuse(&url);
+            }
+        }
+    }
+
     /// Keeps a downloaded file to play again, as the latest; the oldest go past
     /// [`MAX_FILE_BYTES`].
     fn keep_file(&mut self, url: &str, bytes: &Arc<[u8]>) {
@@ -573,6 +593,21 @@ mod tests {
         gifs.keep_only(&HashSet::new());
         gifs.show(shown(&["a".into()]), true);
         assert!(gifs.reuse("a") && !paused(&gifs, "a"));
+    }
+
+    #[test]
+    fn a_gif_stopped_to_make_room_should_play_again_once_there_is_room() {
+        let mut gifs = GifCache::with_players(1);
+        gifs.show(shown(&["a".into(), "b".into()]), true);
+        for url in ["a", "b"] {
+            gifs.loading(url);
+            gifs.loaded(url.into(), Arc::from(&b"GIF89a"[..]));
+        }
+        assert!(gifs.player("a").is_none(), "a was stopped to make room for b");
+        gifs.keep_only(&shown(&["a".into()]));
+        gifs.show(shown(&["a".into()]), true);
+        gifs.resume_stopped();
+        assert!(gifs.player("a").is_some());
     }
 
     #[test]
