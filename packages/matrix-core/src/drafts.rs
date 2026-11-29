@@ -147,12 +147,19 @@ impl Account {
             }
         }
         let now = crate::engine::now_ms();
-        for room in self.client().joined_rooms().into_iter().filter(|_| !index.scanned) {
+        // Every room the store knows, joined or not: one left here may have been joined again
+        // elsewhere, and its draft shows once this device hears so.
+        for room in self.client().rooms().into_iter().filter(|_| !index.scanned) {
             let key = TimelineKey::room(room.room_id().as_str());
-            if !kept.iter().any(|draft| draft.key == key)
-                && let Some(draft) = self.load_draft(&key).await?
-            {
-                kept.push(KeptDraft { key, draft, updated_ms: now });
+            if kept.iter().any(|draft| draft.key == key) || away.iter().any(|indexed| indexed.key() == key) {
+                continue;
+            }
+            if let Some(draft) = self.load_draft(&key).await? {
+                if room.state() == matrix_sdk::RoomState::Joined {
+                    kept.push(KeptDraft { key, draft, updated_ms: now });
+                } else {
+                    away.push(Indexed { room_id: key.room_id, thread: None, updated_ms: now });
+                }
             }
         }
         let entries: Vec<Indexed> = kept
@@ -407,6 +414,23 @@ mod tests {
         let left = TimelineKey::room("!left:example.org");
         account.save_draft(&left, Some(Draft { body: "Too late".into(), html: None })).await.expect("save");
         assert_eq!(account.drafts().await.expect("list"), Vec::new());
+    }
+
+    #[tokio::test]
+    async fn an_old_draft_in_a_room_the_account_left_should_be_indexed_unlisted() {
+        let server = crate::test_server::Server::new(with_a_left_room);
+        let account = Account::for_test(&server.url()).await;
+        account
+            .client()
+            .sync_once(matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::ZERO))
+            .await
+            .expect("sync");
+        let left = TimelineKey::room("!left:example.org");
+        kept_unindexed(&account, &left, "From before").await;
+        assert_eq!(account.drafts().await.expect("list"), Vec::new());
+        let indexed: Vec<TimelineKey> =
+            account.draft_index().await.expect("index").entries.iter().map(Indexed::key).collect();
+        assert_eq!(indexed, [left]);
     }
 
     #[tokio::test]

@@ -362,13 +362,12 @@ impl GifCache {
             .map(|(url, _)| url.clone())
             .collect();
         stopped.sort_unstable();
+        // Room for as many as there are free players and players off screen: downloads started
+        // now take theirs when they land.
+        let off_screen = self.playing.iter().filter(|playing| !self.on_screen.contains(*playing)).count();
+        let room = self.max_players.saturating_sub(self.playing.len()) + off_screen;
         let mut fetch = Vec::new();
-        for url in stopped {
-            let room = self.playing.len() < self.max_players
-                || self.playing.iter().any(|playing| !self.on_screen.contains(playing));
-            if !room {
-                break;
-            }
+        for url in stopped.into_iter().take(room) {
             self.entries.remove(&url);
             if !self.reuse(&url) {
                 fetch.push(url);
@@ -627,6 +626,21 @@ mod tests {
         gifs.show(shown(&["a".into()]), true);
         gifs.resume_stopped();
         assert!(gifs.player("a").is_some() && gifs.player("b").is_none());
+    }
+
+    #[test]
+    fn stopped_gifs_should_resume_only_as_many_as_there_is_room_for() {
+        let mut gifs = GifCache::with_players(1);
+        gifs.show(shown(&["a".into(), "b".into(), "c".into()]), true);
+        for url in ["a", "b", "c"] {
+            gifs.loading(url);
+            gifs.loaded(url.into(), Arc::from(&b"GIF89a"[..]));
+        }
+        // a and b were stopped for c; c goes, freeing one player for the two of them.
+        gifs.files.clear();
+        gifs.keep_only(&shown(&["a".into(), "b".into()]));
+        gifs.show(shown(&["a".into(), "b".into()]), true);
+        assert_eq!(gifs.resume_stopped(), ["a"]);
     }
 
     #[test]

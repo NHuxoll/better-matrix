@@ -369,8 +369,8 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
   `Command::ListDrafts` answers `Event::Drafts` (`KeptDraft`: where, the draft, when), the one
   written last first, in order with the writes, for joined rooms only; the index is written back
   as listed, so drafts no longer in the store, or of rooms the account no longer knows, leave it,
-  while those of rooms it left stay in it unlisted, for a rejoin. Drafts kept before the index existed join it: each joined room's
-  own at the first listing (once: it holds the draft queue for a read per room, and every draft
+  while those of rooms it left stay in it unlisted, for a rejoin. Drafts kept before the index existed join it: each known room's
+  own at the first listing (unlisted while the room isn't joined) (once: it holds the draft queue for a read per room, and every draft
   written since is indexed as it is written), a thread's when `LoadDraft` reads it (`Account::read_draft`, the draft
   returned even if indexing it fails), which the desktop adds to its list too. A store that can't be read fails the write or list rather than
   replacing the index. The desktop asks once per run, when an account's rooms first arrive,
@@ -554,7 +554,8 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     ago first, and fetched again if they come back; those on screen keep theirs. Each frame is
     still copied into the picture as it shows: Rune's `Pixels::set` takes an owned buffer.
   - One stopped to make room is marked, not forgotten, so it isn't refetched while shown; it
-    plays again from its kept file once there is room (`GifCache::resume_stopped`).
+    plays again from its kept file (or fetched again) once there is room: as many as there are
+    free players or players off screen (`GifCache::resume_stopped`).
   - GIFs of timelines no longer shown, or all with linked GIFs off, are let go; a download
     finishing after that is dropped, not played. Their downloaded files stay, up to 32 MiB per
     cache, the latest started kept longest (`GifCache::reuse`), so a chat opened again plays its
