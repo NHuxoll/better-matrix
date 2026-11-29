@@ -376,7 +376,8 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
   again after a failure, and then keeps its list (`DraftList`) in step with every draft it
   writes; a draft written before the answer comes wins over the listed one, and the list's time
   replaces that of a draft only read meanwhile. A timeline whose
-  draft the list holds takes it from there on its first visit, with no store read to wait for
+  draft the list holds takes it from there on its first visit (beside a reply or files set aside
+  before a read answered, unless the user changed the draft), with no store read to wait for
   (opening a draft from the page shows it at once, so typing meanwhile can't overwrite it). The Drafts page
   (sidebar row, ADR 0005) lists the drafts of rooms the account is in: where (room, direct chat
   or thread), the text, and when. A row opens its room and thread, the draft back in the

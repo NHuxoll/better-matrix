@@ -249,14 +249,19 @@ impl State {
             }
             if let Some(at) = &owner {
                 // The account's list already holds the store's draft (opened from the Drafts
-                // page, say): it comes back at once, with no read to wait for meanwhile.
-                let listed = (!self.drafts.contains_key(at) && !self.drafts_asked.contains(at))
+                // page, say): it comes back at once, with no read to wait for meanwhile, beside a
+                // reply or files set aside before the read answered.
+                let listed = (!self.kept_drafts.touched(at))
                     .then(|| self.accounts.get(&at.0)?.drafts.all().iter().find(|kept| kept.key == at.1))
                     .flatten()
                     .map(|kept| kept.draft.clone());
-                if let Some(draft) = self.drafts.remove(at) {
-                    self.composer_mut(target).put_draft(draft);
-                } else if let Some(draft) = listed {
+                if let Some(mut parked) = self.drafts.remove(at) {
+                    if let Some(draft) = listed.filter(|_| parked.stored().is_none()) {
+                        parked.restore(&draft);
+                        self.kept_drafts.loaded(at, Some(&draft));
+                    }
+                    self.composer_mut(target).put_draft(parked);
+                } else if let Some(draft) = listed.filter(|_| !self.drafts_asked.contains(at)) {
                     self.drafts_asked.insert(at.clone());
                     self.kept_drafts.loaded(at, Some(&draft));
                     self.composer_mut(target).restore_draft(&draft);

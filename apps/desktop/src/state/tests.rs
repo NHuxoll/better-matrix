@@ -5771,6 +5771,20 @@ fn a_listed_draft_should_be_back_in_its_composer_without_waiting_for_the_store()
 }
 
 #[test]
+fn a_listed_draft_should_join_a_reply_set_aside_before_its_read_answered() {
+    let (mut s, mut commands, id) = two_rooms();
+    s.select_room("!two:x");
+    s.composer.reply_to = Some(ReplyTarget { event_id: "$q".into(), sender_name: "Ann".into(), excerpt: "q".into() });
+    s.select_room("!one:x");
+    apply(&mut s, Event::Drafts { account: id, drafts: vec![kept_draft(TimelineKey::room("!two:x"), "listed", 1)] });
+    s.open_drafts();
+    drain(&mut commands);
+    s.open_draft(&TimelineKey::room("!two:x"));
+    assert_eq!(s.composer.edit.text, "listed");
+    assert_eq!(s.composer.reply_to.as_ref().map(|reply| reply.event_id.as_str()), Some("$q"));
+}
+
+#[test]
 fn opening_the_drafts_page_should_close_the_room() {
     let (mut s, _, _) = two_rooms();
     s.open_drafts();
