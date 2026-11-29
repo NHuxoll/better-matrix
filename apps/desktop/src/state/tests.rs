@@ -5807,6 +5807,16 @@ fn a_listed_draft_should_join_a_reply_set_aside_before_its_read_answered() {
 }
 
 #[test]
+fn a_draft_written_while_typing_pauses_should_redraw_the_drafts_row() {
+    let (mut s, _, id) = two_rooms();
+    type_into(&mut s, ComposerTarget::Room, "half");
+    let now = std::time::Instant::now();
+    assert!(!s.keep_drafts(now, &mut Tx::default()), "a draft just typed waits");
+    assert!(s.keep_drafts(now + super::drafts::EVERY, &mut Tx::default()));
+    assert_eq!(drafts_of(&s, &id), [(TimelineKey::room("!one:x"), "half".into())]);
+}
+
+#[test]
 fn opening_the_drafts_page_should_close_the_room() {
     let (mut s, _, _) = two_rooms();
     s.open_drafts();

@@ -325,16 +325,18 @@ impl State {
     }
 
     /// Writes the drafts on screen to the store as they change (`Kept::due`).
-    pub(super) fn keep_drafts(&mut self, now: Instant, tx: &mut rune::Tx) {
-        self.write_drafts(now, false);
+    /// True when it wrote any: the Drafts row and page show them.
+    pub(super) fn keep_drafts(&mut self, now: Instant, tx: &mut rune::Tx) -> bool {
+        let wrote = self.write_drafts(now, false);
         if let Some(wait) = self.kept_drafts.wait(now) {
             tx.wake_after(wait);
         }
+        wrote
     }
 
     /// Writes the drafts on screen that changed; `now_or_never` writes them without waiting, as
     /// the window loses focus (the app may be about to quit).
-    pub(super) fn write_drafts(&mut self, now: Instant, now_or_never: bool) {
+    pub(super) fn write_drafts(&mut self, now: Instant, now_or_never: bool) -> bool {
         let mut due = Vec::new();
         for composer in [&mut self.composer, &mut self.thread_composer] {
             if composer.owner.is_none() {
@@ -346,9 +348,11 @@ impl State {
                 due.push((owner.clone(), keep));
             }
         }
+        let wrote = !due.is_empty();
         for (owner, draft) in due {
             self.save_draft(owner, draft);
         }
+        wrote
     }
 }
 

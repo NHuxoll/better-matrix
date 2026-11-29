@@ -2791,7 +2791,8 @@ impl State {
             tx.wake_after(wait);
         }
         self.send_typing();
-        self.keep_drafts(now, tx);
+        // A draft written now shows on the Drafts row and page.
+        changed |= self.keep_drafts(now, tx);
         // A voice memo's timer counts seconds, and a playing clip's progress moves in steps:
         // a tick a little faster than either is enough, and the view rebuilds only when what
         // shows changes.
