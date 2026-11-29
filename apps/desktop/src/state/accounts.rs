@@ -837,6 +837,8 @@ pub struct AccountData {
     pub saved: Option<Vec<matrix_core::SavedMessage>>,
     /// Why the saved messages couldn't be listed, shown with the list and a retry.
     pub saved_error: Option<String>,
+    /// The drafts this account keeps on this device, for the Drafts page.
+    pub drafts: super::drafts::DraftList,
     /// Who is typing, by room ID, in the rooms whose timelines are open.
     pub typing: HashMap<String, Vec<matrix_core::Person>>,
     /// How the user arranged the sidebar.
@@ -915,6 +917,7 @@ impl AccountData {
             pin_errors: HashMap::new(),
             saved: None,
             saved_error: None,
+            drafts: super::drafts::DraftList::default(),
             typing: HashMap::new(),
             sidebar: matrix_core::SidebarLayout::default(),
             search_usage: matrix_core::SearchUsage::default(),
@@ -1224,6 +1227,12 @@ impl AccountData {
     pub fn timeline(&self, key: &TimelineKey) -> Option<&RoomTimeline> {
         self.timelines.get(key)
     }
+}
+
+/// Whether a sender's profile looks unresolved: the engine names someone it hasn't looked up
+/// by their ID, with no picture.
+fn unresolved(id: &str, name: &str, avatar: Option<&matrix_core::MediaRef>) -> bool {
+    name == id && avatar.is_none()
 }
 
 /// Who sent a message, as it names them.
@@ -1913,6 +1922,48 @@ impl Accounts {
         thread.revision = next_revision();
         thread.entries.push(entry.into());
         thread.note_thread_root(root);
+    }
+
+    /// Gives the senders in a timeline whose profiles the SDK hasn't resolved yet (named by
+    /// their ID, no picture) the name and picture this account already knows: for a thread, from
+    /// the room's timeline, else from the room's members. A thread's first snapshot replaces its
+    /// quick-loaded root before the SDK has looked anyone up, and would otherwise show bare IDs
+    /// and initials until it has.
+    pub fn fill_known_senders(&mut self, id: &AccountId, key: &TimelineKey) {
+        let Some(account) = self.get_mut(id) else { return };
+        let room = key.thread.as_ref().and_then(|_| account.timelines.get(&TimelineKey::room(&key.room_id)));
+        let members = account.members.get(&key.room_id);
+        let resolved = |person: &matrix_core::Person| !unresolved(&person.id, &person.name, person.avatar.as_ref());
+        let known = |user_id: &str| -> Option<matrix_core::Person> {
+            room.and_then(|room| room.sender(user_id)).filter(resolved).or_else(|| {
+                let members = members?;
+                members.people.iter().map(|member| &member.person).find(|person| person.id == user_id).cloned()
+            })
+        };
+        let Some(timeline) = account.timelines.get(key) else { return };
+        let filled: Vec<(usize, matrix_core::Person)> = timeline
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| {
+                let message = entry.message()?;
+                if !unresolved(&message.sender_id, &message.sender_name, message.sender_avatar.as_ref()) {
+                    return None;
+                }
+                Some((index, known(&message.sender_id).filter(resolved)?))
+            })
+            .collect();
+        if filled.is_empty() {
+            return;
+        }
+        let Some(timeline) = account.timelines.get_mut(key) else { return };
+        for (index, person) in filled {
+            if let Some(EntryView::Message(item)) = timeline.entries.get_mut(index).map(|entry| &mut entry.kind) {
+                item.message.sender_name = person.name;
+                item.message.sender_avatar = person.avatar;
+            }
+        }
+        timeline.revision = next_revision();
     }
 
     /// A timeline left the screen: its entries stay for a while, as many as the engine keeps

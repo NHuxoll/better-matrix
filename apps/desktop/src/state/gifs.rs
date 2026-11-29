@@ -6,6 +6,8 @@
 //! Bounded: a GIF whose frames would exceed [`MAX_FRAME_BYTES`] keeps every other frame (each
 //! shown twice as long) until they fit, at most [`MAX_PLAYERS`] play at once, and past [`MAX_TOTAL_BYTES`] of frames across them the GIFs
 //! shown longest ago that are off screen are let go.
+//! The downloaded files outlive their players, up to [`MAX_FILE_BYTES`], so a GIF shown again (a
+//! chat opened again) plays at once instead of downloading anew.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -26,6 +28,8 @@ pub const PICKER_PLAYERS: usize = 48;
 /// Decoded frames all GIFs may hold together before those off screen are let go; those on
 /// screen keep theirs.
 const MAX_TOTAL_BYTES: usize = 128 << 20;
+/// Downloaded GIF files a cache keeps after their players go, the latest shown kept longest.
+const MAX_FILE_BYTES: usize = 32 << 20;
 
 #[derive(Debug)]
 enum Entry {
@@ -255,6 +259,11 @@ pub struct GifCache {
     hovered: Option<String>,
     /// Whether the window is focused, as last shown.
     focused: bool,
+    /// Downloaded GIF files, the one started longest ago first: what a GIF shown again plays
+    /// from, without a download.
+    files: VecDeque<(String, Arc<[u8]>)>,
+    /// Bytes of the files kept.
+    file_bytes: usize,
 }
 
 impl Default for GifCache {
@@ -276,6 +285,8 @@ impl GifCache {
             still: std::collections::HashSet::new(),
             hovered: None,
             focused: false,
+            files: VecDeque::new(),
+            file_bytes: 0,
         }
     }
 
@@ -301,6 +312,40 @@ impl GifCache {
         self.retries.succeeded(&url.to_owned());
     }
 
+    /// Lets every failed download on screen be tried again at once: the window came back, and
+    /// what failed while it was away (asleep, its network not up yet) may load now.
+    pub fn try_shown_again(&mut self) {
+        let on_screen = &self.on_screen;
+        self.retries.retain(|url| !on_screen.contains(url));
+    }
+
+    /// Starts `url` from its kept file, if it has one: a GIF shown again plays without a
+    /// download. Call after [`GifCache::show`], so it plays only if it should.
+    pub fn reuse(&mut self, url: &str) -> bool {
+        let Some(bytes) = self.files.iter().find(|(kept, _)| kept == url).map(|(_, bytes)| Arc::clone(bytes)) else {
+            return false;
+        };
+        self.entries.insert(url.to_owned(), Entry::Loading);
+        self.loaded(url.to_owned(), bytes);
+        true
+    }
+
+    /// Keeps a downloaded file to play again, as the latest; the oldest go past
+    /// [`MAX_FILE_BYTES`].
+    fn keep_file(&mut self, url: &str, bytes: &Arc<[u8]>) {
+        if let Some(index) = self.files.iter().position(|(kept, _)| kept == url)
+            && let Some((_, old)) = self.files.remove(index)
+        {
+            self.file_bytes -= old.len();
+        }
+        self.files.push_back((url.to_owned(), Arc::clone(bytes)));
+        self.file_bytes += bytes.len();
+        while self.file_bytes > MAX_FILE_BYTES {
+            let Some((_, gone)) = self.files.pop_front() else { break };
+            self.file_bytes -= gone.len();
+        }
+    }
+
     /// When the next failed download may be tried again, after `now`.
     pub fn next_retry(&self, now: Instant) -> Option<Instant> {
         self.retries.next_after(now)
@@ -317,6 +362,7 @@ impl GifCache {
             self.entries.insert(url, Entry::Broken);
             return;
         }
+        self.keep_file(&url, &bytes);
         let paused = !self.plays(&url);
         self.entries.insert(url.clone(), Entry::Playing(Player::start(bytes, &self.decoded, paused)));
         self.playing.push_back(url);
@@ -495,6 +541,56 @@ mod tests {
         gifs.keep_only(&HashSet::new());
         gifs.loaded("https://x/a.gif".into(), Arc::from(&b"GIF89a"[..]));
         assert!(gifs.player("https://x/a.gif").is_none());
+    }
+
+    #[test]
+    fn a_gif_shown_again_should_play_from_its_kept_file() {
+        let mut gifs = GifCache::default();
+        gifs.show(shown(&["a".into()]), true);
+        gifs.loading("a");
+        gifs.loaded("a".into(), Arc::from(&b"GIF89a"[..]));
+        gifs.keep_only(&HashSet::new());
+        gifs.show(shown(&["a".into()]), true);
+        assert!(gifs.reuse("a") && !paused(&gifs, "a"));
+    }
+
+    #[test]
+    fn a_gif_never_downloaded_should_have_no_file_to_play_from() {
+        let mut gifs = GifCache::default();
+        assert!(!gifs.reuse("a") && gifs.wants("a", Instant::now()));
+    }
+
+    #[test]
+    fn past_their_budget_the_file_kept_longest_should_go() {
+        let mut gifs = GifCache::default();
+        let mut file = b"GIF89a".to_vec();
+        file.resize(MAX_FILE_BYTES / 2 + 1, 0);
+        let big: Arc<[u8]> = Arc::from(file);
+        for url in ["a", "b"] {
+            gifs.loading(url);
+            gifs.loaded(url.into(), Arc::clone(&big));
+        }
+        gifs.keep_only(&HashSet::new());
+        assert_eq!((gifs.reuse("a"), gifs.reuse("b")), (false, true));
+    }
+
+    #[test]
+    fn a_failed_gif_on_screen_should_be_tried_again_at_once_once_asked() {
+        let (mut gifs, now) = (GifCache::default(), Instant::now());
+        gifs.show(shown(&["a".into()]), true);
+        gifs.loading("a");
+        gifs.failed("a", now);
+        gifs.try_shown_again();
+        assert!(gifs.wants("a", now));
+    }
+
+    #[test]
+    fn a_failed_gif_off_screen_should_keep_its_wait_when_failures_are_tried_again() {
+        let (mut gifs, now) = (GifCache::default(), Instant::now());
+        gifs.loading("a");
+        gifs.failed("a", now);
+        gifs.try_shown_again();
+        assert!(!gifs.wants("a", now));
     }
 
     #[test]

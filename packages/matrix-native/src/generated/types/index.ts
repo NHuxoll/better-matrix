@@ -35,6 +35,7 @@ export type { ImagePack } from "./ImagePack";
 export type { IncomingCall } from "./IncomingCall";
 export type { Invitation } from "./Invitation";
 export type { JoinRule } from "./JoinRule";
+export type { KeptDraft } from "./KeptDraft";
 export type { KeyImport } from "./KeyImport";
 export type { LinkPreview } from "./LinkPreview";
 export type { LiveDuration } from "./LiveDuration";

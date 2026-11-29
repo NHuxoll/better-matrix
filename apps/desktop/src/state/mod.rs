@@ -797,6 +797,8 @@ enum Purpose {
     Draft(drafts::Owner),
     /// Keeping a draft in the store; a failure is forgotten, as the draft stays in memory.
     KeepDraft,
+    /// An account's drafts listed for the Drafts page: asked again next time if it fails.
+    ListDrafts(AccountId),
     /// Forwarding from the destination picker, which stays open on failure.
     Forward,
     Logout,
@@ -988,6 +990,8 @@ pub struct Nav {
     threads: HashMap<AccountId, String>,
     /// The shown room whose visit has been recorded, independent of subscription retries.
     visited: Option<(AccountId, String)>,
+    /// Accounts showing their Drafts page in place of the overview, while no room is open.
+    drafts: HashSet<AccountId>,
 }
 
 #[derive(Debug)]
@@ -1153,6 +1157,8 @@ pub struct State {
     pub drop_hover: bool,
     /// Whether the window has keyboard focus; notifications for the open room are skipped then.
     pub window_focused: bool,
+    /// The window was closed (to the tray) and hasn't come back on screen since.
+    closed_window: bool,
     /// Whether the window is on screen (not hidden, minimised or covered whole), as the last poll
     /// saw it: a call's videos convert no frames while it isn't.
     pub window_visible: bool,
@@ -1268,6 +1274,7 @@ impl State {
             settings,
             drop_hover: false,
             window_focused: true,
+            closed_window: false,
             window_visible: true,
             breath: breath::Breath::Asked,
             notice: None,
@@ -1326,6 +1333,11 @@ impl State {
 
     pub fn active_room_id(&self) -> Option<&str> {
         self.nav.account.as_ref().and_then(|id| self.nav.rooms.get(id)).map(String::as_str)
+    }
+
+    /// Whether the main pane shows the active account's Drafts page.
+    pub fn drafts_open(&self) -> bool {
+        self.active_room_id().is_none() && self.nav.account.as_ref().is_some_and(|id| self.nav.drafts.contains(id))
     }
 
     /// The open thread's root event ID, if a thread is open beside the room.
@@ -1511,6 +1523,7 @@ impl State {
                 }
                 self.nav.rooms.remove(&id);
                 self.nav.scopes.remove(&id);
+                self.nav.drafts.remove(&id);
                 if self.nav.account.as_ref() == Some(&id) {
                     self.reset_search();
                     self.nav.account = self.accounts.iter().next().map(|account| account.summary.id.clone());
@@ -1543,6 +1556,8 @@ impl State {
                     });
                 let rights_before = self.admin_rights(&account);
                 self.accounts.set_room_list(&account, list);
+                // Its drafts are read once its rooms are known: the store keeps them by room.
+                self.list_drafts(&account);
                 self.cancel_memos_in_replaced_rooms(&account);
                 // A room turning public (or private) may hold back (or show) its media: the
                 // preview's, and what its rows on screen load.
@@ -1671,6 +1686,7 @@ impl State {
                         timeline.note_thread_root(root);
                     }
                 }
+                self.accounts.fill_known_senders(&account, &key);
                 self.refresh_readers();
                 if self.window_focused {
                     self.mark_timeline_read(account, key);
@@ -1949,6 +1965,7 @@ impl State {
                 self.request_avatars();
             }
             Event::DraftLoaded { account, key, draft, .. } => self.draft_loaded((account, key), draft),
+            Event::Drafts { account, drafts } => self.drafts_listed(&account, drafts),
             Event::Files { account, room_id, files } => self.accounts.set_files(&account, room_id, files),
             Event::Widgets { account, room_id, widgets } => {
                 self.accounts.set_widgets(&account, room_id, widgets);
@@ -2309,6 +2326,11 @@ impl State {
                 self.drafts_asked.remove(&owner);
             }
             Purpose::KeepDraft => {}
+            Purpose::ListDrafts(account) => {
+                if let Some(data) = self.accounts.get_mut(&account) {
+                    data.drafts.asked = false;
+                }
+            }
             Purpose::Forward => {
                 if let Some(Modal::Forward { sending, .. }) = &mut self.modal
                     && *sending == Some(request)
@@ -2630,7 +2652,18 @@ impl State {
         if self.window_focused {
             self.focus_changed(false);
         }
+        self.closed_window = true;
         self.shell.close_window(self.settings.close_to_tray, tx);
+    }
+
+    /// The window came on screen or went off it. One closed to the tray comes back focused, but
+    /// the system may never say so: Rune reports only a change of focus, and a window closed
+    /// while focused never lost it as far as Rune knows. So coming back counts as focus, or its
+    /// GIFs would hold still and its messages stay unread until the next change of focus.
+    pub fn visibility_changed(&mut self, visible: bool) {
+        if visible && std::mem::take(&mut self.closed_window) && !self.window_focused {
+            self.focus_changed(true);
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -2642,6 +2675,11 @@ impl State {
     /// arrived while away count as unread until the user is back.
     pub fn focus_changed(&mut self, focused: bool) {
         self.window_focused = focused;
+        if focused {
+            // What failed to load while away (asleep, the network not back yet) loads now,
+            // rather than showing as a link until its wait ends.
+            self.gifs.try_shown_again();
+        }
         // Linked GIFs play only while someone can see them.
         self.fetch_linked(std::time::Instant::now());
         if !focused {
@@ -3019,6 +3057,8 @@ impl State {
         let mut wanted: Vec<String> = shown.iter().filter(|url| self.gifs.wants(url, now)).cloned().collect();
         self.gifs.show(shown, self.window_focused);
         wanted.sort_unstable();
+        // One shown before (a chat opened again) plays from its kept file at once.
+        wanted.retain(|url| !self.gifs.reuse(url));
         for url in wanted {
             self.gifs.loading(&url);
             self.dispatch(Command::FetchGif { url: url.clone() }, Purpose::Gif(url));
@@ -3033,6 +3073,7 @@ impl State {
         self.picker.players.keep_still(previews.clone());
         self.picker.players.show(previews, self.window_focused);
         wanted.sort_unstable();
+        wanted.retain(|url| !self.picker.players.reuse(url));
         for url in wanted {
             self.picker.players.loading(&url);
             self.dispatch(Command::FetchGif { url: url.clone() }, Purpose::PickerGif(url));
@@ -4337,6 +4378,7 @@ impl State {
         let Some(account) = self.nav.account.clone() else { return };
         self.nav.scopes.insert(account.clone(), scope);
         self.nav.rooms.remove(&account);
+        self.nav.drafts.remove(&account);
         self.sync_timeline();
         self.discover_scope();
         self.breath.ask();
@@ -4346,6 +4388,7 @@ impl State {
     pub fn show_overview(&mut self) {
         if let Some(account) = &self.nav.account {
             self.nav.rooms.remove(account);
+            self.nav.drafts.remove(account);
         }
         self.sync_timeline();
         self.discover_scope();
@@ -4410,6 +4453,7 @@ impl State {
             self.nav.threads.remove(&account);
         }
         self.nav.rooms.insert(account.clone(), room_id.to_owned());
+        self.nav.drafts.remove(&account);
         // The new room is ready to type into.
         self.composer.edit.focused = true;
         self.sync_timeline();

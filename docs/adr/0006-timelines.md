@@ -80,7 +80,12 @@ see who is typing there.
   - A closed `Timeline` stays warm, the last 8 per account (`WARM_TIMELINES`). Reopening it only
     subscribes. Open and close races are in [0002](0002-engine-and-desktop-state.md).
   - A thread opens with its root copied from the room's timeline (`Accounts::seed_thread`); the
-    engine's first update replaces the copy.
+    engine's first update replaces the copy. That update (the bootstrap page below, or the SDK's
+    first snapshot) usually comes before the SDK has looked its senders up, naming them by ID
+    with no picture, so the desktop gives each such sender the name and picture the room's
+    timeline already shows, else its member list's (`Accounts::fill_known_senders`, after every
+    change); presence is the account's and shows at once. A sender the SDK resolved keeps what
+    it says.
   - Cold threads also request their first replies directly through `Room::relations`, in
     parallel with SDK pagination. This removes the SDK's three-second wait for an initial
     pagination token from the time to first replies, including when nothing is cached.

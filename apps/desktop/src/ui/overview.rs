@@ -268,6 +268,6 @@ fn room_card(
         .on_press_tx(crate::state::navigate(move |s| s.select_room(&room_id)))
 }
 
-fn room_mark(content: El, p: &Palette) -> El {
+pub(super) fn room_mark(content: El, p: &Palette) -> El {
     el().size(34.0, 34.0).radius(8.0).fill(p.accent.alpha(0.12)).center().child(content)
 }

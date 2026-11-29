@@ -1027,6 +1027,7 @@ fn opening_settings_should_show_the_general_section_and_close_popovers() {
 fn leaving_a_room_should_wait_for_confirmation() {
     let (mut s, mut commands) = state();
     with_rooms(&mut s, &AccountId::new("@a:example.org"), &["!one:x"], Vec::new());
+    drain(&mut commands);
     s.ask_to_leave("!one:x");
     let asked = matches!(&s.modal, Some(Modal::Confirm(Confirm::LeaveRoom { room_id, .. })) if room_id == "!one:x");
     assert!(asked && drain(&mut commands).is_empty());
@@ -1036,6 +1037,7 @@ fn leaving_a_room_should_wait_for_confirmation() {
 fn confirming_should_leave_the_room_without_forgetting_it() {
     let (mut s, mut commands) = state();
     with_rooms(&mut s, &AccountId::new("@a:example.org"), &["!one:x"], Vec::new());
+    drain(&mut commands);
     s.ask_to_leave("!one:x");
     s.confirm();
     assert!(matches!(commands.try_next(), Some((_, Command::LeaveRoom { forget: false, .. }))));
@@ -1054,6 +1056,7 @@ fn deleting_a_chat_should_leave_and_forget_it() {
             list: RoomList { rooms: vec![chat], spaces: Vec::new(), invitations: Vec::new() },
         },
     );
+    drain(&mut commands);
     s.ask_to_leave("!dm:x");
     s.confirm();
     assert!(matches!(commands.try_next(), Some((_, Command::LeaveRoom { forget: true, .. }))));
@@ -1063,6 +1066,7 @@ fn deleting_a_chat_should_leave_and_forget_it() {
 fn closing_the_confirmation_should_send_nothing() {
     let (mut s, mut commands) = state();
     with_rooms(&mut s, &AccountId::new("@a:example.org"), &["!one:x"], Vec::new());
+    drain(&mut commands);
     s.ask_to_leave("!one:x");
     s.close_modal();
     s.confirm();
@@ -1282,6 +1286,56 @@ fn opening_a_thread_should_show_its_root_at_once() {
     s.open_thread("$root");
     let thread = s.accounts.timeline_mut(&id, &TimelineKey::thread("!one:x", "$root")).unwrap();
     assert_eq!(thread.messages().next().map(|m| m.event_id.as_str()), Some("$root"));
+}
+
+fn message_from(event_id: &str, sender: &str, name: &str, avatar: Option<&str>) -> matrix_core::TimelineEntry {
+    let message = Message {
+        event_id: event_id.into(),
+        sender_id: sender.into(),
+        sender_name: name.into(),
+        sender_avatar: avatar.map(MediaRef::opaque),
+        ..Message::default()
+    };
+    matrix_core::TimelineEntry { id: event_id.into(), kind: matrix_core::EntryKind::Message(Box::new(message)) }
+}
+
+/// A room whose timeline holds Grace's root, named and pictured, with its thread open.
+fn thread_beside_room(s: &mut State) -> (AccountId, TimelineKey) {
+    let id = AccountId::new("@a:example.org");
+    with_rooms(s, &id, &["!one:x"], Vec::new());
+    s.select_room("!one:x");
+    let root = message_from("$root", "@grace:x", "Grace", Some("mxc://x/grace"));
+    let diffs = vec![matrix_core::TimelineDiff::Reset(vec![root])];
+    apply(s, Event::TimelineChanged { account: id.clone(), key: TimelineKey::room("!one:x"), diffs });
+    s.open_thread("$root");
+    (id, TimelineKey::thread("!one:x", "$root"))
+}
+
+#[test]
+fn a_thread_arriving_before_its_senders_are_looked_up_should_keep_what_the_room_knows_of_them() {
+    let (mut s, _) = state();
+    let (id, key) = thread_beside_room(&mut s);
+    let unresolved =
+        vec![message_from("$root", "@grace:x", "@grace:x", None), message_from("$r1", "@grace:x", "@grace:x", None)];
+    let diffs = vec![matrix_core::TimelineDiff::Reset(unresolved)];
+    apply(&mut s, Event::TimelineChanged { account: id.clone(), key: key.clone(), diffs });
+    let thread = s.accounts.timeline_mut(&id, &key).unwrap();
+    let senders: Vec<(&str, Option<&MediaRef>)> =
+        thread.messages().map(|m| (m.sender_name.as_str(), m.sender_avatar.as_ref())).collect();
+    let grace = MediaRef::opaque("mxc://x/grace");
+    assert_eq!(senders, [("Grace", Some(&grace)), ("Grace", Some(&grace))]);
+}
+
+#[test]
+fn a_thread_sender_already_looked_up_should_keep_their_own_profile() {
+    let (mut s, _) = state();
+    let (id, key) = thread_beside_room(&mut s);
+    let resolved = vec![message_from("$root", "@grace:x", "Grace H.", None)];
+    let diffs = vec![matrix_core::TimelineDiff::Reset(resolved)];
+    apply(&mut s, Event::TimelineChanged { account: id.clone(), key: key.clone(), diffs });
+    let thread = s.accounts.timeline_mut(&id, &key).unwrap();
+    let root = thread.messages().next().unwrap();
+    assert_eq!((root.sender_name.as_str(), root.sender_avatar.as_ref()), ("Grace H.", None));
 }
 
 #[test]
@@ -2787,6 +2841,41 @@ fn coming_back_to_the_window_should_mark_the_open_room_read() {
     assert!(all_commands(&mut commands).iter().any(|c| matches!(c, Command::MarkRead { .. })));
 }
 
+/// The window closed to the tray, as `State::close_window` leaves it.
+fn closed_to_tray(s: &mut State) {
+    s.focus_changed(false);
+    s.closed_window = true;
+}
+
+#[test]
+fn a_window_reopened_from_the_tray_should_count_as_focused() {
+    let (mut s, _commands) = state();
+    closed_to_tray(&mut s);
+    s.visibility_changed(true);
+    assert!(s.window_focused);
+}
+
+#[test]
+fn a_window_uncovered_without_closing_should_wait_for_focus() {
+    let (mut s, _commands) = state();
+    s.focus_changed(false);
+    s.visibility_changed(true);
+    assert!(!s.window_focused);
+}
+
+#[test]
+fn a_window_reopened_from_the_tray_should_mark_the_open_room_read() {
+    let (mut s, mut commands) = state();
+    let id = AccountId::new("@a:example.org");
+    with_rooms(&mut s, &id, &["!one:x"], Vec::new());
+    s.select_room("!one:x");
+    closed_to_tray(&mut s);
+    apply(&mut s, Event::TimelineChanged { account: id, key: TimelineKey::room("!one:x"), diffs: Vec::new() });
+    drain(&mut commands);
+    s.visibility_changed(true);
+    assert!(all_commands(&mut commands).iter().any(|c| matches!(c, Command::MarkRead { .. })));
+}
+
 #[test]
 fn coming_back_to_the_window_should_take_the_open_rooms_unread_mark_away() {
     let (mut s, mut commands) = state();
@@ -3665,6 +3754,39 @@ fn a_failed_gif_on_screen_should_be_fetched_again_after_a_wait() {
     let later = std::time::Instant::now() + std::time::Duration::from_secs(6);
     s.retry_due(later, &mut Tx::default());
     assert_eq!(gifs_fetched(&mut commands), 1);
+}
+
+#[test]
+fn coming_back_to_the_window_should_fetch_a_failed_gif_on_screen_at_once() {
+    let (mut s, mut commands) = state();
+    let id = AccountId::new("@a:example.org");
+    with_rooms(&mut s, &id, &["!one:x"], Vec::new());
+    s.select_room("!one:x");
+    let reset = matrix_core::TimelineDiff::Reset(vec![gif_entry("a")]);
+    apply(&mut s, Event::TimelineChanged { account: id, key: TimelineKey::room("!one:x"), diffs: vec![reset] });
+    let (request, _) = drain(&mut commands).into_iter().find(|(_, c)| matches!(c, Command::FetchGif { .. })).unwrap();
+    s.focus_changed(false);
+    apply(&mut s, Event::Finished { request, result: Err("offline".into()) });
+    s.focus_changed(true);
+    assert_eq!(gifs_fetched(&mut commands), 1);
+}
+
+#[test]
+fn a_gif_in_a_room_opened_again_should_play_without_downloading_again() {
+    let (mut s, mut commands) = state();
+    let id = AccountId::new("@a:example.org");
+    with_rooms(&mut s, &id, &["!one:x", "!two:x"], Vec::new());
+    s.select_room("!one:x");
+    let reset = matrix_core::TimelineDiff::Reset(vec![gif_entry("a")]);
+    apply(&mut s, Event::TimelineChanged { account: id.clone(), key: TimelineKey::room("!one:x"), diffs: vec![reset] });
+    apply(&mut s, Event::GifLoaded { url: "https://x.org/a.gif".into(), bytes: Arc::from(&b"GIF89a"[..]) });
+    s.select_room("!two:x");
+    s.select_room("!one:x");
+    drain(&mut commands);
+    let reset = matrix_core::TimelineDiff::Reset(vec![gif_entry("a")]);
+    apply(&mut s, Event::TimelineChanged { account: id, key: TimelineKey::room("!one:x"), diffs: vec![reset] });
+    assert_eq!(gifs_fetched(&mut commands), 0);
+    assert!(s.gifs.player("https://x.org/a.gif").is_some());
 }
 
 fn link_entry(id: &str) -> matrix_core::TimelineEntry {
@@ -5505,6 +5627,134 @@ fn sending_should_forget_the_kept_draft_at_once() {
     s.poll(&mut Tx::default());
     assert!(all_commands(&mut commands).iter().any(|c| matches!(c,
         Command::SaveDraft { key, draft: None, .. } if *key == TimelineKey::room("!one:x"))));
+}
+
+/// The account's drafts as the Drafts page lists them: where, and what they say.
+fn drafts_of(s: &State, id: &AccountId) -> Vec<(TimelineKey, String)> {
+    s.accounts.get(id).unwrap().drafts.all().iter().map(|kept| (kept.key.clone(), kept.draft.body.clone())).collect()
+}
+
+fn kept_draft(key: TimelineKey, body: &str, updated_ms: u64) -> matrix_core::KeptDraft {
+    matrix_core::KeptDraft { key, draft: matrix_core::Draft { body: body.into(), html: None }, updated_ms }
+}
+
+#[test]
+fn an_accounts_drafts_should_be_asked_for_once_its_rooms_are_known() {
+    let (mut s, mut commands) = state();
+    let id = AccountId::new("@a:example.org");
+    with_rooms(&mut s, &id, &["!one:x"], Vec::new());
+    with_rooms(&mut s, &id, &["!one:x", "!two:x"], Vec::new());
+    let asked = all_commands(&mut commands).iter().filter(|c| matches!(c, Command::ListDrafts { .. })).count();
+    assert_eq!(asked, 1);
+}
+
+#[test]
+fn drafts_that_failed_to_list_should_be_asked_for_again() {
+    let (mut s, mut commands) = state();
+    let id = AccountId::new("@a:example.org");
+    with_rooms(&mut s, &id, &["!one:x"], Vec::new());
+    let (request, _) = drain(&mut commands).into_iter().find(|(_, c)| matches!(c, Command::ListDrafts { .. })).unwrap();
+    apply(&mut s, Event::Finished { request, result: Err("offline".into()) });
+    with_rooms(&mut s, &id, &["!one:x"], Vec::new());
+    assert!(all_commands(&mut commands).iter().any(|c| matches!(c, Command::ListDrafts { .. })));
+}
+
+#[test]
+fn a_draft_left_in_a_room_should_be_listed_on_the_drafts_page() {
+    let (mut s, _, id) = two_rooms();
+    type_into(&mut s, ComposerTarget::Room, "for later");
+    s.select_room("!two:x");
+    assert_eq!(drafts_of(&s, &id), [(TimelineKey::room("!one:x"), "for later".into())]);
+}
+
+#[test]
+fn a_sent_draft_should_leave_the_drafts_page() {
+    let (mut s, _, id) = two_rooms();
+    type_into(&mut s, ComposerTarget::Room, "for later");
+    s.select_room("!two:x");
+    s.select_room("!one:x");
+    s.send_message(ComposerTarget::Room, &mut Tx::default());
+    s.poll(&mut Tx::default());
+    assert_eq!(drafts_of(&s, &id), []);
+}
+
+#[test]
+fn the_drafts_the_store_lists_should_show_the_one_written_last_first() {
+    let (mut s, _, id) = two_rooms();
+    let drafts =
+        vec![kept_draft(TimelineKey::room("!two:x"), "older", 1), kept_draft(TimelineKey::room("!one:x"), "newer", 2)];
+    apply(&mut s, Event::Drafts { account: id.clone(), drafts });
+    let bodies: Vec<String> = drafts_of(&s, &id).into_iter().map(|(_, body)| body).collect();
+    assert_eq!(bodies, ["newer", "older"]);
+}
+
+#[test]
+fn a_draft_written_before_the_list_arrives_should_win_over_the_listed_one() {
+    let (mut s, _, id) = two_rooms();
+    type_into(&mut s, ComposerTarget::Room, "typed now");
+    s.select_room("!two:x");
+    apply(
+        &mut s,
+        Event::Drafts { account: id.clone(), drafts: vec![kept_draft(TimelineKey::room("!one:x"), "stale", 1)] },
+    );
+    assert_eq!(drafts_of(&s, &id), [(TimelineKey::room("!one:x"), "typed now".into())]);
+}
+
+#[test]
+fn opening_the_drafts_page_should_close_the_room() {
+    let (mut s, _, _) = two_rooms();
+    s.open_drafts();
+    assert!(s.drafts_open() && s.active_room_id().is_none());
+}
+
+#[test]
+fn opening_a_room_should_leave_the_drafts_page() {
+    let (mut s, _, _) = two_rooms();
+    s.open_drafts();
+    s.select_room("!two:x");
+    s.show_overview();
+    assert!(!s.drafts_open());
+}
+
+#[test]
+fn opening_a_threads_draft_should_open_its_room_and_thread() {
+    let (mut s, _, _) = two_rooms();
+    s.open_drafts();
+    s.open_draft(&TimelineKey::thread("!two:x", "$root"));
+    assert_eq!((s.active_room_id(), s.active_thread()), (Some("!two:x"), Some("$root")));
+}
+
+#[test]
+fn discarding_a_draft_should_forget_it_in_the_store_and_on_the_page() {
+    let (mut s, mut commands, id) = two_rooms();
+    type_into(&mut s, ComposerTarget::Room, "never mind");
+    s.open_drafts();
+    drain(&mut commands);
+    s.discard_draft(&TimelineKey::room("!one:x"));
+    assert!(all_commands(&mut commands).iter().any(|c| matches!(c,
+        Command::SaveDraft { key, draft: None, .. } if *key == TimelineKey::room("!one:x"))));
+    assert_eq!(drafts_of(&s, &id), []);
+}
+
+#[test]
+fn a_discarded_draft_should_not_come_back_in_its_room() {
+    let (mut s, _, _) = two_rooms();
+    type_into(&mut s, ComposerTarget::Room, "never mind");
+    s.open_drafts();
+    s.discard_draft(&TimelineKey::room("!one:x"));
+    s.select_room("!one:x");
+    assert_eq!(s.composer.edit.text, "");
+}
+
+#[test]
+fn a_listed_draft_never_opened_this_run_should_still_be_discarded_in_the_store() {
+    let (mut s, mut commands, id) = two_rooms();
+    apply(&mut s, Event::Drafts { account: id, drafts: vec![kept_draft(TimelineKey::room("!two:x"), "old", 1)] });
+    s.open_drafts();
+    drain(&mut commands);
+    s.discard_draft(&TimelineKey::room("!two:x"));
+    assert!(all_commands(&mut commands).iter().any(|c| matches!(c,
+        Command::SaveDraft { key, draft: None, .. } if *key == TimelineKey::room("!two:x"))));
 }
 
 #[test]

@@ -13,6 +13,7 @@ import type { Homeserver } from "./Homeserver";
 import type { Identity } from "./Identity";
 import type { ImagePack } from "./ImagePack";
 import type { IncomingCall } from "./IncomingCall";
+import type { KeptDraft } from "./KeptDraft";
 import type { KeyImport } from "./KeyImport";
 import type { LinkPreview } from "./LinkPreview";
 import type { MediaRef } from "./MediaRef";
@@ -616,7 +617,15 @@ key: TimelineKey,
 /**
  * The text and its formatting.
  */
-draft: Draft | null, } } | { "type": "Threads", "data": { 
+draft: Draft | null, } } | { "type": "Drafts", "data": { 
+/**
+ * Whose drafts.
+ */
+account: AccountId, 
+/**
+ * The drafts.
+ */
+drafts: Array<KeptDraft>, } } | { "type": "Threads", "data": { 
 /**
  * Whose room.
  */
