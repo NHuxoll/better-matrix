@@ -37,7 +37,8 @@ enum Entry {
     Loading(Option<matrix_core::RequestId>),
     Playing(Player),
     /// Stopped to make room for newer ones while its timeline is still shown: not fetched
-    /// again until the timeline is opened anew.
+    /// again meanwhile, but resumed (or fetched again) once a player is free for it
+    /// ([`GifCache::resume_stopped`]).
     Stopped,
     /// Downloaded, but not a GIF: the link shows as text, and it isn't fetched again.
     Broken,
@@ -362,15 +363,15 @@ impl GifCache {
             .map(|(url, _)| url.clone())
             .collect();
         stopped.sort_unstable();
-        // Room for as many as there are free players and players off screen; a download still
-        // on its way for a GIF on screen holds the player it takes when it lands.
-        let off_screen = self.playing.iter().filter(|playing| !self.on_screen.contains(*playing)).count();
-        let landing = self
-            .entries
-            .iter()
-            .filter(|(url, entry)| matches!(entry, Entry::Loading(_)) && self.on_screen.contains(*url))
-            .count();
-        let room = self.max_players.saturating_sub(self.playing.len() + landing) + off_screen;
+        // Players off screen give way; those on screen, and downloads on their way for GIFs on
+        // screen (each takes a player when it lands), keep theirs.
+        let held = self.playing.iter().filter(|playing| self.on_screen.contains(*playing)).count()
+            + self
+                .entries
+                .iter()
+                .filter(|(url, entry)| matches!(entry, Entry::Loading(_)) && self.on_screen.contains(*url))
+                .count();
+        let room = self.max_players.saturating_sub(held);
         let mut fetch = Vec::new();
         for url in stopped.into_iter().take(room) {
             self.entries.remove(&url);
@@ -663,6 +664,24 @@ mod tests {
         assert_eq!(fetch, ["a"]);
         gifs.fetching("a", matrix_core::RequestId(1));
         assert!(gifs.resume_stopped().is_empty() && gifs.player("b").is_none(), "b waits while a lands");
+    }
+
+    #[test]
+    fn a_download_on_its_way_should_hold_the_off_screen_player_it_takes() {
+        let mut gifs = GifCache::with_players(2);
+        gifs.show(shown(&["a".into(), "b".into(), "c".into(), "d".into()]), true);
+        for url in ["a", "b", "c", "d"] {
+            gifs.loading(url);
+            gifs.loaded(url.into(), Arc::from(&b"GIF89a"[..]));
+        }
+        // a and b were stopped for c and d; c scrolls off screen, d stays.
+        gifs.files.retain(|(url, _)| url == "b");
+        gifs.show(shown(&["a".into(), "b".into(), "d".into()]), true);
+        assert_eq!(gifs.resume_stopped(), ["a"]);
+        gifs.fetching("a", matrix_core::RequestId(1));
+        assert!(gifs.resume_stopped().is_empty() && gifs.player("b").is_none(), "c's player is a's");
+        gifs.loaded("a".into(), Arc::from(&b"GIF89a"[..]));
+        assert!(gifs.player("d").is_some() && gifs.player("a").is_some());
     }
 
     #[test]
