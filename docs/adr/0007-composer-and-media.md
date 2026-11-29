@@ -375,7 +375,8 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
   returned even if indexing it fails), which the desktop adds to its list too. A store that can't be read fails the write or list rather than
   replacing the index. The desktop asks once per run, when an account's rooms first arrive,
   again after a failure, and then keeps its list (`DraftList`) in step with every draft it
-  writes; a draft written before the answer comes wins over the listed one, and the list's time
+  writes (a refused scheduled message parked in a timeline no longer shown is written too); a
+  draft written before the answer comes wins over the listed one, and the list's time
   replaces that of a draft only read meanwhile. A timeline whose
   draft the list holds takes it from there on its first visit (beside a reply or files set aside
   before a read answered, unless the user changed the draft), with no store read to wait for
@@ -558,8 +559,9 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     free players or players off screen, a download on its way holding the player it will take
     (`GifCache::resume_stopped`).
   - GIFs of timelines no longer shown, or all with linked GIFs off, are let go; a download
-    finishing after that is dropped, not played. Their downloaded files stay, up to 32 MiB per
-    cache, the latest started kept longest (`GifCache::reuse`), so a chat opened again plays its
+    finishing after that is dropped, not played. Their downloaded files stay, up to 32 MiB (none
+    for the GIF picker's previews, which GIPHY's terms let an app show but not keep), the latest
+    started kept longest (`GifCache::reuse`), so a chat opened again plays its
     GIFs at once rather than downloading each anew (a GIPHY link is two requests).
   - Only those on screen play, and only while the window is focused; the rest hold their
     frame. Focus coming back tries the failed downloads on screen again at once
@@ -575,7 +577,8 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
   is fetched again only if still on screen (`state::retry::Retries`). `poll` wakes when the
   next wait ends; a success forgets the failures. A linked GIF's failure counts only for the
   fetch it answers (`GifCache::fetch_failed`): a chat left and opened again while a fetch ran
-  fetches anew, and the older fetch failing late leaves the newer one, or the GIF it plays.
+  fetches anew, and the older fetch failing late leaves the newer one, or the GIF it plays. A
+  failure frees the player its download held for a GIF stopped to make room.
 - **Attachment preview:** `State::open_attachment` asks `Opens`: an image, PDF, video or audio
   clip opens the preview, any other file goes straight to the save dialog. It opens from a
   message or the room's Files panel.

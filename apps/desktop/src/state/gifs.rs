@@ -266,6 +266,9 @@ pub struct GifCache {
     files: VecDeque<(String, Arc<[u8]>)>,
     /// Bytes of the files kept.
     file_bytes: usize,
+    /// How many bytes of files it may keep: none for the GIF picker's previews, which GIPHY's
+    /// terms let an app show but not keep.
+    file_budget: usize,
 }
 
 impl Default for GifCache {
@@ -289,7 +292,14 @@ impl GifCache {
             focused: false,
             files: VecDeque::new(),
             file_bytes: 0,
+            file_budget: MAX_FILE_BYTES,
         }
+    }
+
+    /// A cache keeping no files once its players go: the GIF picker's.
+    pub fn keeping_no_files(mut self) -> Self {
+        self.file_budget = 0;
+        self
     }
 
     /// Whether `url` has to be fetched at `now`: it isn't here, and if it failed, its wait is
@@ -392,7 +402,7 @@ impl GifCache {
         }
         self.files.push_back((url.to_owned(), Arc::clone(bytes)));
         self.file_bytes += bytes.len();
-        while self.file_bytes > MAX_FILE_BYTES {
+        while self.file_bytes > self.file_budget {
             let Some((_, gone)) = self.files.pop_front() else { break };
             self.file_bytes -= gone.len();
         }
@@ -685,6 +695,23 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_download_should_give_its_player_to_a_stopped_gif() {
+        let mut gifs = GifCache::with_players(1);
+        gifs.show(shown(&["a".into(), "b".into()]), true);
+        for url in ["a", "b"] {
+            gifs.loading(url);
+            gifs.loaded(url.into(), Arc::from(&b"GIF89a"[..]));
+        }
+        // b scrolls away and c comes, its download taking b's player.
+        gifs.show(shown(&["a".into(), "c".into()]), true);
+        gifs.fetching("c", matrix_core::RequestId(1));
+        assert!(gifs.resume_stopped().is_empty());
+        gifs.fetch_failed("c", matrix_core::RequestId(1), Instant::now());
+        gifs.resume_stopped();
+        assert!(gifs.player("a").is_some());
+    }
+
+    #[test]
     fn gifs_on_screen_should_not_trade_places_to_resume() {
         let mut gifs = GifCache::with_players(1);
         gifs.show(shown(&["a".into(), "b".into()]), true);
@@ -709,6 +736,16 @@ mod tests {
         gifs.show(shown(&["a".into()]), true);
         assert_eq!(gifs.resume_stopped(), ["a"]);
         assert!(gifs.wants("a", Instant::now()));
+    }
+
+    #[test]
+    fn a_cache_keeping_no_files_should_download_a_gif_shown_again() {
+        let mut gifs = GifCache::with_players(4).keeping_no_files();
+        gifs.show(shown(&["a".into()]), true);
+        gifs.loading("a");
+        gifs.loaded("a".into(), Arc::from(&b"GIF89a"[..]));
+        gifs.keep_only(&HashSet::new());
+        assert!(!gifs.reuse("a"));
     }
 
     #[test]

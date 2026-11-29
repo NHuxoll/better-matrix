@@ -145,7 +145,7 @@ impl DraftList {
 
 impl State {
     /// Writes the draft of `at` to the store, and notes it in its account's draft list.
-    fn save_draft(&mut self, at: Owner, draft: Option<Draft>) {
+    pub(super) fn save_draft(&mut self, at: Owner, draft: Option<Draft>) {
         let (account, key) = at;
         if let Some(data) = self.accounts.get_mut(&account) {
             data.drafts.wrote(&key, draft.as_ref(), super::now_ms());

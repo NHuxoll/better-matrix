@@ -1349,6 +1349,28 @@ fn a_thread_sender_the_member_list_names_later_should_get_their_name_then() {
 }
 
 #[test]
+fn a_thread_opened_again_should_name_the_senders_the_room_learned_meanwhile() {
+    let (mut s, _) = state();
+    let (id, key) = thread_beside_room(&mut s);
+    let unresolved = vec![message_from("$r1", "@ada:x", "@ada:x", None)];
+    apply(
+        &mut s,
+        Event::TimelineChanged {
+            account: id.clone(),
+            key: key.clone(),
+            diffs: vec![matrix_core::TimelineDiff::Reset(unresolved)],
+        },
+    );
+    s.close_thread();
+    let members =
+        matrix_core::Members { people: vec![read_member("@ada:x", "Ada")], complete: true, ..Default::default() };
+    apply(&mut s, Event::Members { request: None, account: id.clone(), room_id: "!one:x".into(), members });
+    s.open_thread("$root");
+    let thread = s.accounts.timeline_mut(&id, &key).unwrap();
+    assert_eq!(thread.messages().next().map(|m| m.sender_name.as_str()), Some("Ada"));
+}
+
+#[test]
 fn a_thread_sender_already_looked_up_should_keep_their_own_profile() {
     let (mut s, _) = state();
     let (id, key) = thread_beside_room(&mut s);
@@ -7188,6 +7210,23 @@ fn a_refused_scheduled_message_should_come_back_with_its_reply() {
     apply(&mut s, Event::Finished { request, result: Err("delay too long".into()) });
     assert_eq!(s.composer.edit.text, "later");
     assert_eq!(s.composer.reply_to.as_ref().map(|reply| reply.event_id.as_str()), Some("$q"));
+}
+
+#[test]
+fn a_scheduled_message_refused_after_leaving_should_be_kept_as_a_draft() {
+    let (mut s, mut commands) = state();
+    let id = writing(&mut s, &mut commands);
+    s.composer.edit.insert("later");
+    s.schedule_message(ComposerTarget::Room, When::Hour);
+    let (request, _) = drain(&mut commands)
+        .into_iter()
+        .find(|(_, command)| matches!(command, Command::Schedule { .. }))
+        .expect("a scheduled message");
+    s.open_drafts();
+    apply(&mut s, Event::Finished { request, result: Err("delay too long".into()) });
+    assert_eq!(drafts_of(&s, &id), [(TimelineKey::room("!one:x"), "later".into())]);
+    assert!(all_commands(&mut commands).iter().any(|c| matches!(c,
+        Command::SaveDraft { draft: Some(draft), .. } if draft.body == "later")));
 }
 
 #[test]

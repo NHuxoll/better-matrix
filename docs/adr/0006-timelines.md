@@ -84,7 +84,8 @@ see who is typing there.
     first snapshot) usually comes before the SDK has looked its senders up, naming them by ID
     with no picture, so the desktop gives each such sender the name and picture the room's
     timeline already shows, else its member list's (`Accounts::fill_known_senders`, after every
-    change to the room's open timelines or its members, whichever comes first); presence is the account's and shows at once. A sender the SDK resolved keeps what
+    change to the room's open timelines or its members, whichever comes first, and as a kept
+    thread opens again); presence is the account's and shows at once. A sender the SDK resolved keeps what
     it says.
   - Cold threads also request their first replies directly through `Room::relations`, in
     parallel with SDK pagination. This removes the SDK's three-second wait for an initial

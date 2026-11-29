@@ -2451,6 +2451,8 @@ impl State {
             }
             Purpose::Gif(url) => {
                 self.gifs.fetch_failed(&url, request, std::time::Instant::now());
+                // Its player is free while it waits: a GIF stopped to make room may take it.
+                self.fetch_linked(std::time::Instant::now());
                 self.schedule_retry();
             }
             Purpose::PickerGif(url) => {
@@ -2601,6 +2603,8 @@ impl State {
                 continue;
             }
             self.accounts.timeline_opened(&account, &key);
+            // A thread kept from before shows the senders the room has named since.
+            self.accounts.fill_known_senders(&account, &key);
             if let Some(timeline) = self.accounts.timeline_mut(&account, &key) {
                 timeline.loading = true;
                 timeline.history_error = None;

@@ -213,9 +213,14 @@ impl State {
             // Something was written there since: the refused draft waits for the composer to
             // be free again (`resume_refused`), as a refused edit does.
             Some(_) => self.refused.push((owner, draft)),
-            None => match self.drafts.entry(owner) {
+            None => match self.drafts.entry(owner.clone()) {
                 std::collections::hash_map::Entry::Vacant(entry) => {
+                    // Kept like any draft left there: in the store, and on the Drafts page.
+                    let stored = draft.stored();
                     entry.insert(draft);
+                    if let Some(keep) = self.kept_drafts.due(&owner, stored, std::time::Instant::now(), true) {
+                        self.save_draft(owner, keep);
+                    }
                 }
                 std::collections::hash_map::Entry::Occupied(entry) => self.refused.push((entry.key().clone(), draft)),
             },
