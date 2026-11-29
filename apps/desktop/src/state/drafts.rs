@@ -130,12 +130,14 @@ impl DraftList {
     }
 
     /// The store listed `drafts`. What the app wrote since it asked (`written`) is newer than the
-    /// list and stays as it is.
+    /// list and stays as it is; the list's own time replaces that of a draft only read meanwhile.
     pub fn listed(&mut self, drafts: Vec<KeptDraft>, written: impl Fn(&TimelineKey) -> bool) {
         for draft in drafts {
-            if !written(&draft.key) && !self.kept.iter().any(|kept| kept.key == draft.key) {
-                self.kept.push(draft);
+            if written(&draft.key) {
+                continue;
             }
+            self.kept.retain(|kept| kept.key != draft.key);
+            self.kept.push(draft);
         }
         self.kept.sort_by_key(|kept| std::cmp::Reverse(kept.updated_ms));
     }
@@ -187,10 +189,14 @@ impl State {
         }
     }
 
-    /// Throws a draft away from the Drafts page: its text in the store, and the reply and files
-    /// set aside with it.
-    pub fn discard_draft(&mut self, key: &TimelineKey) {
+    /// Asks to throw a draft away from the Drafts page; [`State::confirm`] carries it out.
+    pub fn ask_to_discard_draft(&mut self, key: &TimelineKey) {
         let Some(account) = self.nav.account.clone() else { return };
+        self.modal = Some(super::Modal::Confirm(super::Confirm::DiscardDraft { account, key: key.clone() }));
+    }
+
+    /// Throws a draft away: its text in the store, and the reply and files set aside with it.
+    pub(super) fn discard_draft(&mut self, account: AccountId, key: &TimelineKey) {
         let at = (account, key.clone());
         // A composer writing there keeps what it holds; the page shows with none open.
         if [ComposerTarget::Room, ComposerTarget::Thread]
@@ -272,9 +278,13 @@ impl State {
     /// and replaces it in the store too (even text typed and cleared again, here or since left).
     pub(super) fn draft_loaded(&mut self, at: Owner, draft: Option<Draft>) {
         let Some(draft) = draft else { return };
-        // A draft kept before the store listed drafts (a thread's) joins the Drafts page now.
-        let found = KeptDraft { key: at.1.clone(), draft: draft.clone(), updated_ms: super::now_ms() };
-        self.drafts_listed(&at.0, vec![found]);
+        // A draft kept before the store listed drafts (a thread's) joins the Drafts page now,
+        // unless the page holds it already (with the time it was written).
+        let listed = self.accounts.get(&at.0).is_some_and(|data| data.drafts.all().iter().any(|kept| kept.key == at.1));
+        if !listed {
+            let found = KeptDraft { key: at.1.clone(), draft: draft.clone(), updated_ms: super::now_ms() };
+            self.drafts_listed(&at.0, vec![found]);
+        }
         // The store already holds what was written since this was read.
         if self.kept_drafts.wrote(&at) {
             return;

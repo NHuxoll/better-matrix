@@ -5475,3 +5475,14 @@ fn a_threads_draft_on_the_drafts_page_should_open_its_thread() {
     press(&mut rt, &format!("draft-{}-{}", demo::DEMO_THREAD.0, demo::DEMO_THREAD.1));
     assert_eq!(rt.state.active_thread(), Some(demo::DEMO_THREAD.1));
 }
+
+#[test]
+fn the_drafts_bin_should_ask_before_throwing_the_draft_away() {
+    let mut rt = runtime(|s| {
+        demo::drafts(s);
+        s.open_drafts();
+    });
+    press(&mut rt, "draft-discard-!design:example.org");
+    assert!(matches!(rt.state.modal, Some(crate::state::Modal::Confirm(crate::state::Confirm::DiscardDraft { .. }))));
+    assert!(rt.presented("draft-!design:example.org").is_some());
+}

@@ -694,6 +694,8 @@
   "drafts.in_thread": "dans un fil",
   "drafts.open": "Ouvrir le brouillon là où il a été écrit",
   "drafts.discard": "Supprimer le brouillon",
+  "confirm.discard_draft_title": "Supprimer ce brouillon ?",
+  "confirm.discard_draft_body": "Le message que vous avez commencé ici sera supprimé. C'est irréversible.",
   "actions.copy_text": "Copier le texte",
   "actions.copy_code": "Copier le code",
   "actions.translate": "Traduire…",

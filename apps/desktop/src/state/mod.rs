@@ -673,6 +673,12 @@ pub enum Confirm {
         key: TimelineKey,
         event_id: String,
     },
+    /// Throw away a draft from the Drafts page: its text, and the reply and files set aside
+    /// with it.
+    DiscardDraft {
+        account: AccountId,
+        key: TimelineKey,
+    },
     /// End a poll: nobody can vote after, and it can't be opened again.
     EndPoll {
         account: AccountId,
@@ -4730,6 +4736,10 @@ impl State {
                 self.copy_to_my_stickers(media, name, dimensions);
                 return;
             }
+            Confirm::DiscardDraft { account, key } => {
+                self.discard_draft(account, &key);
+                return;
+            }
             other => other,
         };
         let (command, purpose) = match confirm {
@@ -4756,7 +4766,7 @@ impl State {
                 self.change_safety(&account, matrix_core::SafetyChange::Ignore { user_id, ignored: true }, decline);
                 return;
             }
-            Confirm::Deactivate { .. } | Confirm::CopyToStickers { .. } => return,
+            Confirm::Deactivate { .. } | Confirm::CopyToStickers { .. } | Confirm::DiscardDraft { .. } => return,
         };
         self.dispatch(command, purpose);
     }

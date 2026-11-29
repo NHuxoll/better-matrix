@@ -110,7 +110,7 @@ fn draft_row(s: &State, draft: &KeptDraft, room: &RoomSummary, p: &Palette) -> E
             icon_button(&icons::TRASH, t!("drafts.discard"), false, p.text_muted, p)
                 .key(format!("draft-discard-{id}"))
                 .help(t!("drafts.discard"))
-                .on_press(move |s: &mut State| s.discard_draft(&discard)),
+                .on_press(move |s: &mut State| s.ask_to_discard_draft(&discard)),
         )
 }
 

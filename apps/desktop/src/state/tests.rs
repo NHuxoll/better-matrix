@@ -5801,10 +5801,40 @@ fn discarding_a_draft_should_forget_it_in_the_store_and_on_the_page() {
     type_into(&mut s, ComposerTarget::Room, "never mind");
     s.open_drafts();
     drain(&mut commands);
-    s.discard_draft(&TimelineKey::room("!one:x"));
+    s.ask_to_discard_draft(&TimelineKey::room("!one:x"));
+    s.confirm();
     assert!(all_commands(&mut commands).iter().any(|c| matches!(c,
         Command::SaveDraft { key, draft: None, .. } if *key == TimelineKey::room("!one:x"))));
     assert_eq!(drafts_of(&s, &id), []);
+}
+
+#[test]
+fn closing_the_discard_confirmation_should_keep_the_draft() {
+    let (mut s, mut commands, id) = two_rooms();
+    type_into(&mut s, ComposerTarget::Room, "keep me");
+    s.open_drafts();
+    drain(&mut commands);
+    s.ask_to_discard_draft(&TimelineKey::room("!one:x"));
+    s.close_modal();
+    assert!(!all_commands(&mut commands).iter().any(|c| matches!(c, Command::SaveDraft { .. })));
+    assert_eq!(drafts_of(&s, &id), [(TimelineKey::room("!one:x"), "keep me".into())]);
+}
+
+#[test]
+fn a_draft_read_meanwhile_should_take_its_time_from_the_store_list() {
+    let (mut s, mut commands, id) = two_rooms();
+    s.select_room("!two:x");
+    let (request, _) = drain(&mut commands)
+        .into_iter()
+        .find(|(_, c)| matches!(c, Command::LoadDraft { key, .. } if *key == TimelineKey::room("!two:x")))
+        .unwrap();
+    let draft = Some(matrix_core::Draft { body: "old".into(), html: None });
+    apply(&mut s, Event::DraftLoaded { request, account: id.clone(), key: TimelineKey::room("!two:x"), draft });
+    let listed =
+        vec![kept_draft(TimelineKey::room("!one:x"), "newer", 2), kept_draft(TimelineKey::room("!two:x"), "old", 1)];
+    apply(&mut s, Event::Drafts { account: id.clone(), drafts: listed });
+    let bodies: Vec<String> = drafts_of(&s, &id).into_iter().map(|(_, body)| body).collect();
+    assert_eq!(bodies, ["newer", "old"]);
 }
 
 #[test]
@@ -5812,7 +5842,8 @@ fn a_discarded_draft_should_not_come_back_in_its_room() {
     let (mut s, _, _) = two_rooms();
     type_into(&mut s, ComposerTarget::Room, "never mind");
     s.open_drafts();
-    s.discard_draft(&TimelineKey::room("!one:x"));
+    s.ask_to_discard_draft(&TimelineKey::room("!one:x"));
+    s.confirm();
     s.select_room("!one:x");
     assert_eq!(s.composer.edit.text, "");
 }
@@ -5823,7 +5854,8 @@ fn a_listed_draft_never_opened_this_run_should_still_be_discarded_in_the_store()
     apply(&mut s, Event::Drafts { account: id, drafts: vec![kept_draft(TimelineKey::room("!two:x"), "old", 1)] });
     s.open_drafts();
     drain(&mut commands);
-    s.discard_draft(&TimelineKey::room("!two:x"));
+    s.ask_to_discard_draft(&TimelineKey::room("!two:x"));
+    s.confirm();
     assert!(all_commands(&mut commands).iter().any(|c| matches!(c,
         Command::SaveDraft { key, draft: None, .. } if *key == TimelineKey::room("!two:x"))));
 }

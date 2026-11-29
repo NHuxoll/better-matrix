@@ -694,6 +694,8 @@
   "drafts.in_thread": "in einem Thread",
   "drafts.open": "Entwurf dort öffnen, wo er geschrieben wurde",
   "drafts.discard": "Entwurf verwerfen",
+  "confirm.discard_draft_title": "Diesen Entwurf verwerfen?",
+  "confirm.discard_draft_body": "Die Nachricht, die du hier angefangen hast, wird gelöscht. Das lässt sich nicht rückgängig machen.",
   "actions.copy_text": "Text kopieren",
   "actions.copy_code": "Code kopieren",
   "actions.translate": "Übersetzen…",
