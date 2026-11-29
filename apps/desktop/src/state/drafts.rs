@@ -262,6 +262,9 @@ impl State {
     /// and replaces it in the store too (even text typed and cleared again, here or since left).
     pub(super) fn draft_loaded(&mut self, at: Owner, draft: Option<Draft>) {
         let Some(draft) = draft else { return };
+        // A draft kept before the store listed drafts (a thread's) joins the Drafts page now.
+        let found = KeptDraft { key: at.1.clone(), draft: draft.clone(), updated_ms: super::now_ms() };
+        self.drafts_listed(&at.0, vec![found]);
         // The store already holds what was written since this was read.
         if self.kept_drafts.wrote(&at) {
             return;

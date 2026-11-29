@@ -105,68 +105,101 @@ impl Account {
                     attachments: Vec::new(),
                 };
                 room.save_composer_draft(draft, thread.as_deref()).await?;
-                self.index_draft(key, Some(crate::engine::now_ms())).await;
+                self.index_draft(key, Some(crate::engine::now_ms())).await
             }
             None => {
                 room.clear_composer_draft(thread.as_deref()).await?;
-                self.index_draft(key, None).await;
+                self.index_draft(key, None).await
             }
         }
-        Ok(())
     }
 
-    /// Every draft this account keeps, the one written last first. Drafts of rooms the account
-    /// left, or that are gone from the store, leave the index.
+    /// Every draft this account keeps in the rooms it is in, the one written last first. The
+    /// index is written back as listed: drafts of rooms left, or gone from the store, leave it
+    /// (a room's draft comes back if it is joined again), and each joined room's own draft kept
+    /// before the index existed joins it (a thread's joins when read, [`Account::read_draft`]).
     pub async fn drafts(&self) -> Result<Vec<KeptDraft>, Error> {
-        let index = self.draft_index().await;
+        let index = self.draft_index().await?;
         let mut kept = Vec::new();
         for indexed in &index {
             let key = indexed.key();
-            // A room left since, or a draft its room's store no longer holds.
-            if let Ok(Some(draft)) = self.load_draft(&key).await {
+            if self.joined(&key.room_id)
+                && let Some(draft) = self.load_draft(&key).await?
+            {
                 kept.push(KeptDraft { key, draft, updated_ms: indexed.updated_ms });
             }
         }
-        if kept.len() != index.len() {
-            let left: Vec<Indexed> =
-                index.into_iter().filter(|indexed| kept.iter().any(|draft| draft.key == indexed.key())).collect();
-            self.write_draft_index(&left).await;
+        let now = crate::engine::now_ms();
+        for room in self.client().joined_rooms() {
+            let key = TimelineKey::room(room.room_id().as_str());
+            if !kept.iter().any(|draft| draft.key == key)
+                && let Some(draft) = self.load_draft(&key).await?
+            {
+                kept.push(KeptDraft { key, draft, updated_ms: now });
+            }
+        }
+        let listed: Vec<Indexed> = kept
+            .iter()
+            .map(|draft| Indexed {
+                room_id: draft.key.room_id.clone(),
+                thread: draft.key.thread.clone(),
+                updated_ms: draft.updated_ms,
+            })
+            .collect();
+        if listed != index {
+            self.write_draft_index(&listed).await?;
         }
         kept.sort_by_key(|kept| std::cmp::Reverse(kept.updated_ms));
         Ok(kept)
     }
 
+    /// The draft kept for the timeline `key`, as a composer reads it: one kept before the index
+    /// existed joins the index now (a thread's, which listing can't find).
+    pub async fn read_draft(&self, key: &TimelineKey) -> Result<Option<Draft>, Error> {
+        let draft = self.load_draft(key).await?;
+        if draft.is_some() && !self.draft_index().await?.iter().any(|indexed| indexed.key() == *key) {
+            self.index_draft(key, Some(crate::engine::now_ms())).await?;
+        }
+        Ok(draft)
+    }
+
+    /// Whether the account is in the room (not invited, left or unknown).
+    fn joined(&self, room_id: &str) -> bool {
+        matrix_sdk::ruma::RoomId::parse(room_id)
+            .ok()
+            .and_then(|room_id| self.client().get_room(&room_id))
+            .is_some_and(|room| room.state() == matrix_sdk::RoomState::Joined)
+    }
+
     /// Notes in the index that `key` holds a draft written at `updated_ms`, or (`None`) none.
-    async fn index_draft(&self, key: &TimelineKey, updated_ms: Option<u64>) {
-        let mut index = self.draft_index().await;
+    /// An index that can't be read is left as it is, rather than replaced by this one draft.
+    async fn index_draft(&self, key: &TimelineKey, updated_ms: Option<u64>) -> Result<(), Error> {
+        let mut index = self.draft_index().await?;
         let had = index.len();
         index.retain(|indexed| indexed.room_id != key.room_id || indexed.thread != key.thread);
         if updated_ms.is_none() && index.len() == had {
-            return;
+            return Ok(());
         }
         if let Some(updated_ms) = updated_ms {
             index.push(Indexed { room_id: key.room_id.clone(), thread: key.thread.clone(), updated_ms });
         }
-        self.write_draft_index(&index).await;
+        self.write_draft_index(&index).await
     }
 
-    async fn draft_index(&self) -> Vec<Indexed> {
-        match self.client().state_store().get_custom_value(INDEX).await {
-            Ok(Some(bytes)) => serde_json::from_slice(&bytes).unwrap_or_default(),
-            _ => Vec::new(),
-        }
+    async fn draft_index(&self) -> Result<Vec<Indexed>, Error> {
+        let bytes = self.client().state_store().get_custom_value(INDEX).await.map_err(matrix_sdk::Error::from)?;
+        // An index this version can't read is started afresh; the drafts themselves stay.
+        Ok(bytes.and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default())
     }
 
-    async fn write_draft_index(&self, index: &[Indexed]) {
+    async fn write_draft_index(&self, index: &[Indexed]) -> Result<(), Error> {
         let store = self.client().state_store();
-        let _ = if index.is_empty() {
-            store.remove_custom_value(INDEX).await.map(|_| ())
-        } else {
-            match serde_json::to_vec(index) {
-                Ok(bytes) => store.set_custom_value_no_read(INDEX, bytes).await,
-                Err(_) => Ok(()),
-            }
-        };
+        if index.is_empty() {
+            store.remove_custom_value(INDEX).await.map_err(matrix_sdk::Error::from)?;
+        } else if let Ok(bytes) = serde_json::to_vec(index) {
+            store.set_custom_value_no_read(INDEX, bytes).await.map_err(matrix_sdk::Error::from)?;
+        }
+        Ok(())
     }
 
     /// The draft kept for the timeline `key`, if any.
@@ -269,9 +302,72 @@ mod tests {
     async fn a_draft_in_a_room_the_account_is_not_in_should_leave_the_list() {
         let (_server, account) = account().await;
         let gone = Indexed { room_id: "!gone:example.org".into(), thread: None, updated_ms: 1 };
-        account.write_draft_index(&[gone]).await;
+        account.write_draft_index(&[gone]).await.expect("write");
         assert_eq!(account.drafts().await.expect("list"), Vec::new());
-        assert_eq!(account.draft_index().await, Vec::new());
+        assert_eq!(account.draft_index().await.expect("index"), Vec::new());
+    }
+
+    /// Keeps a draft the way the SDK did before the index existed.
+    async fn kept_unindexed(account: &Account, key: &TimelineKey, body: &str) {
+        let room = account.room(&key.room_id).expect("room");
+        let thread = key.thread.as_deref().map(|root| matrix_sdk::ruma::EventId::parse(root).expect("root"));
+        let draft = ComposerDraft {
+            plain_text: body.into(),
+            html_text: None,
+            draft_type: ComposerDraftType::NewMessage,
+            attachments: Vec::new(),
+        };
+        room.save_composer_draft(draft, thread.as_deref()).await.expect("save");
+    }
+
+    #[tokio::test]
+    async fn a_rooms_draft_kept_before_the_index_should_be_listed() {
+        let (_server, account) = account().await;
+        let key = TimelineKey::room("!room:example.org");
+        kept_unindexed(&account, &key, "From before").await;
+        let listed: Vec<String> =
+            account.drafts().await.expect("list").into_iter().map(|kept| kept.draft.body).collect();
+        assert_eq!(listed, ["From before"]);
+    }
+
+    #[tokio::test]
+    async fn a_threads_draft_kept_before_the_index_should_be_listed_once_read() {
+        let (_server, account) = account().await;
+        let key = TimelineKey::thread("!room:example.org", "$root");
+        kept_unindexed(&account, &key, "From before").await;
+        account.read_draft(&key).await.expect("read");
+        let listed: Vec<TimelineKey> = account.drafts().await.expect("list").into_iter().map(|kept| kept.key).collect();
+        assert_eq!(listed, [key]);
+    }
+
+    /// The test server's answers, with `!left:example.org` a room the account left.
+    fn with_a_left_room(request: &str) -> serde_json::Value {
+        let mut reply = crate::test_server::thread_response(request);
+        if request.contains("/sync?") {
+            reply["rooms"]["leave"] = serde_json::json!({"!left:example.org": {
+                "state": {"events": [
+                    {"type":"m.room.create","state_key":"","sender":"@a:example.org","event_id":"$lcreate","origin_server_ts":0,"content":{"creator":"@a:example.org","room_version":"10"}}
+                ]},
+                "timeline": {"events": [
+                    {"type":"m.room.member","state_key":"@a:example.org","sender":"@a:example.org","event_id":"$leave","origin_server_ts":1,"content":{"membership":"leave"}}
+                ], "limited": false}
+            }});
+        }
+        reply
+    }
+
+    #[tokio::test]
+    async fn a_draft_in_a_room_the_account_left_should_leave_the_list() {
+        let server = crate::test_server::Server::new(with_a_left_room);
+        let account = Account::for_test(&server.url()).await;
+        account
+            .client()
+            .sync_once(matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::ZERO))
+            .await
+            .expect("sync");
+        let left = TimelineKey::room("!left:example.org");
+        account.save_draft(&left, Some(Draft { body: "Too late".into(), html: None })).await.expect("save");
+        assert_eq!(account.drafts().await.expect("list"), Vec::new());
     }
 
     #[tokio::test]

@@ -3757,6 +3757,30 @@ fn a_failed_gif_on_screen_should_be_fetched_again_after_a_wait() {
 }
 
 #[test]
+fn an_earlier_fetch_failing_after_a_room_was_opened_again_should_not_undo_the_newer_one() {
+    let (mut s, mut commands) = state();
+    let id = AccountId::new("@a:example.org");
+    with_rooms(&mut s, &id, &["!one:x", "!two:x"], Vec::new());
+    s.select_room("!one:x");
+    let reset = || matrix_core::TimelineDiff::Reset(vec![gif_entry("a")]);
+    apply(
+        &mut s,
+        Event::TimelineChanged { account: id.clone(), key: TimelineKey::room("!one:x"), diffs: vec![reset()] },
+    );
+    let fetch = |commands: &mut DetachedCommands| {
+        drain(commands).into_iter().find(|(_, c)| matches!(c, Command::FetchGif { .. })).map(|(request, _)| request)
+    };
+    let first = fetch(&mut commands).unwrap();
+    s.select_room("!two:x");
+    s.select_room("!one:x");
+    apply(&mut s, Event::TimelineChanged { account: id, key: TimelineKey::room("!one:x"), diffs: vec![reset()] });
+    assert!(fetch(&mut commands).is_some(), "opening the room again fetches the GIF anew");
+    apply(&mut s, Event::Finished { request: first, result: Err("timed out".into()) });
+    apply(&mut s, Event::GifLoaded { url: "https://x.org/a.gif".into(), bytes: Arc::from(&b"GIF89a"[..]) });
+    assert!(s.gifs.player("https://x.org/a.gif").is_some());
+}
+
+#[test]
 fn coming_back_to_the_window_should_fetch_a_failed_gif_on_screen_at_once() {
     let (mut s, mut commands) = state();
     let id = AccountId::new("@a:example.org");
@@ -3780,9 +3804,9 @@ fn a_gif_in_a_room_opened_again_should_play_without_downloading_again() {
     let reset = matrix_core::TimelineDiff::Reset(vec![gif_entry("a")]);
     apply(&mut s, Event::TimelineChanged { account: id.clone(), key: TimelineKey::room("!one:x"), diffs: vec![reset] });
     apply(&mut s, Event::GifLoaded { url: "https://x.org/a.gif".into(), bytes: Arc::from(&b"GIF89a"[..]) });
+    drain(&mut commands);
     s.select_room("!two:x");
     s.select_room("!one:x");
-    drain(&mut commands);
     let reset = matrix_core::TimelineDiff::Reset(vec![gif_entry("a")]);
     apply(&mut s, Event::TimelineChanged { account: id, key: TimelineKey::room("!one:x"), diffs: vec![reset] });
     assert_eq!(gifs_fetched(&mut commands), 0);
@@ -5701,6 +5725,19 @@ fn a_draft_written_before_the_list_arrives_should_win_over_the_listed_one() {
 }
 
 #[test]
+fn a_draft_read_in_its_room_should_join_the_drafts_page() {
+    let (mut s, mut commands, id) = two_rooms();
+    s.select_room("!two:x");
+    let (request, _) = drain(&mut commands)
+        .into_iter()
+        .find(|(_, c)| matches!(c, Command::LoadDraft { key, .. } if *key == TimelineKey::room("!two:x")))
+        .unwrap();
+    let draft = Some(matrix_core::Draft { body: "from before".into(), html: None });
+    apply(&mut s, Event::DraftLoaded { request, account: id.clone(), key: TimelineKey::room("!two:x"), draft });
+    assert_eq!(drafts_of(&s, &id), [(TimelineKey::room("!two:x"), "from before".into())]);
+}
+
+#[test]
 fn opening_the_drafts_page_should_close_the_room() {
     let (mut s, _, _) = two_rooms();
     s.open_drafts();
@@ -5712,6 +5749,7 @@ fn opening_a_room_should_leave_the_drafts_page() {
     let (mut s, _, _) = two_rooms();
     s.open_drafts();
     s.select_room("!two:x");
+    assert!(!s.drafts_open());
     s.show_overview();
     assert!(!s.drafts_open());
 }

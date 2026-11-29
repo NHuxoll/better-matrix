@@ -3259,7 +3259,7 @@ impl State {
             Command::LoadDraft { account: id, key } => {
                 let loaded = self.account(&id).map(|account| {
                     let (queue, key) = (account.drafts.clone(), key.clone());
-                    queue.run(async move { account.load_draft(&key).await })
+                    queue.run(async move { account.read_draft(&key).await })
                 });
                 Box::pin(async move {
                     let draft = loaded?.await?;

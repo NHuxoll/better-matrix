@@ -2442,11 +2442,11 @@ impl State {
                 }
             }
             Purpose::Gif(url) => {
-                self.gifs.failed(&url, std::time::Instant::now());
+                self.gifs.fetch_failed(&url, request, std::time::Instant::now());
                 self.schedule_retry();
             }
             Purpose::PickerGif(url) => {
-                self.picker.players.failed(&url, std::time::Instant::now());
+                self.picker.players.fetch_failed(&url, request, std::time::Instant::now());
                 self.schedule_retry();
             }
             Purpose::LinkPreview(key) => {
@@ -3060,8 +3060,8 @@ impl State {
         // One shown before (a chat opened again) plays from its kept file at once.
         wanted.retain(|url| !self.gifs.reuse(url));
         for url in wanted {
-            self.gifs.loading(&url);
-            self.dispatch(Command::FetchGif { url: url.clone() }, Purpose::Gif(url));
+            let request = self.dispatch(Command::FetchGif { url: url.clone() }, Purpose::Gif(url.clone()));
+            self.gifs.fetching(&url, request);
         }
         // The GIF picker's previews load whatever the setting for GIFs in messages says, into
         // players of their own, still until the pointer is over one.
@@ -3075,8 +3075,8 @@ impl State {
         wanted.sort_unstable();
         wanted.retain(|url| !self.picker.players.reuse(url));
         for url in wanted {
-            self.picker.players.loading(&url);
-            self.dispatch(Command::FetchGif { url: url.clone() }, Purpose::PickerGif(url));
+            let request = self.dispatch(Command::FetchGif { url: url.clone() }, Purpose::PickerGif(url.clone()));
+            self.picker.players.fetching(&url, request);
         }
     }
 

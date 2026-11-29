@@ -365,8 +365,12 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
   index of the timelines holding one and when each was last written, in its store beside them
   (`chat.bettermatrix.drafts`), changed with every `SaveDraft` in the same `DraftQueue` job.
   `Command::ListDrafts` answers `Event::Drafts` (`KeptDraft`: where, the draft, when), the one
-  written last first, in order with the writes; drafts of rooms left or no longer in the store
-  leave the index then. The desktop asks once per run, when an account's rooms first arrive,
+  written last first, in order with the writes, for joined rooms only; the index is written back
+  as listed, so drafts of rooms left or no longer in the store leave it (a room's draft comes back
+  if the room is joined again). Drafts kept before the index existed join it: each joined room's
+  own when listed, a thread's when `LoadDraft` reads it (`Account::read_draft`), which the
+  desktop adds to its list too. A store that can't be read fails the write or list rather than
+  replacing the index. The desktop asks once per run, when an account's rooms first arrive,
   again after a failure, and then keeps its list (`DraftList`) in step with every draft it
   writes; a draft written before the answer comes wins over the listed one. The Drafts page
   (sidebar row, ADR 0005) lists the drafts of rooms the account is in: where (room, direct chat
@@ -559,7 +563,9 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
   - A download that isn't a GIF (`GIF8`) is marked broken: the link shows as text.
 - **Retries:** a failed download (media or linked GIF) waits 5 s, doubling up to 5 minutes, and
   is fetched again only if still on screen (`state::retry::Retries`). `poll` wakes when the
-  next wait ends; a success forgets the failures.
+  next wait ends; a success forgets the failures. A linked GIF's failure counts only for the
+  fetch it answers (`GifCache::fetch_failed`): a chat left and opened again while a fetch ran
+  fetches anew, and the older fetch failing late leaves the newer one, or the GIF it plays.
 - **Attachment preview:** `State::open_attachment` asks `Opens`: an image, PDF, video or audio
   clip opens the preview, any other file goes straight to the save dialog. It opens from a
   message or the room's Files panel.

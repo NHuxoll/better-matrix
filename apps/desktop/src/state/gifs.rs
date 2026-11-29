@@ -33,7 +33,8 @@ const MAX_FILE_BYTES: usize = 32 << 20;
 
 #[derive(Debug)]
 enum Entry {
-    Loading,
+    /// Being fetched, by the request named once it is sent.
+    Loading(Option<matrix_core::RequestId>),
     Playing(Player),
     /// Stopped to make room for newer ones while its timeline is still shown: not fetched
     /// again until the timeline is opened anew.
@@ -296,8 +297,27 @@ impl GifCache {
         !self.entries.contains_key(url) && self.retries.may_try(&url.to_owned(), now)
     }
 
+    /// `url` is being fetched by a request tests don't name.
+    #[cfg(test)]
     pub fn loading(&mut self, url: &str) {
-        self.entries.insert(url.to_owned(), Entry::Loading);
+        self.entries.insert(url.to_owned(), Entry::Loading(None));
+    }
+
+    /// `url` is being fetched by `request`: only that request's failure counts
+    /// ([`GifCache::fetch_failed`]).
+    pub fn fetching(&mut self, url: &str, request: matrix_core::RequestId) {
+        self.entries.insert(url.to_owned(), Entry::Loading(Some(request)));
+    }
+
+    /// The fetch `request` of `url` failed. A chat left and opened again while it ran fetched
+    /// `url` anew, and that newer fetch (or the GIF it already plays) stays.
+    pub fn fetch_failed(&mut self, url: &str, request: matrix_core::RequestId, now: Instant) {
+        match self.entries.get(url) {
+            None | Some(Entry::Loading(None)) => {}
+            Some(Entry::Loading(Some(asked))) if *asked == request => {}
+            Some(_) => return,
+        }
+        self.failed(url, now);
     }
 
     /// A download failed: it is tried again after a wait, while its timeline is shown.
@@ -325,7 +345,7 @@ impl GifCache {
         let Some(bytes) = self.files.iter().find(|(kept, _)| kept == url).map(|(_, bytes)| Arc::clone(bytes)) else {
             return false;
         };
-        self.entries.insert(url.to_owned(), Entry::Loading);
+        self.entries.insert(url.to_owned(), Entry::Loading(None));
         self.loaded(url.to_owned(), bytes);
         true
     }
@@ -354,7 +374,7 @@ impl GifCache {
     /// Starts playing a downloaded GIF, if it is still wanted: one whose timeline closed while
     /// it downloaded is dropped.
     pub fn loaded(&mut self, url: String, bytes: Arc<[u8]>) {
-        if !matches!(self.entries.get(&url), Some(Entry::Loading)) {
+        if !matches!(self.entries.get(&url), Some(Entry::Loading(_))) {
             return;
         }
         self.retries.succeeded(&url);
@@ -465,7 +485,7 @@ impl GifCache {
         // A retry still loading shows as failed, so the row keeps its height.
         match self.entries.get(url) {
             Some(Entry::Broken) => true,
-            None | Some(Entry::Loading) => self.retries.has_failed(&url.to_owned()),
+            None | Some(Entry::Loading(_)) => self.retries.has_failed(&url.to_owned()),
             Some(_) => false,
         }
     }
@@ -591,6 +611,32 @@ mod tests {
         gifs.failed("a", now);
         gifs.try_shown_again();
         assert!(!gifs.wants("a", now));
+    }
+
+    #[test]
+    fn an_older_fetch_failing_should_leave_the_newer_one_loading() {
+        let (mut gifs, now) = (GifCache::default(), Instant::now());
+        gifs.fetching("a", matrix_core::RequestId(2));
+        gifs.fetch_failed("a", matrix_core::RequestId(1), now);
+        gifs.loaded("a".into(), Arc::from(&b"GIF89a"[..]));
+        assert!(gifs.player("a").is_some());
+    }
+
+    #[test]
+    fn an_older_fetch_failing_should_leave_the_gif_playing() {
+        let (mut gifs, now) = (GifCache::default(), Instant::now());
+        gifs.fetching("a", matrix_core::RequestId(2));
+        gifs.loaded("a".into(), Arc::from(&b"GIF89a"[..]));
+        gifs.fetch_failed("a", matrix_core::RequestId(1), now);
+        assert!(gifs.player("a").is_some() && !gifs.has_failed("a"));
+    }
+
+    #[test]
+    fn the_current_fetch_failing_should_wait_to_try_again() {
+        let (mut gifs, now) = (GifCache::default(), Instant::now());
+        gifs.fetching("a", matrix_core::RequestId(1));
+        gifs.fetch_failed("a", matrix_core::RequestId(1), now);
+        assert!(gifs.has_failed("a") && !gifs.wants("a", now));
     }
 
     #[test]

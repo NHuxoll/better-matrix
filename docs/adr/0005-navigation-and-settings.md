@@ -223,7 +223,11 @@ Date: 2026-11-22
   app. The icon disappears when the window regains focus. Closing counts as losing focus
   (drafts are written, GIFs hold, new messages stay unread), and the window coming back on screen
   (`App::on_visibility`) counts as regaining it: Rune reports only changes of focus, and a window
-  closed while focused never reported losing it, so its return would otherwise never report focus. On Linux, a StatusNotifier host must
+  closed while focused never reported losing it, so its return would otherwise never report focus.
+  The tray's Open asks the system to bring the window forward, so it is focused nearly always; a
+  compositor that shows it without focus has the app treat it as focused until focus next moves
+  (rooms on screen marked read), the lesser fault than never playing GIFs or marking anything
+  read again until the user leaves the window and comes back. On Linux, a StatusNotifier host must
   accept the icon and remain available while the window is closed. This supports Plasma,
   GNOME with AppIndicator, Hyprland with the Waybar or Quickshell tray, Xfce's Notification Area,
   and Cinnamon with its XApp Status Applet. A failed registration or a lost host quits if the
