@@ -362,10 +362,15 @@ impl GifCache {
             .map(|(url, _)| url.clone())
             .collect();
         stopped.sort_unstable();
-        // Room for as many as there are free players and players off screen: downloads started
-        // now take theirs when they land.
+        // Room for as many as there are free players and players off screen; a download still
+        // on its way for a GIF on screen holds the player it takes when it lands.
         let off_screen = self.playing.iter().filter(|playing| !self.on_screen.contains(*playing)).count();
-        let room = self.max_players.saturating_sub(self.playing.len()) + off_screen;
+        let landing = self
+            .entries
+            .iter()
+            .filter(|(url, entry)| matches!(entry, Entry::Loading(_)) && self.on_screen.contains(*url))
+            .count();
+        let room = self.max_players.saturating_sub(self.playing.len() + landing) + off_screen;
         let mut fetch = Vec::new();
         for url in stopped.into_iter().take(room) {
             self.entries.remove(&url);
@@ -641,6 +646,23 @@ mod tests {
         gifs.keep_only(&shown(&["a".into(), "b".into()]));
         gifs.show(shown(&["a".into(), "b".into()]), true);
         assert_eq!(gifs.resume_stopped(), ["a"]);
+    }
+
+    #[test]
+    fn a_download_on_its_way_should_hold_the_player_it_resumes_into() {
+        let mut gifs = GifCache::with_players(1);
+        gifs.show(shown(&["a".into(), "b".into(), "c".into()]), true);
+        for url in ["a", "b", "c"] {
+            gifs.loading(url);
+            gifs.loaded(url.into(), Arc::from(&b"GIF89a"[..]));
+        }
+        gifs.files.retain(|(url, _)| url == "b");
+        gifs.keep_only(&shown(&["a".into(), "b".into()]));
+        gifs.show(shown(&["a".into(), "b".into()]), true);
+        let fetch = gifs.resume_stopped();
+        assert_eq!(fetch, ["a"]);
+        gifs.fetching("a", matrix_core::RequestId(1));
+        assert!(gifs.resume_stopped().is_empty() && gifs.player("b").is_none(), "b waits while a lands");
     }
 
     #[test]

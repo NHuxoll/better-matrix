@@ -64,7 +64,7 @@ struct Indexed {
 
 /// The index: the timelines holding a draft, and whether the rooms' drafts kept before it existed
 /// were looked for. That happens once, at the first listing: every draft written since is indexed
-/// as it is written, and the look holds the account's draft queue for a read per joined room.
+/// as it is written, and the look holds the account's draft queue for a read per known room.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Index {
     scanned: bool,
@@ -130,8 +130,8 @@ impl Account {
     /// Every draft this account keeps in the rooms it is in, the one written last first. The
     /// index is written back as listed: drafts gone from the store, or of rooms the account no
     /// longer knows, leave it; those of rooms it left stay unlisted, for a rejoin; and at the
-    /// first listing, each joined room's own draft kept before the index existed joins it (a
-    /// thread's joins when read, [`Account::read_draft`]).
+    /// first listing, each known room's own draft kept before the index existed joins it, unlisted
+    /// while the room isn't joined (a thread's joins when read, [`Account::read_draft`]).
     pub async fn drafts(&self) -> Result<Vec<KeptDraft>, Error> {
         let index = self.draft_index().await?;
         let mut kept = Vec::new();
