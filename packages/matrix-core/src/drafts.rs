@@ -62,6 +62,15 @@ struct Indexed {
     updated_ms: u64,
 }
 
+/// The index: the timelines holding a draft, and whether the rooms' drafts kept before it existed
+/// were looked for. That happens once, at the first listing: every draft written since is indexed
+/// as it is written, and the look holds the account's draft queue for a read per joined room.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct Index {
+    scanned: bool,
+    entries: Vec<Indexed>,
+}
+
 impl Indexed {
     fn key(&self) -> TimelineKey {
         TimelineKey { room_id: self.room_id.clone(), thread: self.thread.clone() }
@@ -120,14 +129,14 @@ impl Account {
 
     /// Every draft this account keeps in the rooms it is in, the one written last first. The
     /// index is written back as listed: drafts gone from the store, or of rooms the account no
-    /// longer knows, leave it; those of rooms it left stay unlisted, for a rejoin; and each joined
-    /// room's own draft kept before the index existed joins it (a thread's joins when read,
-    /// [`Account::read_draft`]).
+    /// longer knows, leave it; those of rooms it left stay unlisted, for a rejoin; and at the
+    /// first listing, each joined room's own draft kept before the index existed joins it (a
+    /// thread's joins when read, [`Account::read_draft`]).
     pub async fn drafts(&self) -> Result<Vec<KeptDraft>, Error> {
         let index = self.draft_index().await?;
         let mut kept = Vec::new();
         let mut away = Vec::new();
-        for indexed in &index {
+        for indexed in &index.entries {
             let key = indexed.key();
             if !self.joined(&key.room_id) {
                 if self.room(&key.room_id).is_ok() {
@@ -138,7 +147,7 @@ impl Account {
             }
         }
         let now = crate::engine::now_ms();
-        for room in self.client().joined_rooms() {
+        for room in self.client().joined_rooms().into_iter().filter(|_| !index.scanned) {
             let key = TimelineKey::room(room.room_id().as_str());
             if !kept.iter().any(|draft| draft.key == key)
                 && let Some(draft) = self.load_draft(&key).await?
@@ -146,7 +155,7 @@ impl Account {
                 kept.push(KeptDraft { key, draft, updated_ms: now });
             }
         }
-        let listed: Vec<Indexed> = kept
+        let entries: Vec<Indexed> = kept
             .iter()
             .map(|draft| Indexed {
                 room_id: draft.key.room_id.clone(),
@@ -155,8 +164,11 @@ impl Account {
             })
             .chain(away)
             .collect();
-        if listed.len() != index.len() || listed.iter().any(|indexed| !index.contains(indexed)) {
-            self.write_draft_index(&listed).await?;
+        if !index.scanned
+            || entries.len() != index.entries.len()
+            || entries.iter().any(|indexed| !index.entries.contains(indexed))
+        {
+            self.write_draft_index(&Index { scanned: true, entries }).await?;
         }
         kept.sort_by_key(|kept| std::cmp::Reverse(kept.updated_ms));
         Ok(kept)
@@ -175,7 +187,7 @@ impl Account {
 
     /// Adds `key` to the index, as written now, unless it is there already.
     async fn index_unindexed(&self, key: &TimelineKey) -> Result<(), Error> {
-        if self.draft_index().await?.iter().any(|indexed| indexed.key() == *key) {
+        if self.draft_index().await?.entries.iter().any(|indexed| indexed.key() == *key) {
             return Ok(());
         }
         self.index_draft(key, Some(crate::engine::now_ms())).await
@@ -193,29 +205,30 @@ impl Account {
     /// An index that can't be read is left as it is, rather than replaced by this one draft.
     async fn index_draft(&self, key: &TimelineKey, updated_ms: Option<u64>) -> Result<(), Error> {
         let mut index = self.draft_index().await?;
-        let had = index.len();
-        index.retain(|indexed| indexed.room_id != key.room_id || indexed.thread != key.thread);
-        if updated_ms.is_none() && index.len() == had {
+        let had = index.entries.len();
+        index.entries.retain(|indexed| indexed.room_id != key.room_id || indexed.thread != key.thread);
+        if updated_ms.is_none() && index.entries.len() == had {
             return Ok(());
         }
         if let Some(updated_ms) = updated_ms {
-            index.push(Indexed { room_id: key.room_id.clone(), thread: key.thread.clone(), updated_ms });
+            index.entries.push(Indexed { room_id: key.room_id.clone(), thread: key.thread.clone(), updated_ms });
         }
         self.write_draft_index(&index).await
     }
 
-    async fn draft_index(&self) -> Result<Vec<Indexed>, Error> {
+    async fn draft_index(&self) -> Result<Index, Error> {
         let bytes = self.client().state_store().get_custom_value(INDEX).await.map_err(matrix_sdk::Error::from)?;
         // An index this version can't read is started afresh; the drafts themselves stay.
         Ok(bytes.and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default())
     }
 
-    async fn write_draft_index(&self, index: &[Indexed]) -> Result<(), Error> {
-        let store = self.client().state_store();
-        if index.is_empty() {
-            store.remove_custom_value(INDEX).await.map_err(matrix_sdk::Error::from)?;
-        } else if let Ok(bytes) = serde_json::to_vec(index) {
-            store.set_custom_value_no_read(INDEX, bytes).await.map_err(matrix_sdk::Error::from)?;
+    async fn write_draft_index(&self, index: &Index) -> Result<(), Error> {
+        if let Ok(bytes) = serde_json::to_vec(index) {
+            self.client()
+                .state_store()
+                .set_custom_value_no_read(INDEX, bytes)
+                .await
+                .map_err(matrix_sdk::Error::from)?;
         }
         Ok(())
     }
@@ -320,9 +333,9 @@ mod tests {
     async fn a_draft_in_a_room_the_account_is_not_in_should_leave_the_list() {
         let (_server, account) = account().await;
         let gone = Indexed { room_id: "!gone:example.org".into(), thread: None, updated_ms: 1 };
-        account.write_draft_index(&[gone]).await.expect("write");
+        account.write_draft_index(&Index { scanned: true, entries: vec![gone] }).await.expect("write");
         assert_eq!(account.drafts().await.expect("list"), Vec::new());
-        assert_eq!(account.draft_index().await.expect("index"), Vec::new());
+        assert_eq!(account.draft_index().await.expect("index").entries, Vec::new());
     }
 
     /// Keeps a draft the way the SDK did before the index existed.
@@ -346,6 +359,14 @@ mod tests {
         let listed: Vec<String> =
             account.drafts().await.expect("list").into_iter().map(|kept| kept.draft.body).collect();
         assert_eq!(listed, ["From before"]);
+    }
+
+    #[tokio::test]
+    async fn rooms_should_be_looked_through_for_old_drafts_only_once() {
+        let (_server, account) = account().await;
+        account.drafts().await.expect("first list");
+        kept_unindexed(&account, &TimelineKey::room("!room:example.org"), "Not from before").await;
+        assert_eq!(account.drafts().await.expect("list"), Vec::new());
     }
 
     #[tokio::test]
@@ -400,7 +421,8 @@ mod tests {
         let thread = TimelineKey::thread("!left:example.org", "$root");
         account.save_draft(&thread, Some(Draft { body: "Later".into(), html: None })).await.expect("save");
         account.drafts().await.expect("list");
-        let indexed: Vec<TimelineKey> = account.draft_index().await.expect("index").iter().map(Indexed::key).collect();
+        let indexed: Vec<TimelineKey> =
+            account.draft_index().await.expect("index").entries.iter().map(Indexed::key).collect();
         assert_eq!(indexed, [thread]);
     }
 
@@ -408,9 +430,9 @@ mod tests {
     async fn an_index_entry_without_its_draft_should_leave_the_list() {
         let (_server, account) = account().await;
         let thread = Indexed { room_id: "!room:example.org".into(), thread: Some("$root".into()), updated_ms: 1 };
-        account.write_draft_index(&[thread]).await.expect("write");
+        account.write_draft_index(&Index { scanned: true, entries: vec![thread] }).await.expect("write");
         assert_eq!(account.drafts().await.expect("list"), Vec::new());
-        assert_eq!(account.draft_index().await.expect("index"), Vec::new());
+        assert_eq!(account.draft_index().await.expect("index").entries, Vec::new());
     }
 
     #[tokio::test]

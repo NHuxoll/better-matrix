@@ -3083,7 +3083,7 @@ impl State {
         // One shown before (a chat opened again) plays from its kept file at once, as does one
         // stopped to make room, once there is room again.
         wanted.retain(|url| !self.gifs.reuse(url));
-        self.gifs.resume_stopped();
+        wanted.extend(self.gifs.resume_stopped());
         for url in wanted {
             let request = self.dispatch(Command::FetchGif { url: url.clone() }, Purpose::Gif(url.clone()));
             self.gifs.fetching(&url, request);

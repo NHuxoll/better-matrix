@@ -370,7 +370,8 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
   written last first, in order with the writes, for joined rooms only; the index is written back
   as listed, so drafts no longer in the store, or of rooms the account no longer knows, leave it,
   while those of rooms it left stay in it unlisted, for a rejoin. Drafts kept before the index existed join it: each joined room's
-  own when listed, a thread's when `LoadDraft` reads it (`Account::read_draft`, the draft
+  own at the first listing (once: it holds the draft queue for a read per room, and every draft
+  written since is indexed as it is written), a thread's when `LoadDraft` reads it (`Account::read_draft`, the draft
   returned even if indexing it fails), which the desktop adds to its list too. A store that can't be read fails the write or list rather than
   replacing the index. The desktop asks once per run, when an account's rooms first arrive,
   again after a failure, and then keeps its list (`DraftList`) in step with every draft it

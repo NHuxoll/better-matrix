@@ -351,24 +351,30 @@ impl GifCache {
         true
     }
 
-    /// Plays again, from their kept files, the GIFs on screen stopped to make room, while there
-    /// is room for them now (other chats' GIFs let go since).
-    pub fn resume_stopped(&mut self) {
-        let stopped: Vec<String> = self
+    /// Plays again the GIFs on screen stopped to make room, while there is room for them now: a
+    /// free player, or one off screen to give way (those on screen never trade places). One
+    /// whose kept file went is returned, to fetch again.
+    pub fn resume_stopped(&mut self) -> Vec<String> {
+        let mut stopped: Vec<String> = self
             .entries
             .iter()
             .filter(|(url, entry)| matches!(entry, Entry::Stopped) && self.on_screen.contains(*url))
             .map(|(url, _)| url.clone())
             .collect();
+        stopped.sort_unstable();
+        let mut fetch = Vec::new();
         for url in stopped {
-            if self.playing.len() >= self.max_players {
-                return;
+            let room = self.playing.len() < self.max_players
+                || self.playing.iter().any(|playing| !self.on_screen.contains(playing));
+            if !room {
+                break;
             }
-            if self.files.iter().any(|(kept, _)| *kept == url) {
-                self.entries.remove(&url);
-                self.reuse(&url);
+            self.entries.remove(&url);
+            if !self.reuse(&url) {
+                fetch.push(url);
             }
         }
+        fetch
     }
 
     /// Keeps a downloaded file to play again, as the latest; the oldest go past
@@ -608,6 +614,46 @@ mod tests {
         gifs.show(shown(&["a".into()]), true);
         gifs.resume_stopped();
         assert!(gifs.player("a").is_some());
+    }
+
+    #[test]
+    fn a_gif_stopped_to_make_room_should_take_the_place_of_one_off_screen() {
+        let mut gifs = GifCache::with_players(1);
+        gifs.show(shown(&["a".into(), "b".into()]), true);
+        for url in ["a", "b"] {
+            gifs.loading(url);
+            gifs.loaded(url.into(), Arc::from(&b"GIF89a"[..]));
+        }
+        gifs.show(shown(&["a".into()]), true);
+        gifs.resume_stopped();
+        assert!(gifs.player("a").is_some() && gifs.player("b").is_none());
+    }
+
+    #[test]
+    fn gifs_on_screen_should_not_trade_places_to_resume() {
+        let mut gifs = GifCache::with_players(1);
+        gifs.show(shown(&["a".into(), "b".into()]), true);
+        for url in ["a", "b"] {
+            gifs.loading(url);
+            gifs.loaded(url.into(), Arc::from(&b"GIF89a"[..]));
+        }
+        gifs.resume_stopped();
+        assert!(gifs.player("a").is_none() && gifs.player("b").is_some());
+    }
+
+    #[test]
+    fn a_gif_stopped_to_make_room_without_its_file_should_be_fetched_again() {
+        let mut gifs = GifCache::with_players(1);
+        gifs.show(shown(&["a".into(), "b".into()]), true);
+        for url in ["a", "b"] {
+            gifs.loading(url);
+            gifs.loaded(url.into(), Arc::from(&b"GIF89a"[..]));
+        }
+        gifs.files.retain(|(url, _)| url != "a");
+        gifs.keep_only(&shown(&["a".into()]));
+        gifs.show(shown(&["a".into()]), true);
+        assert_eq!(gifs.resume_stopped(), ["a"]);
+        assert!(gifs.wants("a", Instant::now()));
     }
 
     #[test]
