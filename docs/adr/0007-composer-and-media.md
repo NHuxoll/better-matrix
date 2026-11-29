@@ -366,13 +366,15 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
   (`chat.bettermatrix.drafts`), changed with every `SaveDraft` in the same `DraftQueue` job.
   `Command::ListDrafts` answers `Event::Drafts` (`KeptDraft`: where, the draft, when), the one
   written last first, in order with the writes, for joined rooms only; the index is written back
-  as listed, so drafts of rooms left or no longer in the store leave it (a room's draft comes back
-  if the room is joined again). Drafts kept before the index existed join it: each joined room's
+  as listed, so drafts no longer in the store, or of rooms the account no longer knows, leave it,
+  while those of rooms it left stay in it unlisted, for a rejoin. Drafts kept before the index existed join it: each joined room's
   own when listed, a thread's when `LoadDraft` reads it (`Account::read_draft`), which the
   desktop adds to its list too. A store that can't be read fails the write or list rather than
   replacing the index. The desktop asks once per run, when an account's rooms first arrive,
   again after a failure, and then keeps its list (`DraftList`) in step with every draft it
-  writes; a draft written before the answer comes wins over the listed one. The Drafts page
+  writes; a draft written before the answer comes wins over the listed one. A timeline whose
+  draft the list holds takes it from there on its first visit, with no store read to wait for
+  (opening a draft from the page shows it at once, so typing meanwhile can't overwrite it). The Drafts page
   (sidebar row, ADR 0005) lists the drafts of rooms the account is in: where (room, direct chat
   or thread), the text, and when. A row opens its room and thread, the draft back in the
   composer; its bin forgets the draft in the store and drops the reply and files set aside with

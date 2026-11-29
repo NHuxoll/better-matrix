@@ -242,8 +242,18 @@ impl State {
                 }
             }
             if let Some(at) = &owner {
+                // The account's list already holds the store's draft (opened from the Drafts
+                // page, say): it comes back at once, with no read to wait for meanwhile.
+                let listed = (!self.drafts.contains_key(at) && !self.drafts_asked.contains(at))
+                    .then(|| self.accounts.get(&at.0)?.drafts.all().iter().find(|kept| kept.key == at.1))
+                    .flatten()
+                    .map(|kept| kept.draft.clone());
                 if let Some(draft) = self.drafts.remove(at) {
                     self.composer_mut(target).put_draft(draft);
+                } else if let Some(draft) = listed {
+                    self.drafts_asked.insert(at.clone());
+                    self.kept_drafts.loaded(at, Some(&draft));
+                    self.composer_mut(target).restore_draft(&draft);
                 } else if self.drafts_asked.insert(at.clone()) {
                     let (account, key) = at.clone();
                     self.dispatch(Command::LoadDraft { account, key }, Purpose::Draft(at.clone()));

@@ -115,17 +115,21 @@ impl Account {
     }
 
     /// Every draft this account keeps in the rooms it is in, the one written last first. The
-    /// index is written back as listed: drafts of rooms left, or gone from the store, leave it
-    /// (a room's draft comes back if it is joined again), and each joined room's own draft kept
-    /// before the index existed joins it (a thread's joins when read, [`Account::read_draft`]).
+    /// index is written back as listed: drafts gone from the store, or of rooms the account no
+    /// longer knows, leave it; those of rooms it left stay unlisted, for a rejoin; and each joined
+    /// room's own draft kept before the index existed joins it (a thread's joins when read,
+    /// [`Account::read_draft`]).
     pub async fn drafts(&self) -> Result<Vec<KeptDraft>, Error> {
         let index = self.draft_index().await?;
         let mut kept = Vec::new();
+        let mut away = Vec::new();
         for indexed in &index {
             let key = indexed.key();
-            if self.joined(&key.room_id)
-                && let Some(draft) = self.load_draft(&key).await?
-            {
+            if !self.joined(&key.room_id) {
+                if self.room(&key.room_id).is_ok() {
+                    away.push(indexed.clone());
+                }
+            } else if let Some(draft) = self.load_draft(&key).await? {
                 kept.push(KeptDraft { key, draft, updated_ms: indexed.updated_ms });
             }
         }
@@ -145,8 +149,9 @@ impl Account {
                 thread: draft.key.thread.clone(),
                 updated_ms: draft.updated_ms,
             })
+            .chain(away)
             .collect();
-        if listed != index {
+        if listed.len() != index.len() || listed.iter().any(|indexed| !index.contains(indexed)) {
             self.write_draft_index(&listed).await?;
         }
         kept.sort_by_key(|kept| std::cmp::Reverse(kept.updated_ms));
@@ -368,6 +373,22 @@ mod tests {
         let left = TimelineKey::room("!left:example.org");
         account.save_draft(&left, Some(Draft { body: "Too late".into(), html: None })).await.expect("save");
         assert_eq!(account.drafts().await.expect("list"), Vec::new());
+    }
+
+    #[tokio::test]
+    async fn a_draft_in_a_room_the_account_left_should_stay_indexed_for_a_rejoin() {
+        let server = crate::test_server::Server::new(with_a_left_room);
+        let account = Account::for_test(&server.url()).await;
+        account
+            .client()
+            .sync_once(matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::ZERO))
+            .await
+            .expect("sync");
+        let thread = TimelineKey::thread("!left:example.org", "$root");
+        account.save_draft(&thread, Some(Draft { body: "Later".into(), html: None })).await.expect("save");
+        account.drafts().await.expect("list");
+        let indexed: Vec<TimelineKey> = account.draft_index().await.expect("index").iter().map(Indexed::key).collect();
+        assert_eq!(indexed, [thread]);
     }
 
     #[tokio::test]

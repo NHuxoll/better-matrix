@@ -5738,6 +5738,17 @@ fn a_draft_read_in_its_room_should_join_the_drafts_page() {
 }
 
 #[test]
+fn a_listed_draft_should_be_back_in_its_composer_without_waiting_for_the_store() {
+    let (mut s, mut commands, id) = two_rooms();
+    apply(&mut s, Event::Drafts { account: id, drafts: vec![kept_draft(TimelineKey::room("!two:x"), "half done", 1)] });
+    s.open_drafts();
+    drain(&mut commands);
+    s.open_draft(&TimelineKey::room("!two:x"));
+    assert_eq!(s.composer.edit.text, "half done");
+    assert!(!all_commands(&mut commands).iter().any(|c| matches!(c, Command::LoadDraft { .. })));
+}
+
+#[test]
 fn opening_the_drafts_page_should_close_the_room() {
     let (mut s, _, _) = two_rooms();
     s.open_drafts();
@@ -5838,7 +5849,7 @@ fn a_kept_draft_should_not_replace_what_was_typed_meanwhile() {
 
 #[test]
 fn a_kept_draft_for_a_room_no_longer_shown_should_wait_for_the_next_visit() {
-    let (mut s, mut commands, id) = two_rooms();
+    let (mut s, _, id) = two_rooms();
     s.select_room("!two:x");
     let draft = matrix_core::Draft { body: "from last time".into(), html: None };
     apply(
@@ -5846,13 +5857,8 @@ fn a_kept_draft_for_a_room_no_longer_shown_should_wait_for_the_next_visit() {
         Event::DraftLoaded { request: RequestId(0), account: id, key: TimelineKey::room("!one:x"), draft: Some(draft) },
     );
     assert_eq!(s.composer.edit.text, "");
-    drain(&mut commands);
     s.select_room("!one:x");
-    assert!(
-        all_commands(&mut commands)
-            .iter()
-            .any(|c| matches!(c, Command::LoadDraft { key, .. } if *key == TimelineKey::room("!one:x")))
-    );
+    assert_eq!(s.composer.edit.text, "from last time");
 }
 
 #[test]

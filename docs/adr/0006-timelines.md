@@ -91,7 +91,8 @@ see who is typing there.
     pagination token from the time to first replies, including when nothing is cached.
     `timeline_bootstrap` merges that page with subscription changes by event ID, retains row
     keys and live replies, and hands back to ordinary diffs once the SDK has supplied every
-    early event. Completing a network page is not a subscription barrier or evidence that
+    early event. The page's messages name and picture their senders as the room's member store
+    knows them (`convert::messages`). Completing a network page is not a subscription barrier or evidence that
     unmatched replies were deleted: SDK pages also include reactions and edits. A reply already
     supplied by the SDK is never restored from its early copy if later removed, including
     additions/removals in one batch or before the direct response arrives. Both the direct

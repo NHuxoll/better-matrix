@@ -310,12 +310,13 @@ impl GifCache {
     }
 
     /// The fetch `request` of `url` failed. A chat left and opened again while it ran fetched
-    /// `url` anew, and that newer fetch (or the GIF it already plays) stays.
+    /// `url` anew, and that newer fetch (or the GIF it already plays) stays; one let go since
+    /// (its chat closed) waits for nothing.
     pub fn fetch_failed(&mut self, url: &str, request: matrix_core::RequestId, now: Instant) {
         match self.entries.get(url) {
-            None | Some(Entry::Loading(None)) => {}
+            Some(Entry::Loading(None)) => {}
             Some(Entry::Loading(Some(asked))) if *asked == request => {}
-            Some(_) => return,
+            _ => return,
         }
         self.failed(url, now);
     }
@@ -629,6 +630,15 @@ mod tests {
         gifs.loaded("a".into(), Arc::from(&b"GIF89a"[..]));
         gifs.fetch_failed("a", matrix_core::RequestId(1), now);
         assert!(gifs.player("a").is_some() && !gifs.has_failed("a"));
+    }
+
+    #[test]
+    fn a_fetch_let_go_failing_should_not_make_its_gif_wait() {
+        let (mut gifs, now) = (GifCache::default(), Instant::now());
+        gifs.fetching("a", matrix_core::RequestId(1));
+        gifs.keep_only(&HashSet::new());
+        gifs.fetch_failed("a", matrix_core::RequestId(1), now);
+        assert!(gifs.wants("a", now));
     }
 
     #[test]
