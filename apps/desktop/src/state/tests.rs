@@ -1327,6 +1327,28 @@ fn a_thread_arriving_before_its_senders_are_looked_up_should_keep_what_the_room_
 }
 
 #[test]
+fn a_thread_sender_the_member_list_names_later_should_get_their_name_then() {
+    let (mut s, _) = state();
+    let (id, key) = thread_beside_room(&mut s);
+    let unresolved = vec![message_from("$r1", "@ada:x", "@ada:x", None)];
+    apply(
+        &mut s,
+        Event::TimelineChanged {
+            account: id.clone(),
+            key: key.clone(),
+            diffs: vec![matrix_core::TimelineDiff::Reset(unresolved)],
+        },
+    );
+    let mut ada = read_member("@ada:x", "Ada");
+    ada.person.avatar = Some(MediaRef::opaque("mxc://x/ada"));
+    let members = matrix_core::Members { people: vec![ada], complete: true, ..Default::default() };
+    apply(&mut s, Event::Members { request: None, account: id.clone(), room_id: "!one:x".into(), members });
+    let thread = s.accounts.timeline_mut(&id, &key).unwrap();
+    let reply = thread.messages().next().unwrap();
+    assert_eq!((reply.sender_name.as_str(), reply.sender_avatar.is_some()), ("Ada", true));
+}
+
+#[test]
 fn a_thread_sender_already_looked_up_should_keep_their_own_profile() {
     let (mut s, _) = state();
     let (id, key) = thread_beside_room(&mut s);

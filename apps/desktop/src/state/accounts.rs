@@ -1932,13 +1932,11 @@ impl Accounts {
     pub fn fill_known_senders(&mut self, id: &AccountId, key: &TimelineKey) {
         let Some(account) = self.get_mut(id) else { return };
         let room = key.thread.as_ref().and_then(|_| account.timelines.get(&TimelineKey::room(&key.room_id)));
-        let members = account.members.get(&key.room_id);
         let resolved = |person: &matrix_core::Person| !unresolved(&person.id, &person.name, person.avatar.as_ref());
         let known = |user_id: &str| -> Option<matrix_core::Person> {
-            room.and_then(|room| room.sender(user_id)).filter(resolved).or_else(|| {
-                let members = members?;
-                members.people.iter().map(|member| &member.person).find(|person| person.id == user_id).cloned()
-            })
+            room.and_then(|room| room.sender(user_id))
+                .filter(resolved)
+                .or_else(|| Some(account.member(&key.room_id, user_id)?.person.clone()))
         };
         let Some(timeline) = account.timelines.get(key) else { return };
         let filled: Vec<(usize, matrix_core::Person)> = timeline

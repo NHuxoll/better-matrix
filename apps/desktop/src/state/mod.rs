@@ -1686,7 +1686,8 @@ impl State {
                         timeline.note_thread_root(root);
                     }
                 }
-                self.accounts.fill_known_senders(&account, &key);
+                // A room's change can name a sender its open thread still shows as an ID.
+                self.fill_known_senders(&account, &key.room_id);
                 self.refresh_readers();
                 if self.window_focused {
                     self.mark_timeline_read(account, key);
@@ -1751,7 +1752,8 @@ impl State {
             }
             Event::Members { request, .. } if request.is_some_and(|request| !self.pending.contains_key(&request)) => {}
             Event::Members { account, room_id, members, .. } => {
-                self.accounts.set_members(&account, room_id, members);
+                self.accounts.set_members(&account, room_id.clone(), members);
+                self.fill_known_senders(&account, &room_id);
                 self.request_timeline_media();
                 self.request_avatars();
             }
@@ -2654,6 +2656,21 @@ impl State {
         }
         self.closed_window = true;
         self.shell.close_window(self.settings.close_to_tray, tx);
+    }
+
+    /// Gives the senders the open timelines of a room show as bare IDs the name and picture the
+    /// account knows of them (`Accounts::fill_known_senders`): as either timeline or the room's
+    /// members change, whichever arrives first.
+    fn fill_known_senders(&mut self, account: &AccountId, room_id: &str) {
+        let keys: Vec<TimelineKey> = self
+            .open_timelines
+            .iter()
+            .filter(|(open, key)| open == account && key.room_id == room_id)
+            .map(|(_, key)| key.clone())
+            .collect();
+        for key in keys {
+            self.accounts.fill_known_senders(account, &key);
+        }
     }
 
     /// The window came on screen or went off it. One closed to the tray comes back focused, but

@@ -363,13 +363,15 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
   as a message's. The desktop keeps text and HTML.
 - **Drafts page:** the SDK can't list the composer drafts it keeps, so each account keeps an
   index of the timelines holding one and when each was last written, in its store beside them
-  (`chat.bettermatrix.drafts`), changed with every `SaveDraft` in the same `DraftQueue` job.
+  (`chat.bettermatrix.drafts`), changed with every `SaveDraft` in the same `DraftQueue` job: the
+  entry before the draft when keeping one, after it when forgetting, so a crash between leaves
+  at most an entry without a draft, which listing drops.
   `Command::ListDrafts` answers `Event::Drafts` (`KeptDraft`: where, the draft, when), the one
   written last first, in order with the writes, for joined rooms only; the index is written back
   as listed, so drafts no longer in the store, or of rooms the account no longer knows, leave it,
   while those of rooms it left stay in it unlisted, for a rejoin. Drafts kept before the index existed join it: each joined room's
-  own when listed, a thread's when `LoadDraft` reads it (`Account::read_draft`), which the
-  desktop adds to its list too. A store that can't be read fails the write or list rather than
+  own when listed, a thread's when `LoadDraft` reads it (`Account::read_draft`, the draft
+  returned even if indexing it fails), which the desktop adds to its list too. A store that can't be read fails the write or list rather than
   replacing the index. The desktop asks once per run, when an account's rooms first arrive,
   again after a failure, and then keeps its list (`DraftList`) in step with every draft it
   writes; a draft written before the answer comes wins over the listed one. A timeline whose

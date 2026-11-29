@@ -92,7 +92,10 @@ pub struct Draft {
 }
 
 impl Account {
-    /// Keeps `draft` for the timeline `key`, replacing what was kept; `None` forgets it.
+    /// Keeps `draft` for the timeline `key`, replacing what was kept; `None` forgets it. The
+    /// index is written first when keeping and last when forgetting, so a crash between the two
+    /// writes leaves at most an index entry without a draft, which listing drops, and never a
+    /// draft the Drafts page can't find.
     pub async fn save_draft(&self, key: &TimelineKey, draft: Option<Draft>) -> Result<(), Error> {
         let room = self.room(&key.room_id)?;
         let thread = key.thread.as_deref().map(matrix_sdk::ruma::EventId::parse).transpose()?;
@@ -104,8 +107,9 @@ impl Account {
                     draft_type: ComposerDraftType::NewMessage,
                     attachments: Vec::new(),
                 };
+                self.index_draft(key, Some(crate::engine::now_ms())).await?;
                 room.save_composer_draft(draft, thread.as_deref()).await?;
-                self.index_draft(key, Some(crate::engine::now_ms())).await
+                Ok(())
             }
             None => {
                 room.clear_composer_draft(thread.as_deref()).await?;
@@ -162,10 +166,19 @@ impl Account {
     /// existed joins the index now (a thread's, which listing can't find).
     pub async fn read_draft(&self, key: &TimelineKey) -> Result<Option<Draft>, Error> {
         let draft = self.load_draft(key).await?;
-        if draft.is_some() && !self.draft_index().await?.iter().any(|indexed| indexed.key() == *key) {
-            self.index_draft(key, Some(crate::engine::now_ms())).await?;
+        if draft.is_some() {
+            // The draft still comes back if indexing it fails; the next read tries again.
+            let _ = self.index_unindexed(key).await;
         }
         Ok(draft)
+    }
+
+    /// Adds `key` to the index, as written now, unless it is there already.
+    async fn index_unindexed(&self, key: &TimelineKey) -> Result<(), Error> {
+        if self.draft_index().await?.iter().any(|indexed| indexed.key() == *key) {
+            return Ok(());
+        }
+        self.index_draft(key, Some(crate::engine::now_ms())).await
     }
 
     /// Whether the account is in the room (not invited, left or unknown).
@@ -389,6 +402,15 @@ mod tests {
         account.drafts().await.expect("list");
         let indexed: Vec<TimelineKey> = account.draft_index().await.expect("index").iter().map(Indexed::key).collect();
         assert_eq!(indexed, [thread]);
+    }
+
+    #[tokio::test]
+    async fn an_index_entry_without_its_draft_should_leave_the_list() {
+        let (_server, account) = account().await;
+        let thread = Indexed { room_id: "!room:example.org".into(), thread: Some("$root".into()), updated_ms: 1 };
+        account.write_draft_index(&[thread]).await.expect("write");
+        assert_eq!(account.drafts().await.expect("list"), Vec::new());
+        assert_eq!(account.draft_index().await.expect("index"), Vec::new());
     }
 
     #[tokio::test]
