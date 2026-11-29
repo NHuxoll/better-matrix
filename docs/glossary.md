@@ -375,6 +375,13 @@ keeps it, coming back brings it back, and its text stays in this device's store 
 `Draft` in code (the stored text and formatting; the desktop's `composer::Draft` also holds the
 reply and attachments while the app runs).
 
+**Drafts page**
+: The account's unsent drafts in one list, the one written last first, opened from the Drafts
+row at the top of the sidebar (shown once there is one, with how many), like Slack's. A row opens
+its room or thread with the draft back in the composer; its bin, once confirmed, throws the draft
+away.
+`KeptDraft` (engine) and `DraftList` (desktop) in code.
+
 **Format**
 : One composer formatting action (bold, link, bulleted list, spoiler, formula, …).
 

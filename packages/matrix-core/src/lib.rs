@@ -90,7 +90,7 @@ pub use model::{
 /// How many messages a timeline page holds: what a room shows when it opens, and what each
 /// scroll to the top loads. About a screen and a half at the desktop's density.
 pub const HISTORY_PAGE: u16 = 30;
-pub use drafts::Draft;
+pub use drafts::{Draft, KeptDraft};
 pub use history::{MessagePreview, SharedFile, ThreadInfo};
 pub use people::{MemberRole, Members, Moderation, PersonPresence, Presence, RoomMember};
 pub use permalinks::{LinkAction, LinkTarget, Permalink};

@@ -281,10 +281,14 @@ async fn message(room: &Room, event: &TimelineEvent) -> Option<Message> {
     else {
         return None;
     };
+    // The sender's name and picture as the room's member store knows them: a thread's first
+    // replies show both before the SDK has looked anyone up.
+    let member = room.get_member_no_sync(&event.sender).await.ok().flatten();
     Some(Message {
         event_id: event.event_id.to_string(),
         sender_id: event.sender.to_string(),
-        sender_name: sender_name(room, &event.sender).await,
+        sender_name: member.as_ref().map_or_else(|| event.sender.to_string(), |member| member.name().to_owned()),
+        sender_avatar: member.as_ref().and_then(|member| member.avatar_url()).map(ToOwned::to_owned).and_then(avatar),
         content: content(&event.content.msgtype),
         timestamp_ms: u64::from(event.origin_server_ts.0),
         ..Message::default()
@@ -626,6 +630,35 @@ mod tests {
         let events = [message("$a"), message("$b"), reaction];
         let latest = latest_message(&room, &events).await;
         assert!(latest.is_some() && latest == messages(&room, &events).await.pop(), "{latest:?}");
+    }
+
+    #[tokio::test]
+    async fn a_message_should_carry_its_senders_picture_from_the_member_store() {
+        let server = crate::test_server::Server::new(|request| {
+            let mut reply = crate::test_server::thread_response(request);
+            if request.contains("/sync?") {
+                let state =
+                    reply["rooms"]["join"]["!room:example.org"]["state"]["events"].as_array_mut().expect("room state");
+                state.push(serde_json::json!({
+                    "type": "m.room.member", "state_key": "@b:example.org", "sender": "@b:example.org",
+                    "event_id": "$b", "origin_server_ts": 0,
+                    "content": {"membership": "join", "displayname": "Grace", "avatar_url": "mxc://example.org/grace"}
+                }));
+            }
+            reply
+        });
+        let account = crate::Account::for_test(&server.url()).await;
+        account
+            .client()
+            .sync_once(matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::ZERO))
+            .await
+            .expect("sync room");
+        let room = account.client().get_room(matrix_sdk::ruma::room_id!("!room:example.org")).expect("room");
+        let message = event(serde_json::json!({"type":"m.room.message", "event_id":"$m", "sender":"@b:example.org",
+            "origin_server_ts":1, "content":{"msgtype":"m.text", "body":"hi"}}));
+        let converted = messages(&room, &[message]).await.pop().expect("message");
+        assert_eq!(converted.sender_name, "Grace");
+        assert!(converted.sender_avatar.is_some());
     }
 
     fn event(value: serde_json::Value) -> TimelineEvent {

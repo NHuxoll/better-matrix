@@ -2,11 +2,13 @@
 //! app knows, and when a composer's draft should be written there. A draft being typed is written
 //! at most every `EVERY`; an emptied one (sent or cleared) and the draft of a timeline being left
 //! at once, so a sent message never comes back as a draft after a restart.
+//! Each account also lists its drafts for the Drafts page ([`DraftList`]): read from the store
+//! once, then kept in step with every draft the app writes.
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use matrix_core::{AccountId, Command, Draft, TimelineKey};
+use matrix_core::{AccountId, Command, Draft, KeptDraft, TimelineKey};
 
 use super::{ComposerTarget, Purpose, State};
 
@@ -72,6 +74,13 @@ impl Kept {
         Some(draft.cloned())
     }
 
+    /// The draft of `at` was thrown away from the Drafts page and is being forgotten in the
+    /// store: a read answered later is older than that.
+    pub fn discarded(&mut self, at: &Owner) {
+        self.loaded(at, None);
+        self.wrote.insert(at.clone());
+    }
+
     /// Whether the user changed the draft of `at` this run.
     pub fn touched(&self, at: &Owner) -> bool {
         self.touched.contains(at)
@@ -96,7 +105,111 @@ impl Kept {
     }
 }
 
+/// An account's drafts, for the Drafts page: as the store listed them (`Event::Drafts`), then
+/// changed by each draft the app writes.
+#[derive(Debug, Default)]
+pub struct DraftList {
+    /// Whether the store was asked for them.
+    pub asked: bool,
+    /// The drafts, the one written last first.
+    kept: Vec<KeptDraft>,
+}
+
+impl DraftList {
+    /// The drafts, the one written last first.
+    pub fn all(&self) -> &[KeptDraft] {
+        &self.kept
+    }
+
+    /// The draft of `key` was written: `draft` (none, or blank text, forgets it), at `now_ms`.
+    pub fn wrote(&mut self, key: &TimelineKey, draft: Option<&Draft>, now_ms: u64) {
+        self.kept.retain(|kept| kept.key != *key);
+        if let Some(draft) = draft.filter(|draft| !draft.body.trim().is_empty()) {
+            self.kept.insert(0, KeptDraft { key: key.clone(), draft: draft.clone(), updated_ms: now_ms });
+        }
+    }
+
+    /// The store listed `drafts`. What the app wrote since it asked (`written`) is newer than the
+    /// list and stays as it is; the list's own time replaces that of a draft only read meanwhile.
+    pub fn listed(&mut self, drafts: Vec<KeptDraft>, written: impl Fn(&TimelineKey) -> bool) {
+        for draft in drafts {
+            if written(&draft.key) {
+                continue;
+            }
+            self.kept.retain(|kept| kept.key != draft.key);
+            self.kept.push(draft);
+        }
+        self.kept.sort_by_key(|kept| std::cmp::Reverse(kept.updated_ms));
+    }
+}
+
 impl State {
+    /// Writes the draft of `at` to the store, and notes it in its account's draft list.
+    pub(super) fn save_draft(&mut self, at: Owner, draft: Option<Draft>) {
+        let (account, key) = at;
+        if let Some(data) = self.accounts.get_mut(&account) {
+            data.drafts.wrote(&key, draft.as_ref(), super::now_ms());
+        }
+        self.dispatch(Command::SaveDraft { account, key, draft }, Purpose::KeepDraft);
+    }
+
+    /// Asks the store for an account's drafts, once: the Drafts page lists them.
+    pub(super) fn list_drafts(&mut self, account: &AccountId) {
+        let Some(data) = self.accounts.get_mut(account) else { return };
+        if std::mem::replace(&mut data.drafts.asked, true) {
+            return;
+        }
+        self.dispatch(Command::ListDrafts { account: account.clone() }, Purpose::ListDrafts(account.clone()));
+    }
+
+    /// The store listed an account's drafts.
+    pub(super) fn drafts_listed(&mut self, account: &AccountId, drafts: Vec<KeptDraft>) {
+        let kept = &self.kept_drafts;
+        if let Some(data) = self.accounts.get_mut(account) {
+            data.drafts.listed(drafts, |key| kept.wrote(&(account.clone(), key.clone())));
+        }
+    }
+
+    /// Shows the active account's Drafts page in the main pane, closing the room open.
+    pub fn open_drafts(&mut self) {
+        let Some(account) = self.nav.account.clone() else { return };
+        self.nav.rooms.remove(&account);
+        self.nav.drafts.insert(account);
+        self.popover = None;
+        self.sync_timeline();
+    }
+
+    /// Opens a draft from the Drafts page where it was being written: its room (in a scope that
+    /// lists it), and its thread.
+    pub fn open_draft(&mut self, key: &TimelineKey) {
+        let Some(account) = self.nav.account.clone() else { return };
+        self.open_room(&account, &key.room_id);
+        if let Some(root) = &key.thread {
+            self.open_thread(root);
+        }
+    }
+
+    /// Asks to throw a draft away from the Drafts page; [`State::confirm`] carries it out.
+    pub fn ask_to_discard_draft(&mut self, key: &TimelineKey) {
+        let Some(account) = self.nav.account.clone() else { return };
+        self.modal = Some(super::Modal::Confirm(super::Confirm::DiscardDraft { account, key: key.clone() }));
+    }
+
+    /// Throws a draft away: its text in the store, and the reply and files set aside with it.
+    pub(super) fn discard_draft(&mut self, account: AccountId, key: &TimelineKey) {
+        let at = (account, key.clone());
+        // A composer writing there keeps what it holds; the page shows with none open.
+        if [ComposerTarget::Room, ComposerTarget::Thread]
+            .iter()
+            .any(|target| self.composer(*target).owner.as_ref() == Some(&at))
+        {
+            return;
+        }
+        self.drafts.remove(&at);
+        self.kept_drafts.discarded(&at);
+        self.save_draft(at, None);
+    }
+
     /// Each composer holds the draft of the timeline it writes into. Leaving a timeline keeps
     /// its draft (in memory, its text in the store too); arriving brings the timeline's back,
     /// from memory, or on the first visit this run from the store. `shown` are the timelines on
@@ -121,8 +234,7 @@ impl State {
                 }
                 let draft = self.composer_mut(target).take_draft();
                 if let Some(keep) = self.kept_drafts.due(&left, draft.stored(), now, true) {
-                    let (account, key) = left.clone();
-                    self.dispatch(Command::SaveDraft { account, key, draft: keep }, Purpose::KeepDraft);
+                    self.save_draft(left.clone(), keep);
                 }
                 if draft.is_empty() {
                     // A read of the store still on its way now finds the composer gone; the next
@@ -136,8 +248,23 @@ impl State {
                 }
             }
             if let Some(at) = &owner {
-                if let Some(draft) = self.drafts.remove(at) {
-                    self.composer_mut(target).put_draft(draft);
+                // The account's list already holds the store's draft (opened from the Drafts
+                // page, say): it comes back at once, with no read to wait for meanwhile, beside a
+                // reply or files set aside before the read answered.
+                let listed = (!self.kept_drafts.touched(at))
+                    .then(|| self.accounts.get(&at.0)?.drafts.all().iter().find(|kept| kept.key == at.1))
+                    .flatten()
+                    .map(|kept| kept.draft.clone());
+                if let Some(mut parked) = self.drafts.remove(at) {
+                    if let Some(draft) = listed.filter(|_| parked.stored().is_none()) {
+                        parked.restore(&draft);
+                        self.kept_drafts.loaded(at, Some(&draft));
+                    }
+                    self.composer_mut(target).put_draft(parked);
+                } else if let Some(draft) = listed.filter(|_| !self.drafts_asked.contains(at)) {
+                    self.drafts_asked.insert(at.clone());
+                    self.kept_drafts.loaded(at, Some(&draft));
+                    self.composer_mut(target).restore_draft(&draft);
                 } else if self.drafts_asked.insert(at.clone()) {
                     let (account, key) = at.clone();
                     self.dispatch(Command::LoadDraft { account, key }, Purpose::Draft(at.clone()));
@@ -156,6 +283,13 @@ impl State {
     /// and replaces it in the store too (even text typed and cleared again, here or since left).
     pub(super) fn draft_loaded(&mut self, at: Owner, draft: Option<Draft>) {
         let Some(draft) = draft else { return };
+        // A draft kept before the store listed drafts (a thread's) joins the Drafts page now,
+        // unless the page holds it already (with the time it was written).
+        let listed = self.accounts.get(&at.0).is_some_and(|data| data.drafts.all().iter().any(|kept| kept.key == at.1));
+        if !listed {
+            let found = KeptDraft { key: at.1.clone(), draft: draft.clone(), updated_ms: super::now_ms() };
+            self.drafts_listed(&at.0, vec![found]);
+        }
         // The store already holds what was written since this was read.
         if self.kept_drafts.wrote(&at) {
             return;
@@ -170,8 +304,7 @@ impl State {
             };
             self.kept_drafts.loaded(&at, Some(&draft));
             if let Some(keep) = self.kept_drafts.due(&at, left, Instant::now(), true) {
-                let (account, key) = at;
-                self.dispatch(Command::SaveDraft { account, key, draft: keep }, Purpose::KeepDraft);
+                self.save_draft(at, keep);
             }
             return;
         }
@@ -192,16 +325,18 @@ impl State {
     }
 
     /// Writes the drafts on screen to the store as they change (`Kept::due`).
-    pub(super) fn keep_drafts(&mut self, now: Instant, tx: &mut rune::Tx) {
-        self.write_drafts(now, false);
+    /// True when it wrote any: the Drafts row and page show them.
+    pub(super) fn keep_drafts(&mut self, now: Instant, tx: &mut rune::Tx) -> bool {
+        let wrote = self.write_drafts(now, false);
         if let Some(wait) = self.kept_drafts.wait(now) {
             tx.wake_after(wait);
         }
+        wrote
     }
 
     /// Writes the drafts on screen that changed; `now_or_never` writes them without waiting, as
     /// the window loses focus (the app may be about to quit).
-    pub(super) fn write_drafts(&mut self, now: Instant, now_or_never: bool) {
+    pub(super) fn write_drafts(&mut self, now: Instant, now_or_never: bool) -> bool {
         let mut due = Vec::new();
         for composer in [&mut self.composer, &mut self.thread_composer] {
             if composer.owner.is_none() {
@@ -213,9 +348,11 @@ impl State {
                 due.push((owner.clone(), keep));
             }
         }
-        for ((account, key), draft) in due {
-            self.dispatch(Command::SaveDraft { account, key, draft }, Purpose::KeepDraft);
+        let wrote = !due.is_empty();
+        for (owner, draft) in due {
+            self.save_draft(owner, draft);
         }
+        wrote
     }
 }
 

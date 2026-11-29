@@ -53,11 +53,17 @@ Date: 2026-11-22
     when it lists the room, otherwise choose Home or a joined space that lists it. A joined
     room opens with a corresponding sidebar entry, including invitations accepted from another
     space.
+  - **Drafts page:** the Drafts row at the top of the sidebar (with how many) opens the account's
+    Drafts page in the main pane in place of the Overview (`Nav::drafts`, `State::drafts_open`),
+    closing the room open; opening a room, choosing a scope or showing the Overview leaves it.
+    Its drafts open through `open_room`, then their thread. See ADR 0007 for the list itself.
   - Changing screen, account, scope or room lands the destination at once. Navigation actions
     use `navigate` in the input transaction; the reducer also settles an event that navigates.
     A deferred poll is too late, because Rune polls before input. Threads and side panels keep
     their motion within the current room.
 - **Sections:** separate for Home and for each space.
+  - The Drafts row stands above everything in every scope, under the note to self, once the
+    account keeps a draft or while its page shows: drafts belong to the account, not a scope.
   - The note to self (ADR 0008) stands above everything in Home, invitations included, with a
     note icon instead of a face, once the user has made one. It is in no section, isn't dragged,
     and its tags don't move it. Spaces never list it, even one the user added it to: it belongs
@@ -214,7 +220,14 @@ Date: 2026-11-22
     and Linux don't keep the rooms opened at all (`Shell::offers_jump_list`).
 - **Close to tray:** by default, closing the main window leaves the engine and app state running
   with a system tray icon (a menu-bar item on macOS). Its menu reopens the window or quits the
-  app. The icon disappears when the window regains focus. On Linux, a StatusNotifier host must
+  app. The icon disappears when the window regains focus. Closing counts as losing focus
+  (drafts are written, GIFs hold, new messages stay unread), and the window coming back on screen
+  (`App::on_visibility`) counts as regaining it: Rune reports only changes of focus, and a window
+  closed while focused never reported losing it, so its return would otherwise never report focus.
+  The tray's Open asks the system to bring the window forward, so it is focused nearly always; a
+  compositor that shows it without focus has the app treat it as focused until focus next moves
+  (rooms on screen marked read), the lesser fault than never playing GIFs or marking anything
+  read again until the user leaves the window and comes back. On Linux, a StatusNotifier host must
   accept the icon and remain available while the window is closed. This supports Plasma,
   GNOME with AppIndicator, Hyprland with the Waybar or Quickshell tray, Xfce's Notification Area,
   and Cinnamon with its XApp Status Applet. A failed registration or a lost host quits if the

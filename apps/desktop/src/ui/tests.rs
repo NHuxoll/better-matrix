@@ -5440,3 +5440,49 @@ fn a_place_on_the_map_viewer_should_wake_the_view_as_it_leaves() {
     let ada = pins.iter().find(|pin| pin.message.event_id == "$ada-place").expect("Ada's place");
     assert!(rt.state.location_expiries.contains(&(ada.leaves_at() + 1)));
 }
+
+#[test]
+fn the_drafts_row_should_open_the_drafts_page() {
+    let mut rt = runtime(demo::drafts);
+    press(&mut rt, super::sidebar::DRAFTS_ROW);
+    assert!(rt.state.drafts_open());
+    assert!(rt.presented("draft-!dm-grace:example.org").is_some());
+}
+
+#[test]
+fn the_drafts_row_should_hide_while_the_account_keeps_no_draft() {
+    let rt = runtime(|_| {});
+    assert!(rt.presented(super::sidebar::DRAFTS_ROW).is_none());
+}
+
+#[test]
+fn a_draft_on_the_drafts_page_should_open_where_it_was_written() {
+    let mut rt = runtime(|s| {
+        demo::drafts(s);
+        s.open_drafts();
+    });
+    press(&mut rt, "draft-!design:example.org");
+    assert_eq!(rt.state.active_room_id(), Some("!design:example.org"));
+    assert_eq!(rt.state.active_scope(), crate::state::Scope::Space(demo::WORK_SPACE.into()));
+}
+
+#[test]
+fn a_threads_draft_on_the_drafts_page_should_open_its_thread() {
+    let mut rt = runtime(|s| {
+        demo::drafts(s);
+        s.open_drafts();
+    });
+    press(&mut rt, &format!("draft-{}-{}", demo::DEMO_THREAD.0, demo::DEMO_THREAD.1));
+    assert_eq!(rt.state.active_thread(), Some(demo::DEMO_THREAD.1));
+}
+
+#[test]
+fn the_drafts_bin_should_ask_before_throwing_the_draft_away() {
+    let mut rt = runtime(|s| {
+        demo::drafts(s);
+        s.open_drafts();
+    });
+    press(&mut rt, "draft-discard-!design:example.org");
+    assert!(matches!(rt.state.modal, Some(crate::state::Modal::Confirm(crate::state::Confirm::DiscardDraft { .. }))));
+    assert!(rt.presented("draft-!design:example.org").is_some());
+}

@@ -361,6 +361,31 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
   the rest escaped text), so mentions, `@room`, custom emoji and spoilers come back as the pills
   they were; phones read that HTML as their source only when it spells the body exactly, else
   as a message's. The desktop keeps text and HTML.
+- **Drafts page:** the SDK can't list the composer drafts it keeps, so each account keeps an
+  index of the timelines holding one and when each was last written, in its store beside them
+  (`chat.bettermatrix.drafts`), changed with every `SaveDraft` in the same `DraftQueue` job: the
+  entry before the draft when keeping one, after it when forgetting, so a crash between leaves
+  at most an entry without a draft, which listing drops.
+  `Command::ListDrafts` answers `Event::Drafts` (`KeptDraft`: where, the draft, when), the one
+  written last first, in order with the writes, for joined rooms only; the index is written back
+  as listed, so drafts no longer in the store, or of rooms the account no longer knows, leave it,
+  while those of rooms it left stay in it unlisted, for a rejoin. Drafts kept before the index existed join it: each known room's
+  own at the first listing (unlisted while the room isn't joined) (once: it holds the draft queue for a read per room, and every draft
+  written since is indexed as it is written), a thread's when `LoadDraft` reads it (`Account::read_draft`, the draft
+  returned even if indexing it fails), which the desktop adds to its list too. A store that can't be read fails the write or list rather than
+  replacing the index. The desktop asks once per run, when an account's rooms first arrive,
+  again after a failure, and then keeps its list (`DraftList`) in step with every draft it
+  writes (a refused scheduled message parked in a timeline no longer shown is written too); a
+  draft written before the answer comes wins over the listed one, and the list's time
+  replaces that of a draft only read meanwhile. A timeline whose
+  draft the list holds takes it from there on its first visit (beside a reply or files set aside
+  before a read answered, unless the user changed the draft), with no store read to wait for
+  (opening a draft from the page shows it at once, so typing meanwhile can't overwrite it). The Drafts page
+  (sidebar row, ADR 0005) lists the drafts of rooms the account is in: where (room, direct chat
+  or thread), the text, and when. A row opens its room and thread, the draft back in the
+  composer; its bin asks first (`Confirm::DiscardDraft`), then forgets the draft in the store and
+  drops the reply and files set aside with it (`State::discard_draft`), so a read still on its way doesn't bring it back. Phones list no
+  drafts yet; they ignore `Event::Drafts`.
 - **Uploads:** `Outgoing::File` carries an `Upload`, a path on disk or bytes with a name.
   - An upload whose name says it is a picture shows in the composer as a 64-point thumbnail,
     the picture alone cropped square with rounded corners and its remove button over its corner
@@ -529,11 +554,19 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
   - Past 128 MiB of frames across them, those off screen are forgotten, the one shown longest
     ago first, and fetched again if they come back; those on screen keep theirs. Each frame is
     still copied into the picture as it shows: Rune's `Pixels::set` takes an owned buffer.
-  - One stopped to make room is marked, not forgotten, so it isn't refetched while shown.
+  - One stopped to make room is marked, not forgotten, so it isn't refetched while shown; it
+    plays again from its kept file (or fetched again) once there is room: as many as there are
+    free players or players off screen, a download on its way holding the player it will take
+    (`GifCache::resume_stopped`).
   - GIFs of timelines no longer shown, or all with linked GIFs off, are let go; a download
-    finishing after that is dropped, not played.
+    finishing after that is dropped, not played. Their downloaded files stay, up to 32 MiB (none
+    for the GIF picker's previews, which GIPHY's terms let an app show but not keep), the latest
+    started kept longest (`GifCache::reuse`), so a chat opened again plays its
+    GIFs at once rather than downloading each anew (a GIPHY link is two requests).
   - Only those on screen play, and only while the window is focused; the rest hold their
-    frame.
+    frame. Focus coming back tries the failed downloads on screen again at once
+    (`GifCache::try_shown_again`): one that failed while the computer slept, or before its
+    network was back, would otherwise show as a link for up to minutes of back-off.
   - The GIF picker's previews have players of their own (`Picker::players`, at most 48), so a
     picker never pauses, stops or shares a timeline's GIF. They are still: each holds its first
     frame and plays only while the pointer is over it (`GifCache::keep_still`), so a grid of
@@ -542,7 +575,10 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
   - A download that isn't a GIF (`GIF8`) is marked broken: the link shows as text.
 - **Retries:** a failed download (media or linked GIF) waits 5 s, doubling up to 5 minutes, and
   is fetched again only if still on screen (`state::retry::Retries`). `poll` wakes when the
-  next wait ends; a success forgets the failures.
+  next wait ends; a success forgets the failures. A linked GIF's failure counts only for the
+  fetch it answers (`GifCache::fetch_failed`): a chat left and opened again while a fetch ran
+  fetches anew, and the older fetch failing late leaves the newer one, or the GIF it plays. A
+  failure frees the player its download held for a GIF stopped to make room.
 - **Attachment preview:** `State::open_attachment` asks `Opens`: an image, PDF, video or audio
   clip opens the preview, any other file goes straight to the save dialog. It opens from a
   message or the room's Files panel.

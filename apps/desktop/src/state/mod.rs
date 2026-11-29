@@ -673,6 +673,12 @@ pub enum Confirm {
         key: TimelineKey,
         event_id: String,
     },
+    /// Throw away a draft from the Drafts page: its text, and the reply and files set aside
+    /// with it.
+    DiscardDraft {
+        account: AccountId,
+        key: TimelineKey,
+    },
     /// End a poll: nobody can vote after, and it can't be opened again.
     EndPoll {
         account: AccountId,
@@ -797,6 +803,8 @@ enum Purpose {
     Draft(drafts::Owner),
     /// Keeping a draft in the store; a failure is forgotten, as the draft stays in memory.
     KeepDraft,
+    /// An account's drafts listed for the Drafts page: asked again next time if it fails.
+    ListDrafts(AccountId),
     /// Forwarding from the destination picker, which stays open on failure.
     Forward,
     Logout,
@@ -988,6 +996,8 @@ pub struct Nav {
     threads: HashMap<AccountId, String>,
     /// The shown room whose visit has been recorded, independent of subscription retries.
     visited: Option<(AccountId, String)>,
+    /// Accounts showing their Drafts page in place of the overview, while no room is open.
+    drafts: HashSet<AccountId>,
 }
 
 #[derive(Debug)]
@@ -1153,6 +1163,8 @@ pub struct State {
     pub drop_hover: bool,
     /// Whether the window has keyboard focus; notifications for the open room are skipped then.
     pub window_focused: bool,
+    /// The window was closed (to the tray) and hasn't come back on screen since.
+    closed_window: bool,
     /// Whether the window is on screen (not hidden, minimised or covered whole), as the last poll
     /// saw it: a call's videos convert no frames while it isn't.
     pub window_visible: bool,
@@ -1268,6 +1280,7 @@ impl State {
             settings,
             drop_hover: false,
             window_focused: true,
+            closed_window: false,
             window_visible: true,
             breath: breath::Breath::Asked,
             notice: None,
@@ -1326,6 +1339,11 @@ impl State {
 
     pub fn active_room_id(&self) -> Option<&str> {
         self.nav.account.as_ref().and_then(|id| self.nav.rooms.get(id)).map(String::as_str)
+    }
+
+    /// Whether the main pane shows the active account's Drafts page.
+    pub fn drafts_open(&self) -> bool {
+        self.active_room_id().is_none() && self.nav.account.as_ref().is_some_and(|id| self.nav.drafts.contains(id))
     }
 
     /// The open thread's root event ID, if a thread is open beside the room.
@@ -1511,6 +1529,7 @@ impl State {
                 }
                 self.nav.rooms.remove(&id);
                 self.nav.scopes.remove(&id);
+                self.nav.drafts.remove(&id);
                 if self.nav.account.as_ref() == Some(&id) {
                     self.reset_search();
                     self.nav.account = self.accounts.iter().next().map(|account| account.summary.id.clone());
@@ -1543,6 +1562,8 @@ impl State {
                     });
                 let rights_before = self.admin_rights(&account);
                 self.accounts.set_room_list(&account, list);
+                // Its drafts are read once its rooms are known: the store keeps them by room.
+                self.list_drafts(&account);
                 self.cancel_memos_in_replaced_rooms(&account);
                 // A room turning public (or private) may hold back (or show) its media: the
                 // preview's, and what its rows on screen load.
@@ -1671,6 +1692,8 @@ impl State {
                         timeline.note_thread_root(root);
                     }
                 }
+                // A room's change can name a sender its open thread still shows as an ID.
+                self.fill_known_senders(&account, &key.room_id);
                 self.refresh_readers();
                 if self.window_focused {
                     self.mark_timeline_read(account, key);
@@ -1735,7 +1758,8 @@ impl State {
             }
             Event::Members { request, .. } if request.is_some_and(|request| !self.pending.contains_key(&request)) => {}
             Event::Members { account, room_id, members, .. } => {
-                self.accounts.set_members(&account, room_id, members);
+                self.accounts.set_members(&account, room_id.clone(), members);
+                self.fill_known_senders(&account, &room_id);
                 self.request_timeline_media();
                 self.request_avatars();
             }
@@ -1949,6 +1973,7 @@ impl State {
                 self.request_avatars();
             }
             Event::DraftLoaded { account, key, draft, .. } => self.draft_loaded((account, key), draft),
+            Event::Drafts { account, drafts } => self.drafts_listed(&account, drafts),
             Event::Files { account, room_id, files } => self.accounts.set_files(&account, room_id, files),
             Event::Widgets { account, room_id, widgets } => {
                 self.accounts.set_widgets(&account, room_id, widgets);
@@ -2309,6 +2334,11 @@ impl State {
                 self.drafts_asked.remove(&owner);
             }
             Purpose::KeepDraft => {}
+            Purpose::ListDrafts(account) => {
+                if let Some(data) = self.accounts.get_mut(&account) {
+                    data.drafts.asked = false;
+                }
+            }
             Purpose::Forward => {
                 if let Some(Modal::Forward { sending, .. }) = &mut self.modal
                     && *sending == Some(request)
@@ -2420,11 +2450,13 @@ impl State {
                 }
             }
             Purpose::Gif(url) => {
-                self.gifs.failed(&url, std::time::Instant::now());
+                self.gifs.fetch_failed(&url, request, std::time::Instant::now());
+                // Its player is free while it waits: a GIF stopped to make room may take it.
+                self.fetch_linked(std::time::Instant::now());
                 self.schedule_retry();
             }
             Purpose::PickerGif(url) => {
-                self.picker.players.failed(&url, std::time::Instant::now());
+                self.picker.players.fetch_failed(&url, request, std::time::Instant::now());
                 self.schedule_retry();
             }
             Purpose::LinkPreview(key) => {
@@ -2571,6 +2603,8 @@ impl State {
                 continue;
             }
             self.accounts.timeline_opened(&account, &key);
+            // A thread kept from before shows the senders the room has named since.
+            self.accounts.fill_known_senders(&account, &key);
             if let Some(timeline) = self.accounts.timeline_mut(&account, &key) {
                 timeline.loading = true;
                 timeline.history_error = None;
@@ -2630,7 +2664,33 @@ impl State {
         if self.window_focused {
             self.focus_changed(false);
         }
+        self.closed_window = true;
         self.shell.close_window(self.settings.close_to_tray, tx);
+    }
+
+    /// Gives the senders the open timelines of a room show as bare IDs the name and picture the
+    /// account knows of them (`Accounts::fill_known_senders`): as either timeline or the room's
+    /// members change, whichever arrives first.
+    fn fill_known_senders(&mut self, account: &AccountId, room_id: &str) {
+        let keys: Vec<TimelineKey> = self
+            .open_timelines
+            .iter()
+            .filter(|(open, key)| open == account && key.room_id == room_id)
+            .map(|(_, key)| key.clone())
+            .collect();
+        for key in keys {
+            self.accounts.fill_known_senders(account, &key);
+        }
+    }
+
+    /// The window came on screen or went off it. One closed to the tray comes back focused, but
+    /// the system may never say so: Rune reports only a change of focus, and a window closed
+    /// while focused never lost it as far as Rune knows. So coming back counts as focus, or its
+    /// GIFs would hold still and its messages stay unread until the next change of focus.
+    pub fn visibility_changed(&mut self, visible: bool) {
+        if visible && std::mem::take(&mut self.closed_window) && !self.window_focused {
+            self.focus_changed(true);
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -2642,6 +2702,11 @@ impl State {
     /// arrived while away count as unread until the user is back.
     pub fn focus_changed(&mut self, focused: bool) {
         self.window_focused = focused;
+        if focused {
+            // What failed to load while away (asleep, the network not back yet) loads now,
+            // rather than showing as a link until its wait ends.
+            self.gifs.try_shown_again();
+        }
         // Linked GIFs play only while someone can see them.
         self.fetch_linked(std::time::Instant::now());
         if !focused {
@@ -2726,7 +2791,8 @@ impl State {
             tx.wake_after(wait);
         }
         self.send_typing();
-        self.keep_drafts(now, tx);
+        // A draft written now shows on the Drafts row and page.
+        changed |= self.keep_drafts(now, tx);
         // A voice memo's timer counts seconds, and a playing clip's progress moves in steps:
         // a tick a little faster than either is enough, and the view rebuilds only when what
         // shows changes.
@@ -3019,9 +3085,17 @@ impl State {
         let mut wanted: Vec<String> = shown.iter().filter(|url| self.gifs.wants(url, now)).cloned().collect();
         self.gifs.show(shown, self.window_focused);
         wanted.sort_unstable();
+        // One shown before (a chat opened again) plays from its kept file at once, as does one
+        // stopped to make room, once there is room again.
+        wanted.retain(|url| !self.gifs.reuse(url));
+        // New downloads first: each holds the player it will take, which those resuming count.
         for url in wanted {
-            self.gifs.loading(&url);
-            self.dispatch(Command::FetchGif { url: url.clone() }, Purpose::Gif(url));
+            let request = self.dispatch(Command::FetchGif { url: url.clone() }, Purpose::Gif(url.clone()));
+            self.gifs.fetching(&url, request);
+        }
+        for url in self.gifs.resume_stopped() {
+            let request = self.dispatch(Command::FetchGif { url: url.clone() }, Purpose::Gif(url.clone()));
+            self.gifs.fetching(&url, request);
         }
         // The GIF picker's previews load whatever the setting for GIFs in messages says, into
         // players of their own, still until the pointer is over one.
@@ -3033,9 +3107,10 @@ impl State {
         self.picker.players.keep_still(previews.clone());
         self.picker.players.show(previews, self.window_focused);
         wanted.sort_unstable();
+        wanted.retain(|url| !self.picker.players.reuse(url));
         for url in wanted {
-            self.picker.players.loading(&url);
-            self.dispatch(Command::FetchGif { url: url.clone() }, Purpose::PickerGif(url));
+            let request = self.dispatch(Command::FetchGif { url: url.clone() }, Purpose::PickerGif(url.clone()));
+            self.picker.players.fetching(&url, request);
         }
     }
 
@@ -4337,6 +4412,7 @@ impl State {
         let Some(account) = self.nav.account.clone() else { return };
         self.nav.scopes.insert(account.clone(), scope);
         self.nav.rooms.remove(&account);
+        self.nav.drafts.remove(&account);
         self.sync_timeline();
         self.discover_scope();
         self.breath.ask();
@@ -4346,6 +4422,7 @@ impl State {
     pub fn show_overview(&mut self) {
         if let Some(account) = &self.nav.account {
             self.nav.rooms.remove(account);
+            self.nav.drafts.remove(account);
         }
         self.sync_timeline();
         self.discover_scope();
@@ -4410,6 +4487,7 @@ impl State {
             self.nav.threads.remove(&account);
         }
         self.nav.rooms.insert(account.clone(), room_id.to_owned());
+        self.nav.drafts.remove(&account);
         // The new room is ready to type into.
         self.composer.edit.focused = true;
         self.sync_timeline();
@@ -4669,6 +4747,10 @@ impl State {
                 self.copy_to_my_stickers(media, name, dimensions);
                 return;
             }
+            Confirm::DiscardDraft { account, key } => {
+                self.discard_draft(account, &key);
+                return;
+            }
             other => other,
         };
         let (command, purpose) = match confirm {
@@ -4695,7 +4777,7 @@ impl State {
                 self.change_safety(&account, matrix_core::SafetyChange::Ignore { user_id, ignored: true }, decline);
                 return;
             }
-            Confirm::Deactivate { .. } | Confirm::CopyToStickers { .. } => return,
+            Confirm::Deactivate { .. } | Confirm::CopyToStickers { .. } | Confirm::DiscardDraft { .. } => return,
         };
         self.dispatch(command, purpose);
     }

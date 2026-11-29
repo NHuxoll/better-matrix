@@ -1381,6 +1381,27 @@ pub fn pinned_messages(s: &mut State) {
 }
 
 /// Messages Ada saved in two rooms, listed from the account menu.
+/// Drafts left in a few rooms, a direct chat and a thread, as the store lists them.
+pub fn drafts(s: &mut State) {
+    seed(s);
+    let draft = |key: TimelineKey, body: &str, minutes_ago: u64| matrix_core::KeptDraft {
+        key,
+        draft: matrix_core::Draft { body: body.into(), html: None },
+        updated_ms: DEMO_DAY_MS + 15 * 3_600_000 - minutes_ago * 60_000,
+    };
+    let drafts = vec![
+        draft(TimelineKey::room("!dm-grace:example.org"), "Sounds good, I'll bring the slides for Thursday and", 4),
+        draft(TimelineKey::thread(DEMO_THREAD.0, DEMO_THREAD.1), "Did anyone try it on a fresh macOS install?", 38),
+        draft(
+            TimelineKey::room("!design:example.org"),
+            "Two thoughts on the new sidebar: the section headers could use a little more space above them, \
+             and the unread dot reads better at 8 px",
+            190,
+        ),
+    ];
+    apply(s, Event::Drafts { account: AccountId::new(ADA), drafts });
+}
+
 pub fn saved_messages(s: &mut State) {
     seed(s);
     let account = AccountId::new(ADA);

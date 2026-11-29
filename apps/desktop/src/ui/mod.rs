@@ -11,6 +11,7 @@ mod components;
 mod composer;
 mod confirm;
 mod developer;
+mod drafts;
 mod edit_history;
 mod emoji;
 mod icons;

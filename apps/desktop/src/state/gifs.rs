@@ -6,6 +6,8 @@
 //! Bounded: a GIF whose frames would exceed [`MAX_FRAME_BYTES`] keeps every other frame (each
 //! shown twice as long) until they fit, at most [`MAX_PLAYERS`] play at once, and past [`MAX_TOTAL_BYTES`] of frames across them the GIFs
 //! shown longest ago that are off screen are let go.
+//! The downloaded files outlive their players, up to [`MAX_FILE_BYTES`], so a GIF shown again (a
+//! chat opened again) plays at once instead of downloading anew.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -26,13 +28,17 @@ pub const PICKER_PLAYERS: usize = 48;
 /// Decoded frames all GIFs may hold together before those off screen are let go; those on
 /// screen keep theirs.
 const MAX_TOTAL_BYTES: usize = 128 << 20;
+/// Downloaded GIF files a cache keeps after their players go, the latest shown kept longest.
+const MAX_FILE_BYTES: usize = 32 << 20;
 
 #[derive(Debug)]
 enum Entry {
-    Loading,
+    /// Being fetched, by the request named once it is sent.
+    Loading(Option<matrix_core::RequestId>),
     Playing(Player),
     /// Stopped to make room for newer ones while its timeline is still shown: not fetched
-    /// again until the timeline is opened anew.
+    /// again meanwhile, but resumed (or fetched again) once a player is free for it
+    /// ([`GifCache::resume_stopped`]).
     Stopped,
     /// Downloaded, but not a GIF: the link shows as text, and it isn't fetched again.
     Broken,
@@ -255,6 +261,14 @@ pub struct GifCache {
     hovered: Option<String>,
     /// Whether the window is focused, as last shown.
     focused: bool,
+    /// Downloaded GIF files, the one started longest ago first: what a GIF shown again plays
+    /// from, without a download.
+    files: VecDeque<(String, Arc<[u8]>)>,
+    /// Bytes of the files kept.
+    file_bytes: usize,
+    /// How many bytes of files it may keep: none for the GIF picker's previews, which GIPHY's
+    /// terms let an app show but not keep.
+    file_budget: usize,
 }
 
 impl Default for GifCache {
@@ -276,7 +290,16 @@ impl GifCache {
             still: std::collections::HashSet::new(),
             hovered: None,
             focused: false,
+            files: VecDeque::new(),
+            file_bytes: 0,
+            file_budget: MAX_FILE_BYTES,
         }
+    }
+
+    /// A cache keeping no files once its players go: the GIF picker's.
+    pub fn keeping_no_files(mut self) -> Self {
+        self.file_budget = 0;
+        self
     }
 
     /// Whether `url` has to be fetched at `now`: it isn't here, and if it failed, its wait is
@@ -285,8 +308,28 @@ impl GifCache {
         !self.entries.contains_key(url) && self.retries.may_try(&url.to_owned(), now)
     }
 
+    /// `url` is being fetched by a request tests don't name.
+    #[cfg(test)]
     pub fn loading(&mut self, url: &str) {
-        self.entries.insert(url.to_owned(), Entry::Loading);
+        self.entries.insert(url.to_owned(), Entry::Loading(None));
+    }
+
+    /// `url` is being fetched by `request`: only that request's failure counts
+    /// ([`GifCache::fetch_failed`]).
+    pub fn fetching(&mut self, url: &str, request: matrix_core::RequestId) {
+        self.entries.insert(url.to_owned(), Entry::Loading(Some(request)));
+    }
+
+    /// The fetch `request` of `url` failed. A chat left and opened again while it ran fetched
+    /// `url` anew, and that newer fetch (or the GIF it already plays) stays; one let go since
+    /// (its chat closed) waits for nothing.
+    pub fn fetch_failed(&mut self, url: &str, request: matrix_core::RequestId, now: Instant) {
+        match self.entries.get(url) {
+            Some(Entry::Loading(None)) => {}
+            Some(Entry::Loading(Some(asked))) if *asked == request => {}
+            _ => return,
+        }
+        self.failed(url, now);
     }
 
     /// A download failed: it is tried again after a wait, while its timeline is shown.
@@ -301,6 +344,70 @@ impl GifCache {
         self.retries.succeeded(&url.to_owned());
     }
 
+    /// Lets every failed download on screen be tried again at once: the window came back, and
+    /// what failed while it was away (asleep, its network not up yet) may load now.
+    pub fn try_shown_again(&mut self) {
+        let on_screen = &self.on_screen;
+        self.retries.retain(|url| !on_screen.contains(url));
+    }
+
+    /// Starts `url` from its kept file, if it has one: a GIF shown again plays without a
+    /// download. Call after [`GifCache::show`], so it plays only if it should.
+    pub fn reuse(&mut self, url: &str) -> bool {
+        let Some(bytes) = self.files.iter().find(|(kept, _)| kept == url).map(|(_, bytes)| Arc::clone(bytes)) else {
+            return false;
+        };
+        self.entries.insert(url.to_owned(), Entry::Loading(None));
+        self.loaded(url.to_owned(), bytes);
+        true
+    }
+
+    /// Plays again the GIFs on screen stopped to make room, while there is room for them now: a
+    /// free player, or one off screen to give way (those on screen never trade places). One
+    /// whose kept file went is returned, to fetch again.
+    pub fn resume_stopped(&mut self) -> Vec<String> {
+        let mut stopped: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|(url, entry)| matches!(entry, Entry::Stopped) && self.on_screen.contains(*url))
+            .map(|(url, _)| url.clone())
+            .collect();
+        stopped.sort_unstable();
+        // Players off screen give way; those on screen, and downloads on their way for GIFs on
+        // screen (each takes a player when it lands), keep theirs.
+        let held = self.playing.iter().filter(|playing| self.on_screen.contains(*playing)).count()
+            + self
+                .entries
+                .iter()
+                .filter(|(url, entry)| matches!(entry, Entry::Loading(_)) && self.on_screen.contains(*url))
+                .count();
+        let room = self.max_players.saturating_sub(held);
+        let mut fetch = Vec::new();
+        for url in stopped.into_iter().take(room) {
+            self.entries.remove(&url);
+            if !self.reuse(&url) {
+                fetch.push(url);
+            }
+        }
+        fetch
+    }
+
+    /// Keeps a downloaded file to play again, as the latest; the oldest go past
+    /// [`MAX_FILE_BYTES`].
+    fn keep_file(&mut self, url: &str, bytes: &Arc<[u8]>) {
+        if let Some(index) = self.files.iter().position(|(kept, _)| kept == url)
+            && let Some((_, old)) = self.files.remove(index)
+        {
+            self.file_bytes -= old.len();
+        }
+        self.files.push_back((url.to_owned(), Arc::clone(bytes)));
+        self.file_bytes += bytes.len();
+        while self.file_bytes > self.file_budget {
+            let Some((_, gone)) = self.files.pop_front() else { break };
+            self.file_bytes -= gone.len();
+        }
+    }
+
     /// When the next failed download may be tried again, after `now`.
     pub fn next_retry(&self, now: Instant) -> Option<Instant> {
         self.retries.next_after(now)
@@ -309,7 +416,7 @@ impl GifCache {
     /// Starts playing a downloaded GIF, if it is still wanted: one whose timeline closed while
     /// it downloaded is dropped.
     pub fn loaded(&mut self, url: String, bytes: Arc<[u8]>) {
-        if !matches!(self.entries.get(&url), Some(Entry::Loading)) {
+        if !matches!(self.entries.get(&url), Some(Entry::Loading(_))) {
             return;
         }
         self.retries.succeeded(&url);
@@ -317,6 +424,7 @@ impl GifCache {
             self.entries.insert(url, Entry::Broken);
             return;
         }
+        self.keep_file(&url, &bytes);
         let paused = !self.plays(&url);
         self.entries.insert(url.clone(), Entry::Playing(Player::start(bytes, &self.decoded, paused)));
         self.playing.push_back(url);
@@ -419,7 +527,7 @@ impl GifCache {
         // A retry still loading shows as failed, so the row keeps its height.
         match self.entries.get(url) {
             Some(Entry::Broken) => true,
-            None | Some(Entry::Loading) => self.retries.has_failed(&url.to_owned()),
+            None | Some(Entry::Loading(_)) => self.retries.has_failed(&url.to_owned()),
             Some(_) => false,
         }
     }
@@ -495,6 +603,223 @@ mod tests {
         gifs.keep_only(&HashSet::new());
         gifs.loaded("https://x/a.gif".into(), Arc::from(&b"GIF89a"[..]));
         assert!(gifs.player("https://x/a.gif").is_none());
+    }
+
+    #[test]
+    fn a_gif_shown_again_should_play_from_its_kept_file() {
+        let mut gifs = GifCache::default();
+        gifs.show(shown(&["a".into()]), true);
+        gifs.loading("a");
+        gifs.loaded("a".into(), Arc::from(&b"GIF89a"[..]));
+        gifs.keep_only(&HashSet::new());
+        gifs.show(shown(&["a".into()]), true);
+        assert!(gifs.reuse("a") && !paused(&gifs, "a"));
+    }
+
+    #[test]
+    fn a_gif_stopped_to_make_room_should_play_again_once_there_is_room() {
+        let mut gifs = GifCache::with_players(1);
+        gifs.show(shown(&["a".into(), "b".into()]), true);
+        for url in ["a", "b"] {
+            gifs.loading(url);
+            gifs.loaded(url.into(), Arc::from(&b"GIF89a"[..]));
+        }
+        assert!(gifs.player("a").is_none(), "a was stopped to make room for b");
+        gifs.keep_only(&shown(&["a".into()]));
+        gifs.show(shown(&["a".into()]), true);
+        gifs.resume_stopped();
+        assert!(gifs.player("a").is_some());
+    }
+
+    #[test]
+    fn a_gif_stopped_to_make_room_should_take_the_place_of_one_off_screen() {
+        let mut gifs = GifCache::with_players(1);
+        gifs.show(shown(&["a".into(), "b".into()]), true);
+        for url in ["a", "b"] {
+            gifs.loading(url);
+            gifs.loaded(url.into(), Arc::from(&b"GIF89a"[..]));
+        }
+        gifs.show(shown(&["a".into()]), true);
+        gifs.resume_stopped();
+        assert!(gifs.player("a").is_some() && gifs.player("b").is_none());
+    }
+
+    #[test]
+    fn stopped_gifs_should_resume_only_as_many_as_there_is_room_for() {
+        let mut gifs = GifCache::with_players(1);
+        gifs.show(shown(&["a".into(), "b".into(), "c".into()]), true);
+        for url in ["a", "b", "c"] {
+            gifs.loading(url);
+            gifs.loaded(url.into(), Arc::from(&b"GIF89a"[..]));
+        }
+        // a and b were stopped for c; c goes, freeing one player for the two of them.
+        gifs.files.clear();
+        gifs.keep_only(&shown(&["a".into(), "b".into()]));
+        gifs.show(shown(&["a".into(), "b".into()]), true);
+        assert_eq!(gifs.resume_stopped(), ["a"]);
+    }
+
+    #[test]
+    fn a_download_on_its_way_should_hold_the_player_it_resumes_into() {
+        let mut gifs = GifCache::with_players(1);
+        gifs.show(shown(&["a".into(), "b".into(), "c".into()]), true);
+        for url in ["a", "b", "c"] {
+            gifs.loading(url);
+            gifs.loaded(url.into(), Arc::from(&b"GIF89a"[..]));
+        }
+        gifs.files.retain(|(url, _)| url == "b");
+        gifs.keep_only(&shown(&["a".into(), "b".into()]));
+        gifs.show(shown(&["a".into(), "b".into()]), true);
+        let fetch = gifs.resume_stopped();
+        assert_eq!(fetch, ["a"]);
+        gifs.fetching("a", matrix_core::RequestId(1));
+        assert!(gifs.resume_stopped().is_empty() && gifs.player("b").is_none(), "b waits while a lands");
+    }
+
+    #[test]
+    fn a_download_on_its_way_should_hold_the_off_screen_player_it_takes() {
+        let mut gifs = GifCache::with_players(2);
+        gifs.show(shown(&["a".into(), "b".into(), "c".into(), "d".into()]), true);
+        for url in ["a", "b", "c", "d"] {
+            gifs.loading(url);
+            gifs.loaded(url.into(), Arc::from(&b"GIF89a"[..]));
+        }
+        // a and b were stopped for c and d; c scrolls off screen, d stays.
+        gifs.files.retain(|(url, _)| url == "b");
+        gifs.show(shown(&["a".into(), "b".into(), "d".into()]), true);
+        assert_eq!(gifs.resume_stopped(), ["a"]);
+        gifs.fetching("a", matrix_core::RequestId(1));
+        assert!(gifs.resume_stopped().is_empty() && gifs.player("b").is_none(), "c's player is a's");
+        gifs.loaded("a".into(), Arc::from(&b"GIF89a"[..]));
+        assert!(gifs.player("d").is_some() && gifs.player("a").is_some());
+    }
+
+    #[test]
+    fn a_failed_download_should_give_its_player_to_a_stopped_gif() {
+        let mut gifs = GifCache::with_players(1);
+        gifs.show(shown(&["a".into(), "b".into()]), true);
+        for url in ["a", "b"] {
+            gifs.loading(url);
+            gifs.loaded(url.into(), Arc::from(&b"GIF89a"[..]));
+        }
+        // b scrolls away and c comes, its download taking b's player.
+        gifs.show(shown(&["a".into(), "c".into()]), true);
+        gifs.fetching("c", matrix_core::RequestId(1));
+        assert!(gifs.resume_stopped().is_empty());
+        gifs.fetch_failed("c", matrix_core::RequestId(1), Instant::now());
+        gifs.resume_stopped();
+        assert!(gifs.player("a").is_some());
+    }
+
+    #[test]
+    fn gifs_on_screen_should_not_trade_places_to_resume() {
+        let mut gifs = GifCache::with_players(1);
+        gifs.show(shown(&["a".into(), "b".into()]), true);
+        for url in ["a", "b"] {
+            gifs.loading(url);
+            gifs.loaded(url.into(), Arc::from(&b"GIF89a"[..]));
+        }
+        gifs.resume_stopped();
+        assert!(gifs.player("a").is_none() && gifs.player("b").is_some());
+    }
+
+    #[test]
+    fn a_gif_stopped_to_make_room_without_its_file_should_be_fetched_again() {
+        let mut gifs = GifCache::with_players(1);
+        gifs.show(shown(&["a".into(), "b".into()]), true);
+        for url in ["a", "b"] {
+            gifs.loading(url);
+            gifs.loaded(url.into(), Arc::from(&b"GIF89a"[..]));
+        }
+        gifs.files.retain(|(url, _)| url != "a");
+        gifs.keep_only(&shown(&["a".into()]));
+        gifs.show(shown(&["a".into()]), true);
+        assert_eq!(gifs.resume_stopped(), ["a"]);
+        assert!(gifs.wants("a", Instant::now()));
+    }
+
+    #[test]
+    fn a_cache_keeping_no_files_should_download_a_gif_shown_again() {
+        let mut gifs = GifCache::with_players(4).keeping_no_files();
+        gifs.show(shown(&["a".into()]), true);
+        gifs.loading("a");
+        gifs.loaded("a".into(), Arc::from(&b"GIF89a"[..]));
+        gifs.keep_only(&HashSet::new());
+        assert!(!gifs.reuse("a"));
+    }
+
+    #[test]
+    fn a_gif_never_downloaded_should_have_no_file_to_play_from() {
+        let mut gifs = GifCache::default();
+        assert!(!gifs.reuse("a") && gifs.wants("a", Instant::now()));
+    }
+
+    #[test]
+    fn past_their_budget_the_file_kept_longest_should_go() {
+        let mut gifs = GifCache::default();
+        let mut file = b"GIF89a".to_vec();
+        file.resize(MAX_FILE_BYTES / 2 + 1, 0);
+        let big: Arc<[u8]> = Arc::from(file);
+        for url in ["a", "b"] {
+            gifs.loading(url);
+            gifs.loaded(url.into(), Arc::clone(&big));
+        }
+        gifs.keep_only(&HashSet::new());
+        assert_eq!((gifs.reuse("a"), gifs.reuse("b")), (false, true));
+    }
+
+    #[test]
+    fn a_failed_gif_on_screen_should_be_tried_again_at_once_once_asked() {
+        let (mut gifs, now) = (GifCache::default(), Instant::now());
+        gifs.show(shown(&["a".into()]), true);
+        gifs.loading("a");
+        gifs.failed("a", now);
+        gifs.try_shown_again();
+        assert!(gifs.wants("a", now));
+    }
+
+    #[test]
+    fn a_failed_gif_off_screen_should_keep_its_wait_when_failures_are_tried_again() {
+        let (mut gifs, now) = (GifCache::default(), Instant::now());
+        gifs.loading("a");
+        gifs.failed("a", now);
+        gifs.try_shown_again();
+        assert!(!gifs.wants("a", now));
+    }
+
+    #[test]
+    fn an_older_fetch_failing_should_leave_the_newer_one_loading() {
+        let (mut gifs, now) = (GifCache::default(), Instant::now());
+        gifs.fetching("a", matrix_core::RequestId(2));
+        gifs.fetch_failed("a", matrix_core::RequestId(1), now);
+        gifs.loaded("a".into(), Arc::from(&b"GIF89a"[..]));
+        assert!(gifs.player("a").is_some());
+    }
+
+    #[test]
+    fn an_older_fetch_failing_should_leave_the_gif_playing() {
+        let (mut gifs, now) = (GifCache::default(), Instant::now());
+        gifs.fetching("a", matrix_core::RequestId(2));
+        gifs.loaded("a".into(), Arc::from(&b"GIF89a"[..]));
+        gifs.fetch_failed("a", matrix_core::RequestId(1), now);
+        assert!(gifs.player("a").is_some() && !gifs.has_failed("a"));
+    }
+
+    #[test]
+    fn a_fetch_let_go_failing_should_not_make_its_gif_wait() {
+        let (mut gifs, now) = (GifCache::default(), Instant::now());
+        gifs.fetching("a", matrix_core::RequestId(1));
+        gifs.keep_only(&HashSet::new());
+        gifs.fetch_failed("a", matrix_core::RequestId(1), now);
+        assert!(gifs.wants("a", now));
+    }
+
+    #[test]
+    fn the_current_fetch_failing_should_wait_to_try_again() {
+        let (mut gifs, now) = (GifCache::default(), Instant::now());
+        gifs.fetching("a", matrix_core::RequestId(1));
+        gifs.fetch_failed("a", matrix_core::RequestId(1), now);
+        assert!(gifs.has_failed("a") && !gifs.wants("a", now));
     }
 
     #[test]

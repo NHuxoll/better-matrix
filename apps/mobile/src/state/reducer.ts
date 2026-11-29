@@ -830,6 +830,8 @@ export function apply(state: State, event: EngineEvent, now: number = Date.now()
     case 'IntegrationTerms':
     // Answers the composer's own read (`state/actions/drafts.ts`).
     case 'DraftLoaded':
+    // The desktop's Drafts page; phones keep a composer per conversation and list no drafts yet.
+    case 'Drafts':
     case 'DirectoryFound':
     case 'DirectChat':
     case 'PublicRooms':

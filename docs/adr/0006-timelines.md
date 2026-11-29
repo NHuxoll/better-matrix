@@ -80,13 +80,20 @@ see who is typing there.
   - A closed `Timeline` stays warm, the last 8 per account (`WARM_TIMELINES`). Reopening it only
     subscribes. Open and close races are in [0002](0002-engine-and-desktop-state.md).
   - A thread opens with its root copied from the room's timeline (`Accounts::seed_thread`); the
-    engine's first update replaces the copy.
+    engine's first update replaces the copy. That update (the bootstrap page below, or the SDK's
+    first snapshot) usually comes before the SDK has looked its senders up, naming them by ID
+    with no picture, so the desktop gives each such sender the name and picture the room's
+    timeline already shows, else its member list's (`Accounts::fill_known_senders`, after every
+    change to the room's open timelines or its members, whichever comes first, and as a kept
+    thread opens again); presence is the account's and shows at once. A sender the SDK resolved keeps what
+    it says.
   - Cold threads also request their first replies directly through `Room::relations`, in
     parallel with SDK pagination. This removes the SDK's three-second wait for an initial
     pagination token from the time to first replies, including when nothing is cached.
     `timeline_bootstrap` merges that page with subscription changes by event ID, retains row
     keys and live replies, and hands back to ordinary diffs once the SDK has supplied every
-    early event. Completing a network page is not a subscription barrier or evidence that
+    early event. The page's messages name and picture their senders as the room's member store
+    knows them (`convert::messages`). Completing a network page is not a subscription barrier or evidence that
     unmatched replies were deleted: SDK pages also include reactions and edits. A reply already
     supplied by the SDK is never restored from its early copy if later removed, including
     additions/removals in one batch or before the direct response arrives. Both the direct

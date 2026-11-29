@@ -67,6 +67,11 @@ fn spec() -> AppSpec<State> {
                     at: Some((600, 280)),
                 });
             }),
+            ("demo-drafts", |s| {
+                demo::drafts(s);
+                s.open_drafts();
+            }),
+            ("demo-drafts-sidebar", demo::drafts),
             ("demo-saved", demo::saved_messages),
             ("demo-saved-filters", |s| {
                 demo::saved_messages(s);
@@ -967,6 +972,7 @@ fn run_app() {
     let taskbar = platform::Taskbar::default();
     let app = App::new(spec())
         .on_focus(|s, focused, _| s.focus_changed(focused))
+        .on_visibility(|s, visible, _| s.visibility_changed(visible))
         .on_window({
             let taskbar = taskbar.clone();
             move |window| taskbar.attach(window)

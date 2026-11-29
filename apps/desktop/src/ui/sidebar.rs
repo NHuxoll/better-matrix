@@ -73,11 +73,19 @@ pub fn sidebar(s: &State, account: &AccountData, p: &Palette) -> El {
 
     let open = s.active_room_id();
     let mut list = col().w_full().px(8.0).py(12.0).gap(12.0);
-    // The user's own notes, above everything.
-    list = list.children(crate::state::note_to_self(account, &scope).map(|room| {
+    // The user's own notes and unsent drafts, above everything.
+    let mut top = col().w_full().gap(2.0);
+    let mut tops = false;
+    if let Some(room) = crate::state::note_to_self(account, &scope) {
         let selected = open == Some(room.room_id.as_str());
-        col().key(NOTE_TO_SELF_ROW).w_full().child(room_row(room, None, selected, false, s, p))
-    }));
+        top = top.child(col().key(NOTE_TO_SELF_ROW).w_full().child(room_row(room, None, selected, false, s, p)));
+        tops = true;
+    }
+    if let Some(drafts) = drafts_row(s, account, p) {
+        top = top.child(drafts);
+        tops = true;
+    }
+    list = list.children(tops.then_some(top));
     list = list.children(super::room_discovery::invitations(s, account, p));
     if account.rooms.is_empty() {
         list = list.child(text(t!("sidebar.syncing")).font(font::NAV).color(p.sidebar_text_muted).px(12.0));
@@ -236,6 +244,27 @@ fn section_title(view: &SectionView<'_>) -> String {
         (LOW_PRIORITY, None) => t!("sidebar.low_priority").to_owned(),
         _ => t!("sidebar.direct").to_owned(),
     }
+}
+
+/// The Drafts row: once the account keeps a draft (or while its page shows), with how many.
+fn drafts_row(s: &State, account: &AccountData, p: &Palette) -> Option<El> {
+    let count = super::drafts::listed(account).count();
+    let selected = s.drafts_open();
+    if count == 0 && !selected {
+        return None;
+    }
+    let (emphasis, color) = if selected {
+        (NavEmphasis::Selected, p.sidebar_selected_text)
+    } else {
+        (NavEmphasis::Normal, p.sidebar_text_muted)
+    };
+    let leading = el().w(18.0).center().child(icon(&icons::PENCIL, 16.0).color(color));
+    let shown = (count > 0).then(|| text(count.to_string()).font(font::META).color(color));
+    Some(
+        nav_row(leading, t!("drafts.title"), emphasis, shown, p)
+            .key(DRAFTS_ROW)
+            .on_press_tx(crate::state::navigate(State::open_drafts)),
+    )
 }
 
 /// A room's row, built again only when something it shows changed: the sidebar of hundreds of
@@ -467,6 +496,8 @@ pub fn new_chat_panel(s: &State, account: &AccountData, p: &Palette) -> El {
 
 /// The sidebar's place for the note to self, above everything else.
 pub const NOTE_TO_SELF_ROW: &str = "sidebar-note-to-self";
+/// The Drafts row's key.
+pub const DRAFTS_ROW: &str = "sidebar-drafts";
 
 /// The new-chat search's row for the user's note to self.
 pub const NOTE_TO_SELF: &str = "new-chat-note-to-self";

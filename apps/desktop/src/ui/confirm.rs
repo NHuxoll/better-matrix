@@ -50,6 +50,11 @@ fn wording(confirm: &Confirm) -> (String, String, &'static str) {
             t!("confirm.remove_widget_body").to_owned(),
             t!("widgets.remove"),
         ),
+        Confirm::DiscardDraft { .. } => (
+            t!("confirm.discard_draft_title").to_owned(),
+            t!("confirm.discard_draft_body").to_owned(),
+            t!("drafts.discard"),
+        ),
         // The question can be long: it goes in the body, which scrolls.
         Confirm::EndPoll { question, .. } => {
             (t!("confirm.end_poll_title").to_owned(), tf!("confirm.end_poll_body", question = question), t!("poll.end"))

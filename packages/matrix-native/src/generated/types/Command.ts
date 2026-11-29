@@ -356,7 +356,11 @@ account: AccountId,
 /**
  * The room or thread written in.
  */
-key: TimelineKey, } } | { "type": "VotePoll", "data": { 
+key: TimelineKey, } } | { "type": "ListDrafts", "data": { 
+/**
+ * Whose drafts.
+ */
+account: AccountId, } } | { "type": "VotePoll", "data": { 
 /**
  * The voting account.
  */

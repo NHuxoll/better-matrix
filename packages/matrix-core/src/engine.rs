@@ -344,6 +344,13 @@ pub enum Command {
         /// The room or thread written in.
         key: TimelineKey,
     },
+    /// List every draft the account keeps on this device, the one written last first, for the
+    /// Drafts page. Answered by [`Event::Drafts`]; it runs in order with the draft writes, so it
+    /// holds every write asked for before it.
+    ListDrafts {
+        /// Whose drafts.
+        account: AccountId,
+    },
     /// Vote in a poll: `answers` replace the account's earlier vote; none takes it back.
     VotePoll {
         /// The voting account.
@@ -1699,6 +1706,13 @@ pub enum Event {
         key: TimelineKey,
         /// The text and its formatting.
         draft: Option<crate::Draft>,
+    },
+    /// Every draft the account keeps, the one written last first, for [`Command::ListDrafts`].
+    Drafts {
+        /// Whose drafts.
+        account: AccountId,
+        /// The drafts.
+        drafts: Vec<crate::KeptDraft>,
     },
     /// A room's threads, for [`Command::ListThreads`].
     Threads {
@@ -3245,11 +3259,22 @@ impl State {
             Command::LoadDraft { account: id, key } => {
                 let loaded = self.account(&id).map(|account| {
                     let (queue, key) = (account.drafts.clone(), key.clone());
-                    queue.run(async move { account.load_draft(&key).await })
+                    queue.run(async move { account.read_draft(&key).await })
                 });
                 Box::pin(async move {
                     let draft = loaded?.await?;
                     sink.emit(Event::DraftLoaded { request, account: id, key, draft });
+                    Ok(Outcome::Done)
+                })
+            }
+            Command::ListDrafts { account: id } => {
+                let listed = self.account(&id).map(|account| {
+                    let queue = account.drafts.clone();
+                    queue.run(async move { account.drafts().await })
+                });
+                Box::pin(async move {
+                    let drafts = listed?.await?;
+                    sink.emit(Event::Drafts { account: id, drafts });
                     Ok(Outcome::Done)
                 })
             }
