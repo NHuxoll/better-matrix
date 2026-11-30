@@ -606,11 +606,28 @@ fn spec() -> AppSpec<State> {
             ("demo-read-receipts", demo::read_receipts),
             ("demo-readers", |s| {
                 demo::read_receipts(s);
-                s.toggle_readers(&matrix_core::TimelineKey::room(demo::DEMO_THREAD.0), "$read-demo");
+                s.toggle_message_people(
+                    &matrix_core::TimelineKey::room(demo::DEMO_THREAD.0),
+                    "$read-demo",
+                    crate::state::MessagePeople::Readers,
+                );
+            }),
+            ("demo-reactors", |s| {
+                demo::seed(s);
+                s.select_room(demo::DEMO_THREAD.0);
+                s.toggle_message_people(
+                    &matrix_core::TimelineKey::room(demo::DEMO_THREAD.0),
+                    "$demo-@alan:example.org-2",
+                    crate::state::MessagePeople::Reactors("👍".into()),
+                );
             }),
             ("demo-reader-menu", |s| {
                 demo::read_receipts(s);
-                s.toggle_readers(&matrix_core::TimelineKey::room(demo::DEMO_THREAD.0), "$read-demo");
+                s.toggle_message_people(
+                    &matrix_core::TimelineKey::room(demo::DEMO_THREAD.0),
+                    "$read-demo",
+                    crate::state::MessagePeople::Readers,
+                );
                 s.toggle_reader_menu("@kai:example.org");
             }),
             ("demo-members", |s| {

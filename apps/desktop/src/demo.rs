@@ -1100,8 +1100,10 @@ fn work() -> Fixture {
     ]);
     let mut general = general;
     // Reactions on the test plan, one of them Ada's own.
-    general[2].reactions =
-        vec![Reaction { key: "👍".into(), count: 3, mine: true }, Reaction { key: "🎉".into(), count: 1, mine: false }];
+    general[2].reactions = vec![
+        Reaction { key: "👍".into(), count: 3, mine: true, senders: vec![GRACE.into(), ADA.into(), ALAN.into()] },
+        Reaction { key: "🎉".into(), count: 1, mine: false, senders: vec![GRACE.into()] },
+    ];
     // A reply quoting the test plan.
     general[6].reply_to = Some(Quote {
         event_id: general[2].event_id.clone(),

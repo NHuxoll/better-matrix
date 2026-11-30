@@ -1,7 +1,14 @@
 import type { Members, ReadReceipt } from '@better-matrix/matrix-native/types';
 
 import { ADA, GRACE, messageEntry, person, summary } from '../../test/fixtures';
-import { READER_FACES, readerOf, readerOverflow, readersOf, samePeople } from '../readers';
+import {
+  reactorsOf,
+  READER_FACES,
+  readerOf,
+  readerOverflow,
+  readersOf,
+  samePeople,
+} from '../readers';
 import { apply, initialState } from '../reducer';
 import { account as accountOf } from '../selectors';
 import type { State } from '../types';
@@ -125,5 +132,58 @@ describe('samePeople', () => {
 
   it('readers in another order should not be the same', () => {
     expect(samePeople([person(ADA), person(GRACE)], [person(GRACE), person(ADA)])).toBe(false);
+  });
+});
+
+describe('reactorsOf', () => {
+  /** Ada's account with #lab and one of its threads open, each holding a message reacted to. */
+  function withReactions(): State {
+    let state = apply(initialState(), { type: 'AccountAdded', data: summary(ADA) });
+
+    for (const [thread, sender] of [
+      [null, KAI],
+      ['$root', SAM],
+    ] as const) {
+      state = apply(state, {
+        type: 'TimelineChanged',
+        data: {
+          account: ADA,
+          key: { room_id: ROOM, thread },
+          diffs: [
+            {
+              type: 'Reset',
+              data: [
+                messageEntry('$reacted', {
+                  reactions: [{ key: '👍', count: 2, mine: true, senders: [sender, ADA] }],
+                }),
+              ],
+            },
+          ],
+        },
+      });
+    }
+
+    return state;
+  }
+
+  it('should list who used a reaction, earliest first', () => {
+    const state = withReactions();
+    expect(reactorsOf(state, ADA, { room_id: ROOM, thread: null }, '$reacted', '👍')).toEqual([
+      KAI,
+      ADA,
+    ]);
+  });
+
+  it('should list who used a reaction in a thread from that thread', () => {
+    const state = withReactions();
+    expect(reactorsOf(state, ADA, { room_id: ROOM, thread: '$root' }, '$reacted', '👍')).toEqual([
+      SAM,
+      ADA,
+    ]);
+  });
+
+  it('should list nobody for a reaction the message does not have', () => {
+    const state = withReactions();
+    expect(reactorsOf(state, ADA, { room_id: ROOM, thread: null }, '$reacted', '🎉')).toEqual([]);
   });
 });

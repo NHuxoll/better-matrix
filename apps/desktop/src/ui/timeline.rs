@@ -22,7 +22,7 @@ use super::theme::{Palette, font};
 use crate::i18n::{I18N, t, tf, tp};
 use crate::state::{
     AccountData, AudioClip, ComposerTarget, EmojiFor, EntryView, GifCache, LinkPreviews, MediaCache, MessageLayout,
-    PlaybackSpeed, Popover, RichText, RoomTimeline, Scrub, State, TimelineItem, audio_supported,
+    MessagePeople, PlaybackSpeed, Popover, RichText, RoomTimeline, Scrub, State, TimelineItem, audio_supported,
 };
 use matrix_core::links::LinkPreview;
 
@@ -1461,7 +1461,17 @@ fn quote_text(quote: &Quote) -> String {
     }
 }
 
-/// Reaction chips: emoji and count, outlined when the user's own; each toggles the user's.
+/// A reaction chip's element key, which its list of reactors anchors to.
+pub fn reaction_key(key: &TimelineKey, event_id: &str, reaction: &str) -> String {
+    let chip = format!("reaction-{event_id}-{reaction}");
+    match key.thread {
+        None => chip,
+        Some(_) => format!("thread-{chip}"),
+    }
+}
+
+/// Reaction chips: emoji and count, outlined when the user's own; each toggles the user's. Hover
+/// names who reacted; a right click lists them all.
 fn reactions(cx: &Context<'_>, message: &Message, p: &Palette) -> El {
     let mut chips = row().gap(6.0).flex_wrap().pt(2.0);
     // Each wrapped line of chips keeps to the message's side.
@@ -1470,31 +1480,37 @@ fn reactions(cx: &Context<'_>, message: &Message, p: &Palette) -> El {
     }
     for reaction in &message.reactions {
         let (key, event_id, emoji) = (cx.key.clone(), message.event_id.clone(), reaction.key.clone());
-        chips = chips.child(
-            row()
-                .key(cx.key(&format!("reaction-{}-{}", message.event_id, reaction.key)))
-                .max_w(cx.content_width)
-                .h(26.0)
-                .px(8.0)
-                .gap(6.0)
-                .center_y()
-                .radius(13.0)
-                .fill(if reaction.mine { p.accent.alpha(0.15) } else { p.surface })
-                .border(1.0, if reaction.mine { p.accent } else { p.divider })
-                .hover(p.hover.alpha(p.hover.a * 2.0))
-                .role("button")
-                .cursor(rune::Cursor::Pointer)
-                .label(format!("{} {}", reaction.key, reaction.count))
-                .checked(reaction.mine)
-                // A long reaction (a shortcode, say) is cut short; its label keeps all of it.
-                .child(text(reaction.key.clone()).font(font::BODY).shrink().truncate())
-                .child(text(reaction.count.to_string()).font(font::META).color(if reaction.mine {
-                    p.accent
-                } else {
-                    p.text_muted
-                }))
-                .on_press(move |s: &mut State| s.react(key.clone(), &event_id, &emoji)),
-        );
+        let (list_key, list_event, list_emoji) = (key.clone(), event_id.clone(), emoji.clone());
+        let mut chip = row()
+            .key(reaction_key(cx.key, &message.event_id, &reaction.key))
+            .max_w(cx.content_width)
+            .h(26.0)
+            .px(8.0)
+            .gap(6.0)
+            .center_y()
+            .radius(13.0)
+            .fill(if reaction.mine { p.accent.alpha(0.15) } else { p.surface })
+            .border(1.0, if reaction.mine { p.accent } else { p.divider })
+            .hover(p.hover.alpha(p.hover.a * 2.0))
+            .role("button")
+            .cursor(rune::Cursor::Pointer)
+            .label(format!("{} {}", reaction.key, reaction.count))
+            .checked(reaction.mine)
+            // A long reaction (a shortcode, say) is cut short; its label keeps all of it.
+            .child(text(reaction.key.clone()).font(font::BODY).shrink().truncate())
+            .child(text(reaction.count.to_string()).font(font::META).color(if reaction.mine {
+                p.accent
+            } else {
+                p.text_muted
+            }))
+            .on_press(move |s: &mut State| s.react(key.clone(), &event_id, &emoji))
+            .on_secondary_press(move |s: &mut State, _, _| {
+                s.toggle_message_people(&list_key, &list_event, MessagePeople::Reactors(list_emoji.clone()));
+            });
+        if let Some(names) = cx.data.reactor_names(&cx.key.room_id, reaction, cx.settings) {
+            chip = chip.help(names);
+        }
+        chips = chips.child(chip);
     }
     chips
 }

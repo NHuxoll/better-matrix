@@ -194,6 +194,19 @@ export const routes = {
     pathname: '/readers',
     params: { account, roomId, eventId },
   }),
+  /** Who reacted to a message with one reaction, in a room's timeline or one of its threads. */
+  reactors: (
+    account: AccountId,
+    roomId: string,
+    eventId: string,
+    reaction: string,
+    thread?: string,
+  ): Href => ({
+    pathname: '/reactors',
+    params: thread
+      ? { account, roomId, eventId, reaction, thread }
+      : { account, roomId, eventId, reaction },
+  }),
   member: (account: AccountId, roomId: string, userId: string): Href => ({
     pathname: '/member',
     params: { account, roomId, userId },

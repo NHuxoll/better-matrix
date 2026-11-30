@@ -1,5 +1,6 @@
-// Who has read a message, as the desktop shows it (`state/readers.rs`): the SDK's read positions,
-// with each reader's name and picture from the room's members, else from a message of theirs.
+// Who has read a message and who reacted to it, as the desktop shows them (`state/readers.rs`):
+// the SDK's read positions and reactions, with each person's name and picture from the room's
+// members, else from a message of theirs.
 
 import type {
   AccountId,
@@ -7,6 +8,7 @@ import type {
   Person,
   ReadReceipt,
   TimelineEntry,
+  TimelineKey,
 } from '@better-matrix/matrix-native/types';
 
 import { account as accountOf } from './selectors';
@@ -51,6 +53,27 @@ export function readersOf(
   if (found?.kind.type !== 'Message' || found.kind.data.pending) return NONE;
 
   return found.kind.data.read_receipts ?? NONE;
+}
+
+const NO_ONE: string[] = [];
+
+/** Who reacted to `eventId` with `reaction` in a room's timeline or one of its threads, earliest first. */
+export function reactorsOf(
+  state: State,
+  account: AccountId,
+  key: TimelineKey,
+  eventId: string,
+  reaction: string,
+): string[] {
+  const entries = accountOf(state, account)?.timelines[timelineId(key)]?.entries;
+
+  const found = entries?.find(
+    (entry) => entry.kind.type === 'Message' && entry.kind.data.event_id === eventId,
+  );
+
+  if (found?.kind.type !== 'Message') return NO_ONE;
+
+  return found.kind.data.reactions.find((r) => r.key === reaction)?.senders ?? NO_ONE;
 }
 
 // Indexes built once per list: state is never changed in place, so a list's index stays true.

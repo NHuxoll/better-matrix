@@ -101,7 +101,7 @@ pub use preview::{
 };
 pub use profile::{ContactStep, ProfileForm};
 pub use qr_login::QrLogin;
-pub use readers::{READER_FACES, ReaderMenu};
+pub use readers::{MessagePeople, READER_FACES, ReaderMenu};
 pub use room_discovery::Directory;
 pub use saved::{SavedIn, SavedList, SavedSince, saved_room_label, saved_rooms};
 pub use scheduled::{When, failure_reason, local_offset};
@@ -163,10 +163,12 @@ pub enum Popover {
         user_id: String,
         submenu: Option<MemberSubmenu>,
     },
-    /// Readers at one message, with an optional member menu beside a reader.
-    ReadReceipts {
+    /// People at one message (its readers, or who used one of its reactions), with an
+    /// optional member menu beside one of them.
+    MessagePeople {
         key: TimelineKey,
         event_id: String,
+        which: MessagePeople,
         member: Option<ReaderMenu>,
         shown: std::ops::Range<usize>,
     },
@@ -1694,7 +1696,7 @@ impl State {
                 }
                 // A room's change can name a sender its open thread still shows as an ID.
                 self.fill_known_senders(&account, &key.room_id);
-                self.refresh_readers();
+                self.refresh_message_people();
                 if self.window_focused {
                     self.mark_timeline_read(account, key);
                 }
@@ -4596,7 +4598,7 @@ impl State {
     pub fn toggle_member_submenu(&mut self, which: MemberSubmenu) {
         if let Some(Popover::MemberMenu { submenu, .. }) = &mut self.popover {
             *submenu = if *submenu == Some(which) { None } else { Some(which) };
-        } else if let Some(Popover::ReadReceipts { member: Some(menu), .. }) = &mut self.popover {
+        } else if let Some(Popover::MessagePeople { member: Some(menu), .. }) = &mut self.popover {
             menu.submenu = if menu.submenu == Some(which) { None } else { Some(which) };
         }
     }
@@ -4689,12 +4691,12 @@ impl State {
     /// Whether something floats over the timeline that `target`'s composer writes to, which its
     /// rows must not hover through: a popover, or that composer's suggestions. Two popovers
     /// open from inside a timeline leave it live, as they always did: the message menu is modal
-    /// already, and the read receipts' button keeps the keyboard while its panel shows.
+    /// already, and a message's people list keeps the keyboard on what opened it.
     pub fn timeline_covered(&self, target: ComposerTarget) -> bool {
         let popover = self
             .popover
             .as_ref()
-            .is_some_and(|popover| !matches!(popover, Popover::MessageMenu { .. } | Popover::ReadReceipts { .. }));
+            .is_some_and(|popover| !matches!(popover, Popover::MessageMenu { .. } | Popover::MessagePeople { .. }));
         popover || self.suggestions(target).is_some()
     }
 

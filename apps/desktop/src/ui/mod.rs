@@ -133,8 +133,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             }
             _ => members::menu(s, account, user_id, *submenu, &format!("member-{user_id}"), None, &p),
         },
-        (Some(Popover::ReadReceipts { key, event_id, member, .. }), Some(account)) => {
-            readers::panels(s, account, key, event_id, member.as_ref(), &p)
+        (Some(Popover::MessagePeople { key, event_id, which, member, .. }), Some(account)) => {
+            readers::panels(s, account, key, event_id, which, member.as_ref(), &p)
         }
         (Some(Popover::MessageMenu { key, event_id, at }), _) => {
             let window = cx.layout_size("root").unwrap_or([1200.0, 760.0]);

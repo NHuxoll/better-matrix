@@ -15,4 +15,8 @@ count: number,
 /**
  * Whether the account's user is one of them.
  */
-mine: boolean, };
+mine: boolean, 
+/**
+ * The user IDs of who reacted, earliest first.
+ */
+senders: Array<string>, };

@@ -61,7 +61,10 @@ export function QuoteBlock({ quote }: { quote: Quote }) {
   );
 }
 
-/** Reaction chips, outlined when the user's own (pressing one toggles it), and one to add more. */
+/**
+ * Reaction chips, outlined when the user's own (pressing one toggles it; a long press lists who
+ * used it), and one to add more.
+ */
 export const Reactions = memo(function Reactions({
   message,
   reactions,
@@ -75,12 +78,27 @@ export const Reactions = memo(function Reactions({
   // Each wrapped line of chips keeps to the message's side.
   const side = useMessageSide();
 
+  const showReactors = (reaction: string) =>
+    router.push(
+      routes.reactors(
+        account,
+        timelineKey.room_id,
+        message.event_id,
+        reaction,
+        thread ?? undefined,
+      ),
+    );
+
   return (
     <View style={[styles.chips, { justifyContent: side }]}>
       {reactions.map((reaction) => (
         <Pressable
           key={reaction.key}
           onPress={() => react(store, account, timelineKey, message.event_id, reaction.key)}
+          onLongPress={() => showReactors(reaction.key)}
+          accessibilityActions={[{ name: 'longpress' }]}
+          onAccessibilityAction={() => showReactors(reaction.key)}
+          testID={`reaction-${message.event_id}-${reaction.key}`}
           accessibilityRole="button"
           accessibilityState={{ selected: reaction.mine }}
           accessibilityLabel={`${reaction.key} ${reaction.count}`}
