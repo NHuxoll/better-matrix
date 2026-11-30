@@ -112,6 +112,7 @@ function Routes({ scene }: { scene: SceneName | null }) {
           <Stack.Screen name="emoji" options={sheet} />
           <Stack.Screen name="member" options={fittedSheet} />
           <Stack.Screen name="readers" options={sheet} />
+          <Stack.Screen name="reactors" options={sheet} />
           <Stack.Screen name="link" options={fittedSheet} />
           <Stack.Screen name="new-poll" options={{ presentation: 'modal' }} />
           <Stack.Screen name="edit-history" options={sheet} />

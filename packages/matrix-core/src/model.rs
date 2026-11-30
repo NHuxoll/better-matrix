@@ -694,6 +694,8 @@ pub struct Reaction {
     pub count: u32,
     /// Whether the account's user is one of them.
     pub mine: bool,
+    /// The user IDs of who reacted, earliest first.
+    pub senders: Vec<String>,
 }
 
 /// The message a reply answers, as shown above the reply.

@@ -143,10 +143,17 @@ pub(crate) fn message(event: &EventTimelineItem, me: &UserId) -> Option<Message>
     };
     let reactions = reactions
         .iter()
-        .map(|(key, senders)| Reaction {
-            key: key.clone(),
-            count: u32::try_from(senders.len()).unwrap_or(u32::MAX),
-            mine: senders.contains_key(me),
+        .map(|(key, senders)| {
+            // The SDK keeps senders in arrival order, which back-pagination and local echoes
+            // shuffle: list them earliest first.
+            let mut by_time: Vec<_> = senders.iter().collect();
+            by_time.sort_by_key(|(_, info)| info.timestamp);
+            Reaction {
+                key: key.clone(),
+                count: u32::try_from(senders.len()).unwrap_or(u32::MAX),
+                mine: senders.contains_key(me),
+                senders: by_time.into_iter().map(|(user, _)| user.to_string()).collect(),
+            }
         })
         .collect();
     let reply_to = in_reply_to.as_ref().map(|reply| {

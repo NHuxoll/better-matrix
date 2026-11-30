@@ -251,8 +251,15 @@ see who is typing there.
     message's hidden toolbar over the bottom of each message.
 - **Reactions, replies, threads:**
   - `Command::React` toggles the user's reaction (`toggle_reaction`). Messages carry each
-    reaction's count and whether the user is among them. The picker offers quick reactions,
-    then emoji by group.
+    reaction's count, whether the user is among them, and who used it (`Reaction::senders`,
+    sorted by the reaction's time: the SDK keeps arrival order). The picker offers quick
+    reactions, then emoji by group.
+  - Who reacted: hovering a desktop chip names the first three (the user as "You") and "+N
+    others" (`AccountData::reactor_names`); a right click, or a long press on mobile
+    (`app/reactors.tsx`), lists them all. The list is the readers' list, generalised: one
+    `Popover::MessagePeople` names which people (`MessagePeople::Readers` or `Reactors(key)`),
+    anchors above what opened it, resolves names, loads members and opens the member menu as
+    the read indicator's list does, and closes once nobody is left on it.
   - The composer holds the message it answers (`ReplyTarget`); a reply shows its sender and
     excerpt above the body (`Quote`).
   - Clicking a message, or its thread button, opens its thread in the right panel with its own

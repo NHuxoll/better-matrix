@@ -261,7 +261,7 @@ describe('newestMessages', () => {
   it('should stay the same when someone reacts to the newest message', () => {
     const before = newestMessages(withTimelines({ '!a': timelineOf([messageEntry('$new')]) }));
 
-    const reaction = { key: '👍', count: 1, mine: false };
+    const reaction = { key: '👍', count: 1, mine: false, senders: ['@b:example.org'] };
 
     const after = newestMessages(
       withTimelines({ '!a': timelineOf([messageEntry('$new', { reactions: [reaction] })]) }),

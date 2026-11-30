@@ -133,8 +133,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             }
             _ => members::menu(s, account, user_id, *submenu, &format!("member-{user_id}"), None, &p),
         },
-        (Some(Popover::ReadReceipts { key, event_id, member, .. }), Some(account)) => {
-            readers::panels(s, account, key, event_id, member.as_ref(), &p)
+        (Some(Popover::MessagePeople { key, event_id, which, member, .. }), Some(account)) => {
+            readers::panels(s, account, key, event_id, which, member.as_ref(), &p)
         }
         (Some(Popover::MessageMenu { key, event_id, at }), _) => {
             let window = cx.layout_size("root").unwrap_or([1200.0, 760.0]);
@@ -318,9 +318,16 @@ fn restoring(p: &Palette) -> El {
         .child(text(t!("restoring.hint")).font(font::BODY).color(p.text_muted))
 }
 
-/// A transparent layer under a popover: a press outside the popover closes it.
+/// A transparent layer under a popover: a press outside the popover, or a right click (on the
+/// reaction whose list is open, say), closes it.
 fn scrim() -> El {
-    el().key("scrim").absolute(0.0, 0.0).w_full().h_full().fill(Color::TRANSPARENT).on_press(State::close_popover)
+    el().key("scrim")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .fill(Color::TRANSPARENT)
+        .on_press(State::close_popover)
+        .on_secondary_press(|s: &mut State, _, _| s.close_popover())
 }
 
 /// Nudges the user to verify this session, which can't read earlier encrypted messages until

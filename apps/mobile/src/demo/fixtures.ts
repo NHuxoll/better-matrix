@@ -591,8 +591,8 @@ function general(): Message[] {
   list[2] = {
     ...plan,
     reactions: [
-      { key: '👍', count: 3, mine: true },
-      { key: '🎉', count: 1, mine: false },
+      { key: '👍', count: 3, mine: true, senders: [GRACE, ADA, ALAN] },
+      { key: '🎉', count: 1, mine: false, senders: [GRACE] },
     ],
   };
   // A reply quoting the test plan.

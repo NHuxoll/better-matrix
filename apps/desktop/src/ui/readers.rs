@@ -1,4 +1,5 @@
-//! Message read positions, with the same avatars and member actions as the rest of the room.
+//! Message read positions, and the list of a message's people (its readers, or who used one of
+//! its reactions), with the same avatars and member actions as the rest of the room.
 
 use matrix_core::{Message, TimelineKey};
 use rune::{Align, Cursor, El, ScrollSpec, Side, col, el, row, text};
@@ -6,7 +7,7 @@ use rune::{Align, Cursor, El, ScrollSpec, Side, col, el, row, text};
 use super::components::{media_avatar, popover_panel, when};
 use super::theme::{Palette, font};
 use crate::i18n::tp;
-use crate::state::{AccountData, MediaCache, ReaderMenu, State};
+use crate::state::{AccountData, MediaCache, MessagePeople, ReaderMenu, State};
 
 const ROW: f32 = 52.0;
 /// A reader's picture in the indicator, and how much the next one overlaps it.
@@ -84,38 +85,41 @@ pub fn indicator(
     if let Some(more) = message.read_receipts.len().checked_sub(faces).filter(|more| *more > 0) {
         button = button.child(text(overflow(more)).font(font::META).color(p.text_muted));
     }
-    button.on_press(move |s: &mut State| s.toggle_readers(&target, &event_id))
+    button.on_press(move |s: &mut State| s.toggle_message_people(&target, &event_id, MessagePeople::Readers))
 }
 
+/// The list of `which` people at a message, above what opened it (the read indicator, or the
+/// reaction's chip), with the member menu beside a selected person.
 pub fn panels(
     s: &State,
     account: &AccountData,
     key: &TimelineKey,
     event_id: &str,
+    which: &MessagePeople,
     member: Option<&ReaderMenu>,
     p: &Palette,
 ) -> Vec<El> {
     if s.active_room_id() != Some(key.room_id.as_str()) {
         return Vec::new();
     }
-    let readers = account.readers(key, event_id);
-    if readers.is_empty() {
+    let people = account.message_people(key, event_id, which);
+    if people.is_empty() {
         return Vec::new();
     }
-    let (target, id, palette) = (key.clone(), event_id.to_owned(), *p);
-    let (row_target, row_id) = (target.clone(), id.clone());
-    let list = col()
+    let (target, id, list, palette) = (key.clone(), event_id.to_owned(), which.clone(), *p);
+    let (row_target, row_id, row_list) = (target.clone(), id.clone(), list.clone());
+    let rows = col()
         .key("readers-list")
         .w_full()
         .growth(rune::GrowthSpec::default())
         .virtual_rows(
-            readers.len(),
+            people.len(),
             ROW,
             move |s: &State, index| {
                 let user = s
                     .active_account()
-                    .and_then(|a| a.readers(&target, &id).get(index))
-                    .map(|r| r.user_id.as_str())
+                    .and_then(|a| a.message_people(&target, &id, &list).get(index))
+                    .map(|(user_id, _)| user_id)
                     .unwrap_or_default();
                 std::borrow::Cow::Owned(reader_key(user))
             },
@@ -123,17 +127,18 @@ pub fn panels(
                 let Some(account) = s.active_account() else {
                     return el();
                 };
-                let Some(receipt) = account.readers(&row_target, &row_id).get(index) else {
+                let Some((user_id, read_at)) = account.message_people(&row_target, &row_id, &row_list).get(index)
+                else {
                     return el();
                 };
-                let person = account.reader(&row_target.room_id, &receipt.user_id);
+                let person = account.reader(&row_target.room_id, user_id);
                 let name = s.settings.person_name(&person.name);
                 let mut details = col()
                     .grow(1.0)
                     .min_w(0.0)
                     .gap(2.0)
                     .child(text(name.as_ref()).font(font::BODY).color(palette.text).truncate());
-                if let Some(at) = receipt.timestamp_ms {
+                if let Some(at) = read_at {
                     details = details.child(
                         text(when(at))
                             .key(format!("reader-time-{}", person.id))
@@ -162,13 +167,28 @@ pub fn panels(
             },
         )
         .on_visible_rows(|s: &mut State, range| s.readers_shown(range));
+    let (title, anchor, align) = match which {
+        MessagePeople::Readers => (
+            text(tp!("message.seen_by", people.len())).font(font::BODY_STRONG).color(p.text).truncate(),
+            indicator_key(key, event_id),
+            Align::End,
+        ),
+        MessagePeople::Reactors(reaction) => (
+            text(format!("{reaction}  {}", tp!("message.reacted_by", people.len())))
+                .font(font::BODY_STRONG)
+                .color(p.text)
+                .truncate(),
+            super::timeline::reaction_key(key, event_id, reaction),
+            Align::Start,
+        ),
+    };
     let panel = popover_panel(p)
         .key("readers-panel")
         .w(280.0)
-        .child(text(tp!("message.seen_by", readers.len())).font(font::BODY_STRONG).color(p.text).px(12.0).py(8.0))
-        .child(col().w_full().max_h(320.0).scroll(ScrollSpec { stick_bottom: false }).child(list));
-    let mut panels = vec![col().child(panel).anchored(indicator_key(key, event_id), Side::Top, Align::End, 6.0)];
-    if let Some(menu) = member.filter(|menu| readers.iter().any(|r| r.user_id == menu.user_id)) {
+        .child(row().w_full().px(12.0).py(8.0).child(title.key("readers-title").shrink()))
+        .child(col().w_full().max_h(320.0).scroll(ScrollSpec { stick_bottom: false }).child(rows));
+    let mut panels = vec![col().child(panel).anchored(anchor, Side::Top, align, 6.0)];
+    if let Some(menu) = member.filter(|menu| people.user_ids().any(|id| id == menu.user_id)) {
         let person = account.reader(&key.room_id, &menu.user_id);
         panels.extend(super::members::menu(
             s,

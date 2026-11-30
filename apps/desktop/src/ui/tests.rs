@@ -1065,6 +1065,60 @@ fn a_reader_outside_the_member_list_should_keep_chat_actions_without_moderation(
     assert!(rt.find("member-menu-role").is_none());
 }
 
+/// The 👍 chip on the demo's test plan, which Grace, Ada and Alan used.
+const THUMBS_UP: &str = "reaction-$demo-@alan:example.org-2-👍";
+
+fn secondary_press(rt: &mut Runtime<State>, key: &str) {
+    rt.update(|_, tx| tx.scroll_into_view_in("timeline", key.to_owned()));
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element {key}"));
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn a_reaction_should_name_who_used_it_on_hover() {
+    let rt = runtime(|s| s.select_room(demo::DEMO_THREAD.0));
+    let chip = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(THUMBS_UP)).expect("the 👍 chip");
+    assert_eq!(chip.help.as_deref(), Some("Grace Hopper, You, Alan Turing"));
+}
+
+#[test]
+fn right_clicking_a_reaction_should_list_who_used_it_instead_of_the_message_menu() {
+    let mut rt = runtime(|s| s.select_room(demo::DEMO_THREAD.0));
+    secondary_press(&mut rt, THUMBS_UP);
+    assert!(rt.find("readers-panel").is_some());
+    assert!(rt.find("message-menu").is_none());
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("👍  Reacted by 3 people")));
+    for reactor in ["reader-@grace:example.org", "reader-@ada:example.org", "reader-@alan:example.org"] {
+        assert!(rt.find(reactor).is_some(), "{reactor} is listed");
+    }
+}
+
+#[test]
+fn right_clicking_a_reaction_again_should_close_its_list() {
+    let mut rt = runtime(|s| s.select_room(demo::DEMO_THREAD.0));
+    secondary_press(&mut rt, THUMBS_UP);
+    assert!(rt.find("readers-panel").is_some());
+    secondary_press(&mut rt, THUMBS_UP);
+    assert!(rt.state.popover.is_none());
+    assert!(rt.find("readers-panel").is_none());
+}
+
+#[test]
+fn selecting_a_reactor_should_open_the_member_actions() {
+    let mut rt = runtime(|s| s.select_room(demo::DEMO_THREAD.0));
+    secondary_press(&mut rt, THUMBS_UP);
+    press(&mut rt, "reader-@grace:example.org");
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("member-menu-chat").is_some());
+}
+
 fn clear_demo_readers(rt: &mut Runtime<State>) {
     rt.update(|s, tx| {
         let key = TimelineKey::room(demo::DEMO_THREAD.0);
@@ -1298,8 +1352,12 @@ fn long_names_words_and_reactions_should_stay_clear_of_the_readers_column_in_the
         };
         let mut text = message("long", plain(&format!("Fixed in {LONG}")));
         if let EntryKind::Message(message) = &mut text.kind {
-            message.reactions =
-                vec![matrix_core::Reaction { key: ":party_parrot_celebrate_forever:".into(), count: 12, mine: false }];
+            message.reactions = vec![matrix_core::Reaction {
+                key: ":party_parrot_celebrate_forever:".into(),
+                count: 12,
+                mine: false,
+                senders: Vec::new(),
+            }];
             message.reply_to = Some(matrix_core::Quote {
                 event_id: "$read-demo".into(),
                 sender_name: Some("Bartholomew Fitzgerald-Kensington".into()),
@@ -3999,8 +4057,9 @@ fn in_bubbles_wrapped_reactions_on_the_users_own_message_should_keep_to_the_righ
         let mut own = short_message("own", 1);
         if let EntryKind::Message(message) = &mut own.kind {
             message.sender_id = demo::ADA.into();
-            message.reactions =
-                (0..24).map(|i| matrix_core::Reaction { key: format!(":r{i}:"), count: 1, mine: false }).collect();
+            message.reactions = (0..24)
+                .map(|i| matrix_core::Reaction { key: format!(":r{i}:"), count: 1, mine: false, senders: Vec::new() })
+                .collect();
         }
         s.apply(
             Event::TimelineChanged {
@@ -4195,7 +4254,8 @@ fn assert_shown_whole(rt: &Runtime<State>, key: &str) {
 fn a_reaction_should_show_at_once() {
     let mut rt = runtime(|s| short_room(s, 1));
     change_short_message(&mut rt, |message| {
-        message.reactions = vec![matrix_core::Reaction { key: "👍".into(), count: 1, mine: true }];
+        message.reactions =
+            vec![matrix_core::Reaction { key: "👍".into(), count: 1, mine: true, senders: Vec::new() }];
     });
     rt.frame(1.0 / 60.0);
     assert_shown_whole(&rt, "reaction-$short-0-👍");
@@ -4204,7 +4264,7 @@ fn a_reaction_should_show_at_once() {
 #[test]
 fn a_second_reaction_should_show_at_once() {
     let mut rt = runtime(|s| short_room(s, 1));
-    let reaction = |key: &str| matrix_core::Reaction { key: key.into(), count: 1, mine: false };
+    let reaction = |key: &str| matrix_core::Reaction { key: key.into(), count: 1, mine: false, senders: Vec::new() };
     change_short_message(&mut rt, |message| message.reactions = vec![reaction("👍")]);
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);

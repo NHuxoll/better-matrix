@@ -7174,3 +7174,7 @@ mod tests {
 #[cfg(test)]
 #[path = "read_receipts_tests.rs"]
 mod read_receipts_tests;
+
+#[cfg(test)]
+#[path = "reactions_tests.rs"]
+mod reactions_tests;

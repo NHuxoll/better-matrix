@@ -5319,7 +5319,7 @@ fn opening_a_read_indicator_should_request_the_complete_member_list() {
     let (mut s, mut commands) = state();
     crate::demo::read_receipts(&mut s);
     drain(&mut commands);
-    s.toggle_readers(&TimelineKey::room(crate::demo::DEMO_THREAD.0), "$read-demo");
+    s.toggle_message_people(&TimelineKey::room(crate::demo::DEMO_THREAD.0), "$read-demo", MessagePeople::Readers);
     assert!(all_commands(&mut commands).iter().any(|command| matches!(command, Command::ListMembers { room_id, all: true, .. } if room_id == crate::demo::DEMO_THREAD.0)));
 }
 
@@ -5331,7 +5331,11 @@ fn thread_read_indicators_should_stay_hidden_until_the_sdk_distinguishes_threads
     assert!(
         !s.active_account().unwrap().readers(&TimelineKey::room(crate::demo::DEMO_THREAD.0), "$read-demo").is_empty()
     );
-    s.toggle_readers(&TimelineKey::thread(crate::demo::DEMO_THREAD.0, "$read-demo"), "$read-demo");
+    s.toggle_message_people(
+        &TimelineKey::thread(crate::demo::DEMO_THREAD.0, "$read-demo"),
+        "$read-demo",
+        MessagePeople::Readers,
+    );
     assert!(s.popover.is_none());
 }
 
@@ -8599,7 +8603,13 @@ fn the_message_menu_and_read_receipts_should_leave_the_timelines_live() {
     let key = TimelineKey::room("!r:example.org");
     s.popover = Some(Popover::MessageMenu { key: key.clone(), event_id: "$m".into(), at: None });
     assert!(!s.timeline_covered(ComposerTarget::Room));
-    s.popover = Some(Popover::ReadReceipts { key, event_id: "$m".into(), member: None, shown: 0..0 });
+    s.popover = Some(Popover::MessagePeople {
+        key,
+        event_id: "$m".into(),
+        which: crate::state::MessagePeople::Readers,
+        member: None,
+        shown: 0..0,
+    });
     assert!(!s.timeline_covered(ComposerTarget::Room));
 }
 
@@ -8767,4 +8777,97 @@ fn the_map_should_turn_to_the_newest_place_once_the_chosen_persons_leaves() {
     let viewer = s.map_viewer().unwrap();
     assert_eq!(s.map_focus(viewer), Some("@ada:example.org"));
     assert_eq!(s.map_center(viewer), Some((52.5136, 13.3721)));
+}
+
+fn demo_reaction(senders: &[&str]) -> matrix_core::Reaction {
+    matrix_core::Reaction {
+        key: "👍".into(),
+        count: u32::try_from(senders.len()).unwrap(),
+        mine: senders.contains(&crate::demo::ADA),
+        senders: senders.iter().map(|id| (*id).to_owned()).collect(),
+    }
+}
+
+#[test]
+fn a_reactions_names_should_list_everyone_when_three_or_fewer_reacted() {
+    let (mut s, _) = state();
+    crate::demo::seed(&mut s);
+    let reaction = demo_reaction(&["@grace:example.org", crate::demo::ADA]);
+    let names = s.active_account().unwrap().reactor_names(crate::demo::DEMO_THREAD.0, &reaction, &s.settings);
+    assert_eq!(names.as_deref(), Some("Grace Hopper, You"));
+}
+
+#[test]
+fn a_reactions_names_should_count_everyone_after_the_first_three() {
+    let (mut s, _) = state();
+    crate::demo::seed(&mut s);
+    let mut senders = vec!["@grace:example.org", crate::demo::ADA, "@alan:example.org"];
+    let others: Vec<String> = (0..10).map(|i| format!("@guest-{i}:example.org")).collect();
+    senders.extend(others.iter().map(String::as_str));
+    let names =
+        s.active_account().unwrap().reactor_names(crate::demo::DEMO_THREAD.0, &demo_reaction(&senders), &s.settings);
+    assert_eq!(names.as_deref(), Some("Grace Hopper, You, Alan Turing +10 others"));
+}
+
+#[test]
+fn a_reaction_without_known_reactors_should_have_no_names() {
+    let (mut s, _) = state();
+    crate::demo::seed(&mut s);
+    let reaction = matrix_core::Reaction { key: "👍".into(), count: 2, mine: false, senders: Vec::new() };
+    assert_eq!(s.active_account().unwrap().reactor_names(crate::demo::DEMO_THREAD.0, &reaction, &s.settings), None);
+}
+
+/// The demo's test plan, which Grace, Ada and Alan reacted to with 👍.
+const REACTED: &str = "$demo-@alan:example.org-2";
+
+#[test]
+fn opening_a_reactions_list_should_request_the_complete_member_list() {
+    let (mut s, mut commands) = state();
+    crate::demo::seed(&mut s);
+    drain(&mut commands);
+    s.toggle_message_people(
+        &TimelineKey::room(crate::demo::DEMO_THREAD.0),
+        REACTED,
+        MessagePeople::Reactors("👍".into()),
+    );
+    assert!(
+        matches!(&s.popover, Some(Popover::MessagePeople { which: MessagePeople::Reactors(key), .. }) if key == "👍")
+    );
+    assert!(all_commands(&mut commands).iter().any(|command| matches!(command, Command::ListMembers { room_id, all: true, .. } if room_id == crate::demo::DEMO_THREAD.0)));
+}
+
+#[test]
+fn a_reactions_list_should_close_when_its_reaction_is_gone() {
+    let (mut s, _) = state();
+    crate::demo::seed(&mut s);
+    s.select_room(crate::demo::DEMO_THREAD.0);
+    let key = TimelineKey::room(crate::demo::DEMO_THREAD.0);
+    s.toggle_message_people(&key, REACTED, MessagePeople::Reactors("🎉".into()));
+    let account = s.nav.account.clone().unwrap();
+    let timeline = s.active_account().unwrap().timeline(&key).unwrap();
+    let index =
+        timeline.entries.iter().position(|entry| entry.message().is_some_and(|m| m.event_id == REACTED)).unwrap();
+    let entry = &timeline.entries[index];
+    let mut message = entry.message().unwrap().clone();
+    message.reactions.retain(|reaction| reaction.key != "🎉");
+    let entry = TimelineEntry { id: entry.id.clone(), kind: EntryKind::Message(Box::new(message)) };
+    s.apply(
+        Event::TimelineChanged { account, key, diffs: vec![TimelineDiff::Set { index, entry }] },
+        &mut rune::Tx::default(),
+    );
+    assert!(s.popover.is_none());
+}
+
+#[test]
+fn another_reactions_list_should_replace_the_open_one_and_the_same_again_should_close_it() {
+    let (mut s, _) = state();
+    crate::demo::seed(&mut s);
+    let key = TimelineKey::room(crate::demo::DEMO_THREAD.0);
+    s.toggle_message_people(&key, REACTED, MessagePeople::Reactors("👍".into()));
+    s.toggle_message_people(&key, REACTED, MessagePeople::Reactors("🎉".into()));
+    assert!(
+        matches!(&s.popover, Some(Popover::MessagePeople { which: MessagePeople::Reactors(key), .. }) if key == "🎉")
+    );
+    s.toggle_message_people(&key, REACTED, MessagePeople::Reactors("🎉".into()));
+    assert!(s.popover.is_none());
 }

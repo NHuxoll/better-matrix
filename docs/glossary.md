@@ -150,6 +150,14 @@ one message with its formatting pre-parsed. See [ADR 0006](adr/0006-timelines.md
 
 **Reaction**
 : An emoji added to a message; the same emoji from several people is counted on one chip.
+Hovering a chip names who used it; a right click (a long press on mobile) lists them.
+
+**Reactor**
+: Someone who used a reaction on a message (`Reaction::senders`), earliest first.
+
+**Message people**
+: The list of people at one message, opened from it: its readers (from the read indicator) or
+the reactors of one reaction (`MessagePeople`).
 
 **Read indicator**
 : The small avatar stack at a message's lower right showing whose latest exposed read position

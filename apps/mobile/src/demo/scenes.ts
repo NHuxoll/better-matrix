@@ -250,6 +250,11 @@ export const scenes = {
     setup: general,
     routes: [routes.room(ADA, GENERAL), routes.readers(ADA, GENERAL, READ_BY_SIX)],
   },
+  reactors: {
+    about: 'Who used a reaction, from a long press on its chip',
+    setup: general,
+    routes: [routes.room(ADA, GENERAL), routes.reactors(ADA, GENERAL, TEST_PLAN, '👍')],
+  },
   'pinned-messages': {
     about: 'Shared pinned messages',
     setup: general,

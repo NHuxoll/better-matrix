@@ -2281,7 +2281,8 @@ mod tests {
     #[test]
     fn a_reaction_should_change_its_message_in_place() {
         let (timeline, diffs) = changed_in_place(|message| {
-            message.reactions = vec![matrix_core::Reaction { key: "👍".into(), count: 1, mine: true }];
+            message.reactions =
+                vec![matrix_core::Reaction { key: "👍".into(), count: 1, mine: true, senders: Vec::new() }];
         });
         assert!(timeline.changes_in_place(&diffs));
     }
