@@ -14,7 +14,7 @@ import { router } from 'expo-router';
 import { memo, useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { t } from '../../i18n';
+import { t, tp } from '../../i18n';
 import { wantGif, wantLinkPreview } from '../../state/actions/core';
 import { react } from '../../state/actions/timeline';
 import { useAppStore, useStore } from '../../state/react';
@@ -96,7 +96,9 @@ export const Reactions = memo(function Reactions({
           key={reaction.key}
           onPress={() => react(store, account, timelineKey, message.event_id, reaction.key)}
           onLongPress={() => showReactors(reaction.key)}
-          accessibilityActions={[{ name: 'longpress' }]}
+          accessibilityActions={[
+            { name: 'longpress', label: tp('message.reacted_by', reaction.count) },
+          ]}
           onAccessibilityAction={() => showReactors(reaction.key)}
           testID={`reaction-${message.event_id}-${reaction.key}`}
           accessibilityRole="button"

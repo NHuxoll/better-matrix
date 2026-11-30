@@ -182,6 +182,14 @@ describe('reactorsOf', () => {
     ]);
   });
 
+  it('should answer for a thread root the thread has not loaded from the room timeline', () => {
+    const state = withReactions();
+    expect(reactorsOf(state, ADA, { room_id: ROOM, thread: '$other' }, '$reacted', '👍')).toEqual([
+      KAI,
+      ADA,
+    ]);
+  });
+
   it('should list nobody for a reaction the message does not have', () => {
     const state = withReactions();
     expect(reactorsOf(state, ADA, { room_id: ROOM, thread: null }, '$reacted', '🎉')).toEqual([]);

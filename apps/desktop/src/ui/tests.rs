@@ -1100,6 +1100,16 @@ fn right_clicking_a_reaction_should_list_who_used_it_instead_of_the_message_menu
 }
 
 #[test]
+fn right_clicking_a_reaction_again_should_close_its_list() {
+    let mut rt = runtime(|s| s.select_room(demo::DEMO_THREAD.0));
+    secondary_press(&mut rt, THUMBS_UP);
+    assert!(rt.find("readers-panel").is_some());
+    secondary_press(&mut rt, THUMBS_UP);
+    assert!(rt.state.popover.is_none());
+    assert!(rt.find("readers-panel").is_none());
+}
+
+#[test]
 fn selecting_a_reactor_should_open_the_member_actions() {
     let mut rt = runtime(|s| s.select_room(demo::DEMO_THREAD.0));
     secondary_press(&mut rt, THUMBS_UP);

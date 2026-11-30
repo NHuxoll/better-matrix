@@ -57,7 +57,11 @@ export function readersOf(
 
 const NO_ONE: string[] = [];
 
-/** Who reacted to `eventId` with `reaction` in a room's timeline or one of its threads, earliest first. */
+/**
+ * Who reacted to `eventId` with `reaction` in a room's timeline or one of its threads, earliest
+ * first. A thread shows the room's copy of its root until it loads its own, so the room's
+ * timeline answers for a message the thread doesn't hold yet.
+ */
 export function reactorsOf(
   state: State,
   account: AccountId,
@@ -65,11 +69,15 @@ export function reactorsOf(
   eventId: string,
   reaction: string,
 ): string[] {
-  const entries = accountOf(state, account)?.timelines[timelineId(key)]?.entries;
+  const timelines = accountOf(state, account)?.timelines;
 
-  const found = entries?.find(
-    (entry) => entry.kind.type === 'Message' && entry.kind.data.event_id === eventId,
-  );
+  const find = (id: string) =>
+    timelines?.[id]?.entries.find(
+      (entry) => entry.kind.type === 'Message' && entry.kind.data.event_id === eventId,
+    );
+
+  const found =
+    find(timelineId(key)) ?? (key.thread ? find(timelineId(roomKey(key.room_id))) : undefined);
 
   if (found?.kind.type !== 'Message') return NO_ONE;
 
