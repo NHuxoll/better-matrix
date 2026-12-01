@@ -1,6 +1,7 @@
 import { detachedEngine } from '@better-matrix/matrix-native/client';
 
 import {
+  chooseCustomNameFormat,
   closeTimeline,
   COLD_ENTRIES,
   coldTimeline,
@@ -8,6 +9,7 @@ import {
   loadOlder,
   markRead,
   openTimeline,
+  setNameFormat,
   visitRoom,
   WARM_TIMELINES,
 } from '../core';
@@ -263,5 +265,19 @@ describe('closed timelines', () => {
   it('a short timeline should stay as it is', () => {
     const short = timelineOf(entries(COLD_ENTRIES), { reachedStart: true });
     expect(coldTimeline(short)).toBe(short);
+  });
+});
+
+describe('name formats', () => {
+  it('choosing custom again should bring back the custom format last applied', () => {
+    const { store } = setup();
+    setNameFormat(store, { kind: 'custom', pattern: '^(.)', replacement: '$1.' });
+    setNameFormat(store, { kind: 'comma_swap' });
+    chooseCustomNameFormat(store);
+    expect(store.getState().settings.nameFormat).toEqual({
+      kind: 'custom',
+      pattern: '^(.)',
+      replacement: '$1.',
+    });
   });
 });

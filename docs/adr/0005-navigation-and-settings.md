@@ -265,16 +265,33 @@ Date: 2026-11-22
     (`select_button`, `select_option`, `select_menu`; `Popover::Select(SelectFor)`). The list
     draws above the settings modal. The theme, message layout and emoticons use radio rows.
     On/off options use switches with their explanations visible in either state.
-  - The navigation groups preferences and account pages. General holds language, display name
-    order, close to tray (desktop) and developer tools. Appearance holds theme, interface size and message layout
+  - The navigation groups preferences and account pages. General holds language, name
+    format, close to tray (desktop) and developer tools. Appearance holds theme, interface size and message layout
     ([0006](0006-timelines.md)).
     Messages & media holds emoticons, room changes, link previews, GIFs, GIF search and maps
     ([0007](0007-composer-and-media.md)). Settings sit in a single centered column, with switches on the right of their descriptions. Phones use the same General, Appearance, and Messages & media sections (ADR 0010).
-  - **Reverse display names** is off by default. The setting shows a person's display name with
-    two non-empty parts and one comma as `First, Last` when stored as `Last, First`. It also
-    applies to a direct chat whose name comes from its partner and to names on rendered mention
-    pills. Local search accepts both orders for direct chats. Profile editors and outgoing Matrix
-    events use the original names.
+  - **Name format** (`NameFormat`) is a select, "As set" first and the default. Four presets
+    reorder a name: `Doe, Jane` (two non-empty parts, one comma) as `Jane Doe` or `Jane, Doe`,
+    and `Jane Doe` (no comma, the last word the last name) as `Doe Jane` or `Doe, Jane`. Custom
+    reveals a pattern and a replacement, kept by Apply (`NameFormatDraft`): the pattern's first
+    match in a name is replaced. The replacement reads as JavaScript's `replace` does on both
+    platforms (`$1` to `$99`, `$&`, `` $` ``, `$'`, `$<name>`, `$$`; any other `$` as typed), so
+    the same rule writes the same name on desktop and phone. The last applied rule is kept while
+    a preset shows names (`Settings::custom_names`, saved as one value), and choosing Custom
+    again brings it back; edits not applied are dropped. A pattern that isn't a regular
+    expression is refused with a notice while the field holds it; an empty one, or one that
+    would empty a name, leaves names as set. Patterns are each platform's own: the `regex`
+    crate on desktop (linear time; Unicode `\w`, `\d`, `\b`; no lookaround or backreferences; `(?P<name>…)`,
+    which phones refuse), JavaScript with
+    the `u` flag on phones (ASCII `\w`, `\d`, `\b`; a pattern that fails as it runs leaves
+    the name as set, though one that backtracks heavily without failing can slow every name
+    shown: the user's own rule, so no time limit guards it). `\p{L}`, anchors, groups and literal classes behave alike; whitespace differs at the edges
+    (U+0085 is a space only on desktop, U+FEFF only on phones). A name
+    that is a Matrix ID is never rewritten. The
+    format applies to people's names, a direct chat whose name comes from its partner and
+    names on rendered mention pills. Local search accepts both the set and the shown name for
+    direct chats. Profile editors and outgoing Matrix events use the original names. The
+    earlier on/off "Reverse display names" loads as the `Doe, Jane` to `Jane, Doe` preset.
   - Voice & video picks the microphone, speaker and camera by name, for calls and voice
     messages alike (`Settings::devices`, `State::choose_device`); the system's default when
     none is picked or the picked one is gone. The devices list when the section opens

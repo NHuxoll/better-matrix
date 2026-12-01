@@ -149,6 +149,28 @@ fn spec() -> AppSpec<State> {
                     at: Some((600, 280)),
                 });
             }),
+            // A saved message's toolbar, held by the pointer: Save is filled.
+            ("demo-saved-toolbar", |s| {
+                demo::seed(s);
+                s.select_room(demo::DEMO_THREAD.0);
+                let key = matrix_core::TimelineKey::room(demo::DEMO_THREAD.0);
+                let id = matrix_core::AccountId::new(demo::ADA);
+                let Some(account) = s.accounts.get(&id) else { return };
+                // The newest message, on screen, saved.
+                let Some(event_id) = account
+                    .timeline(&key)
+                    .and_then(|timeline| timeline.entries.iter().rev().find_map(|e| e.message()))
+                    .map(|message| message.event_id.clone())
+                else {
+                    return;
+                };
+                let (mut rooms, spaces) = (account.rooms.clone(), account.spaces.clone());
+                if let Some(room) = rooms.iter_mut().find(|room| room.room_id == key.room_id) {
+                    room.saved.push(event_id.clone());
+                }
+                s.accounts.set_room_list(&id, matrix_core::RoomList { rooms, spaces, ..Default::default() });
+                s.message_hover.toolbar(&(key, event_id), true);
+            }),
             ("demo-forward", |s| {
                 demo::seed(s);
                 s.start_forward(matrix_core::TimelineKey::room(demo::DEMO_THREAD.0), demo::DEMO_THREAD.1.into());
@@ -255,6 +277,21 @@ fn spec() -> AppSpec<State> {
             ("demo-settings", |s| {
                 demo::seed(s);
                 s.open_settings();
+            }),
+            ("demo-settings-name-format", |s| {
+                demo::seed(s);
+                s.open_settings();
+                s.open_select(state::SelectFor::NameFormat);
+            }),
+            ("demo-settings-name-custom", |s| {
+                demo::seed(s);
+                if let Ok(custom) = state::CustomNameFormat::new(r"^(\S+)\s+(\S+)$", "$2, $1") {
+                    s.settings.custom_names = custom.clone();
+                    s.settings.name_format = state::NameFormat::Custom(custom);
+                }
+                s.open_settings();
+                s.name_format_draft.pattern = rune::TextEdit::new("^(\\S+");
+                s.apply_name_format();
             }),
             ("demo-settings-messages-media", |s| {
                 demo::seed(s);
@@ -2370,7 +2407,7 @@ mod tests {
     }
 
     #[test]
-    fn the_general_name_switch_should_reverse_a_direct_chat_label_without_renaming_it() {
+    fn the_general_name_format_should_reorder_a_direct_chat_label_without_renaming_it() {
         const ROOM: &str = "!dm-grace:example.org";
         let mut rt = runtime(|s| {
             demo::seed(s);
@@ -2390,11 +2427,130 @@ mod tests {
                 .and_then(|element| element.label)
         };
         assert_eq!(label(&rt).as_deref(), Some("Hopper, Grace"));
-        press(&mut rt, "reverse-display-names");
-        assert_eq!(label(&rt).as_deref(), Some("Grace, Hopper"));
+        press(&mut rt, "select-name-format");
+        press(&mut rt, "name-format-comma_to_space");
+        assert_eq!(label(&rt).as_deref(), Some("Grace Hopper"));
         assert_eq!(rt.state.active_account().unwrap().room(ROOM).unwrap().name, "Hopper, Grace");
-        press(&mut rt, "reverse-display-names");
+        press(&mut rt, "select-name-format");
+        press(&mut rt, "name-format-as_set");
         assert_eq!(label(&rt).as_deref(), Some("Hopper, Grace"));
+    }
+
+    #[test]
+    fn choosing_a_custom_name_format_should_reveal_its_fields_and_apply_the_pattern() {
+        const ROOM: &str = "!dm-grace:example.org";
+        let mut rt = runtime(|s| {
+            demo::seed(s);
+            s.open_settings();
+        });
+        assert!(rt.find("name-format-pattern").is_none());
+        press(&mut rt, "select-name-format");
+        press(&mut rt, "name-format-custom");
+        assert!(rt.find("name-format-pattern").is_some() && rt.find("name-format-replacement").is_some());
+        rt.update(|s, _| {
+            s.name_format_draft.pattern = rune::TextEdit::new(r"^(\w+) (\w+)$");
+            s.name_format_draft.replacement = rune::TextEdit::new("$2 / $1");
+        });
+        rt.frame(0.0);
+        press(&mut rt, "name-format-apply");
+        let room = rt.state.active_account().unwrap().room(ROOM).unwrap().clone();
+        assert_eq!(rt.state.settings.room_name(&room), "Hopper / Grace");
+    }
+
+    #[test]
+    fn choosing_custom_again_should_bring_back_the_applied_format_not_unapplied_edits() {
+        let mut rt = runtime(|s| {
+            demo::seed(s);
+            s.open_settings();
+        });
+        press(&mut rt, "select-name-format");
+        press(&mut rt, "name-format-custom");
+        rt.update(|s, _| s.name_format_draft.pattern = rune::TextEdit::new("^(.)"));
+        rt.frame(0.0);
+        press(&mut rt, "name-format-apply");
+        rt.update(|s, _| s.name_format_draft.pattern = rune::TextEdit::new("^(..)"));
+        rt.frame(0.0);
+        press(&mut rt, "select-name-format");
+        press(&mut rt, "name-format-as_set");
+        press(&mut rt, "select-name-format");
+        press(&mut rt, "name-format-custom");
+        let applied = crate::state::CustomNameFormat::new("^(.)", "").unwrap();
+        assert_eq!(rt.state.settings.name_format, crate::state::NameFormat::Custom(applied));
+        assert_eq!(rt.state.name_format_draft.pattern.text, "^(.)");
+    }
+
+    #[test]
+    fn choosing_the_active_custom_again_should_drop_unapplied_edits() {
+        let mut rt = runtime(|s| {
+            demo::seed(s);
+            let custom = crate::state::CustomNameFormat::new("^(.)", "").unwrap();
+            s.settings.custom_names = custom.clone();
+            s.settings.name_format = crate::state::NameFormat::Custom(custom);
+            s.open_settings();
+        });
+        rt.update(|s, _| s.name_format_draft.pattern = rune::TextEdit::new("^(..)"));
+        rt.frame(0.0);
+        press(&mut rt, "select-name-format");
+        press(&mut rt, "name-format-custom");
+        assert_eq!(rt.state.name_format_draft.pattern.text, "^(.)");
+    }
+
+    #[test]
+    fn coming_into_settings_from_elsewhere_should_drop_unapplied_custom_edits() {
+        let mut rt = runtime(|s| {
+            demo::seed(s);
+            s.name_format_draft.pattern = rune::TextEdit::new("left over");
+            s.show_settings_section(crate::state::SettingsSection::General);
+        });
+        rt.frame(0.0);
+        assert_eq!(rt.state.name_format_draft.pattern.text, "");
+    }
+
+    #[test]
+    fn opening_settings_through_profile_should_fill_the_custom_fields() {
+        let mut rt = runtime(|s| {
+            demo::seed(s);
+            let custom = crate::state::CustomNameFormat::new("^(.)", "$1.").unwrap();
+            s.settings.custom_names = custom.clone();
+            s.settings.name_format = crate::state::NameFormat::Custom(custom);
+            s.name_format_draft = crate::state::NameFormatDraft::default();
+            s.open_profile();
+        });
+        press(&mut rt, "settings-general");
+        assert_eq!(rt.state.name_format_draft.pattern.text, "^(.)");
+        assert_eq!(rt.state.name_format_draft.replacement.text, "$1.");
+    }
+
+    #[test]
+    fn the_invalid_pattern_notice_should_go_once_the_pattern_changes() {
+        let mut rt = runtime(|s| {
+            demo::seed(s);
+            s.open_settings();
+        });
+        press(&mut rt, "select-name-format");
+        press(&mut rt, "name-format-custom");
+        rt.update(|s, _| s.name_format_draft.pattern = rune::TextEdit::new("(unclosed"));
+        rt.frame(0.0);
+        press(&mut rt, "name-format-apply");
+        assert!(rt.find("name-format-invalid").is_some());
+        rt.update(|s, _| s.name_format_draft.pattern = rune::TextEdit::new("(unclosed)"));
+        rt.frame(0.0);
+        assert!(rt.find("name-format-invalid").is_none());
+    }
+
+    #[test]
+    fn an_invalid_custom_pattern_should_say_so_and_keep_the_names_as_they_were() {
+        let mut rt = runtime(|s| {
+            demo::seed(s);
+            s.open_settings();
+        });
+        press(&mut rt, "select-name-format");
+        press(&mut rt, "name-format-custom");
+        rt.update(|s, _| s.name_format_draft.pattern = rune::TextEdit::new("(unclosed"));
+        rt.frame(0.0);
+        press(&mut rt, "name-format-apply");
+        assert!(rt.find("name-format-invalid").is_some());
+        assert_eq!(rt.state.settings.person_name("Grace Hopper"), "Grace Hopper");
     }
 
     #[test]

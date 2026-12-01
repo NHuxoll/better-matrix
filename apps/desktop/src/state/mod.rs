@@ -111,7 +111,10 @@ pub use sections::{
     sections,
 };
 pub(crate) use settings::mention_name;
-pub use settings::{Appearance, Emoticons, MessageLayout, PlaybackSpeed, Settings, SettingsSection, Zoom};
+pub use settings::{
+    Appearance, CustomNameFormat, Emoticons, MessageLayout, NameFormat, NameFormatDraft, PlaybackSpeed, Settings,
+    SettingsSection, Zoom,
+};
 pub use sign_in::{Asked, SignInForm, SignInStep};
 pub use status_message::{
     Expiry as StatusExpiry, ExpiryPicker as StatusExpiryPicker, leading_emoji, suggestions as status_suggestions,
@@ -209,6 +212,8 @@ pub enum Popover {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SelectFor {
     Language,
+    /// How people's names show.
+    NameFormat,
     /// An account's default notifications.
     Notifications(AccountId),
     /// Ringing aloud or silently.
@@ -1157,6 +1162,8 @@ pub struct State {
     /// The microphones, speakers and cameras there are, once listed.
     pub call_devices: Option<matrix_core::CallDevices>,
     pub settings: Settings,
+    /// The custom name format's fields in Settings → General, until Apply keeps them.
+    pub name_format_draft: NameFormatDraft,
     /// Whether Settings → Info shows the full third-party list.
     pub third_party_shown: bool,
     /// A newer desktop release, offered until the user chooses to install it.
@@ -1277,6 +1284,7 @@ impl State {
             rings: Vec::new(),
             ring_sound: None,
             call_devices: None,
+            name_format_draft: NameFormatDraft::of(&settings.custom_names),
             third_party_shown: false,
             update: Update::default(),
             settings,
@@ -5192,6 +5200,7 @@ impl State {
         self.popover = None;
         self.modal = Some(Modal::Settings(SettingsSection::default()));
         self.third_party_shown = false;
+        self.reset_name_format_draft();
     }
 
     /// Shows or hides the full third-party list in Settings → Info.
@@ -5200,6 +5209,10 @@ impl State {
     }
 
     pub fn show_settings_section(&mut self, section: SettingsSection) {
+        // Coming into Settings from elsewhere (a banner, a link) starts its fields afresh.
+        if !matches!(self.modal, Some(Modal::Settings(_))) {
+            self.reset_name_format_draft();
+        }
         self.modal = Some(Modal::Settings(section));
         match section {
             SettingsSection::Sessions => self.load_sessions(),
@@ -5219,6 +5232,7 @@ impl State {
         }
         self.popover = None;
         self.modal = Some(Modal::Settings(SettingsSection::Profile));
+        self.reset_name_format_draft();
         self.load_profile();
     }
 
@@ -5381,9 +5395,41 @@ impl State {
         self.shell.save_settings(self.settings.clone());
     }
 
-    pub fn set_reverse_display_names(&mut self, enabled: bool) {
-        self.settings.reverse_display_names = enabled;
+    /// Shows people's names in `format` everywhere on this device. A custom format is kept for
+    /// choosing Custom again.
+    pub fn set_name_format(&mut self, format: NameFormat) {
+        if let NameFormat::Custom(custom) = &format {
+            self.settings.custom_names = custom.clone();
+        }
+        self.settings.name_format = format;
         self.shell.save_settings(self.settings.clone());
+    }
+
+    /// Custom, from the name format's select: the custom format last applied comes back, its
+    /// fields holding it, edits not applied dropped.
+    pub fn choose_custom_name_format(&mut self) {
+        self.popover = None;
+        self.reset_name_format_draft();
+        if !matches!(self.settings.name_format, NameFormat::Custom(_)) {
+            self.set_name_format(NameFormat::Custom(self.settings.custom_names.clone()));
+        }
+    }
+
+    /// Keeps the custom name format's fields, or says the pattern isn't a regular expression.
+    pub fn apply_name_format(&mut self) {
+        match self.name_format_draft.format() {
+            Ok(custom) => {
+                self.name_format_draft.refused = None;
+                self.set_name_format(NameFormat::Custom(custom));
+            }
+            Err(_) => self.name_format_draft.refused = Some(self.name_format_draft.pattern.text.clone()),
+        }
+    }
+
+    /// The custom name format's fields back to the format last applied, edits not applied
+    /// dropped, as Settings opens.
+    fn reset_name_format_draft(&mut self) {
+        self.name_format_draft = NameFormatDraft::of(&self.settings.custom_names);
     }
 
     /// Lays messages out in classic rows or chat bubbles, in every timeline.

@@ -40,7 +40,7 @@ function useNotificationsAllowed(): boolean | null {
 export default function NotificationsScreen() {
   const store = useAppStore();
   const ringSound = useStore((s) => s.settings.ringSound);
-  const reverse = useStore((s) => s.settings.reverseDisplayNames);
+  const nameFormat = useStore((s) => s.settings.nameFormat);
   const accounts = useStore((s) => s.accounts.map((a) => a.summary), shallow);
 
   const push = useStore(
@@ -87,7 +87,7 @@ export default function NotificationsScreen() {
           <ListSection
             title={
               accounts.length > 1
-                ? personName(summary.display_name, reverse)
+                ? personName(summary.display_name, nameFormat)
                 : t('settings.notifications')
             }
             footer={
@@ -101,12 +101,12 @@ export default function NotificationsScreen() {
                     <Avatar
                       account={summary.id}
                       id={summary.id}
-                      name={personName(summary.display_name, reverse)}
+                      name={personName(summary.display_name, nameFormat)}
                       media={summary.avatar}
                       size={28}
                     />
                   }
-                  title={personName(summary.display_name, reverse)}
+                  title={personName(summary.display_name, nameFormat)}
                   subtitle={summary.id}
                 />
                 <Divider />

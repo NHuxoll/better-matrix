@@ -3,6 +3,7 @@
 import type { NotificationMode } from '@better-matrix/matrix-native/types';
 
 import { type Key, type Language, LOCALES, resolve, t } from '../../i18n';
+import type { NameFormatPreset } from '../../state/names';
 import type { Appearance, MessageLayout } from '../../state/settings';
 
 /** Each language the app offers: the system's first, named with what it resolves to. */
@@ -16,6 +17,15 @@ export const APPEARANCES: ReadonlyArray<{ id: Appearance; label: Key }> = [
   { id: 'system', label: 'appearance.system' },
   { id: 'light', label: 'appearance.light' },
   { id: 'dark', label: 'appearance.dark' },
+];
+
+/** The name formats, as the desktop's General settings list them: as set first. */
+export const NAME_FORMATS: ReadonlyArray<{ id: NameFormatPreset; label: Key }> = [
+  { id: 'as_set', label: 'settings.name_format_as_set' },
+  { id: 'comma_to_space', label: 'settings.name_format_comma_to_space' },
+  { id: 'comma_swap', label: 'settings.name_format_comma_swap' },
+  { id: 'space_swap', label: 'settings.name_format_space_swap' },
+  { id: 'space_to_comma', label: 'settings.name_format_space_to_comma' },
 ];
 
 /** How messages lay out, as the desktop's Appearance settings list them. */

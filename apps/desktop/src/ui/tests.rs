@@ -3505,7 +3505,7 @@ fn assert_on_top_edge(actions: [f32; 4], said: [f32; 4]) {
 
 /// The toolbar of each of a message's actions, in [`bubble_room`] or classic rows.
 fn toolbar_buttons(rt: &Runtime<State>, event_id: &str) -> Vec<&'static str> {
-    ["react", "reply", "thread", "edit", "more"]
+    ["react", "reply", "thread", "save", "edit", "more"]
         .into_iter()
         .filter(|b| rt.find(&format!("{b}-{event_id}")).is_some())
         .collect()
@@ -3568,7 +3568,7 @@ fn in_bubbles_the_toolbar_of_the_users_own_wide_message_should_sit_at_its_bubble
     // Too narrow a timeline to keep the toolbar beside the bubble, wide enough for all of it.
     let mut rt = narrow_bubble_room(900.0);
     lengthen_own_message(&mut rt);
-    assert_eq!(toolbar_buttons(&rt, "$own"), ["react", "reply", "thread", "more"]);
+    assert_eq!(toolbar_buttons(&rt, "$own"), ["react", "reply", "thread", "save", "more"]);
     let actions = element_rect(&rt, "actions-$own");
     let bubble = element_rect(&rt, "msg-own-bubble");
     assert_on_top_edge(actions, bubble);
@@ -3736,6 +3736,12 @@ fn right_click_menu_actions(rt: &mut Runtime<State>, event_id: &str) -> Vec<&'st
 }
 
 #[test]
+fn the_toolbar_of_the_users_own_text_should_keep_edit_after_save() {
+    let rt = runtime(own_editable_room);
+    assert_eq!(toolbar_buttons(&rt, "$own"), ["react", "reply", "thread", "save", "edit", "more"]);
+}
+
+#[test]
 fn more_should_offer_the_same_actions_as_a_right_click_on_the_users_own_message() {
     let mut rt = runtime(own_editable_room);
     assert!(rt.find("edit-$own").is_some(), "the toolbar offers Edit too");
@@ -3767,7 +3773,61 @@ fn more_should_offer_edit_where_the_toolbar_has_no_room_for_it() {
 #[test]
 fn a_toolbar_should_keep_every_action_where_the_timeline_has_room() {
     let rt = runtime(bubble_room);
-    assert_eq!(toolbar_buttons(&rt, "$short-0"), ["react", "reply", "thread", "more"]);
+    assert_eq!(toolbar_buttons(&rt, "$short-0"), ["react", "reply", "thread", "save", "more"]);
+}
+
+/// A room of one short message, hovered, `saved` or not, and the commands its state sends.
+fn hovered_short_message(saved: bool) -> (Runtime<State>, matrix_core::DetachedCommands) {
+    let (engine, mut commands) = matrix_core::EngineHandle::detached();
+    let mut state = State::new(engine, crate::platform::Shell::headless(), crate::state::Settings::fixed_english());
+    demo::seed(&mut state);
+    short_room(&mut state, 1);
+    if saved {
+        let id = AccountId::new(demo::ADA);
+        let account = state.accounts.get(&id).unwrap();
+        let (mut rooms, spaces) = (account.rooms.clone(), account.spaces.clone());
+        rooms.iter_mut().find(|room| room.room_id == demo::DEMO_THREAD.0).unwrap().saved = vec!["$short-0".into()];
+        state.accounts.set_room_list(&id, matrix_core::RoomList { rooms, spaces, ..Default::default() });
+    }
+    let mut rt = Runtime::new(state, super::view, (1200.0, 760.0), Env::new(true, 1.0));
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let row = element_rect(&rt, "msg-short-0");
+    rt.pointer_move(row[0] + 200.0, row[1] + row[3] / 2.0);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let _ = std::iter::from_fn(|| commands.try_next()).count();
+    (rt, commands)
+}
+
+/// Whether pressing the toolbar's Save on `$short-0` asked the engine to set it `saved`.
+fn toolbar_save_sets(rt: &mut Runtime<State>, commands: &mut matrix_core::DetachedCommands, saved: bool) -> bool {
+    press(rt, "save-$short-0");
+    std::iter::from_fn(|| commands.try_next()).any(|(_, command)| {
+        matches!(command,
+        matrix_core::Command::SetSaved { room_id, event_id, saved: set, .. }
+        if room_id == demo::DEMO_THREAD.0 && event_id == "$short-0" && set == saved)
+    })
+}
+
+fn save_label(rt: &Runtime<State>) -> Option<String> {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some("save-$short-0")).and_then(|e| e.label)
+}
+
+#[test]
+fn the_toolbars_save_should_save_the_hovered_message() {
+    let (mut rt, mut commands) = hovered_short_message(false);
+    assert_eq!(save_label(&rt).as_deref(), Some(crate::i18n::t!("actions.save")));
+    assert!(toolbar_save_sets(&mut rt, &mut commands, true));
+}
+
+#[test]
+fn the_toolbars_save_on_a_saved_message_should_offer_to_unsave_it() {
+    let (mut rt, mut commands) = hovered_short_message(true);
+    assert_eq!(save_label(&rt).as_deref(), Some(crate::i18n::t!("actions.unsave")));
+    assert!(toolbar_save_sets(&mut rt, &mut commands, false));
 }
 
 #[test]
@@ -3785,7 +3845,7 @@ fn a_toolbar_should_be_as_wide_as_its_buttons() {
     let actions = element_rect(&rt, "actions-$short-0");
     let more = element_rect(&rt, "more-$short-0");
     let react = element_rect(&rt, "react-$short-0");
-    assert!((actions[2] - super::timeline::toolbar_width(4)).abs() < 1.0, "{actions:?}");
+    assert!((actions[2] - super::timeline::toolbar_width(5)).abs() < 1.0, "{actions:?}");
     assert!(react[0] > actions[0] && more[0] + more[2] < actions[0] + actions[2], "the buttons fit inside");
 }
 

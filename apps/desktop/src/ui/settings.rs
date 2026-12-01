@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use rune::{Color, El, ScrollSpec, TextEdit, col, el, icon, row, text};
 
 use super::components::{
-    ButtonKind, account_avatar, button, choice_row, field_input, icon_button, select_button, select_menu,
+    ButtonKind, account_avatar, button, choice_row, field_input, icon_button, labelled, select_button, select_menu,
     select_option, status_line, switch_row,
 };
 use super::icons;
@@ -13,8 +13,8 @@ use super::room_menu::{mode_id, modes};
 use super::theme::{Palette, font};
 use crate::i18n::{Language, t, tf};
 use crate::state::{
-    AccountData, Appearance, ContactStep, Emoticons, GifKey, MessageLayout, Popover, SelectFor, SettingsSection, State,
-    Zoom,
+    AccountData, Appearance, ContactStep, Emoticons, GifKey, MessageLayout, NameFormat, Popover, SelectFor,
+    SettingsSection, State, Zoom,
 };
 use crate::third_party;
 use matrix_core::{ContactDetail, ContactKind, OfflineDevice, RecoveryStatus, Session, SignInMethod};
@@ -252,14 +252,11 @@ fn component_row(component: &third_party::Component, p: &Palette) -> El {
 
 fn general(s: &State, p: &Palette) -> El {
     let languages = select(s, SelectFor::Language, &s.settings.language.label(), None, p);
-    let reverse_display_names = switch_row(
-        t!("settings.reverse_display_names"),
-        Some(t!("settings.reverse_display_names_hint")),
-        s.settings.reverse_display_names,
-        p,
-    )
-    .key("reverse-display-names")
-    .on_press(|s: &mut State| s.set_reverse_display_names(!s.settings.reverse_display_names));
+    let mut names =
+        col().w_full().gap(12.0).child(select(s, SelectFor::NameFormat, s.settings.name_format.label(), None, p));
+    if matches!(s.settings.name_format, NameFormat::Custom(_)) {
+        names = names.child(custom_name_format(s, p));
+    }
     let (close_label, close_hint) = if cfg!(target_os = "macos") {
         (t!("settings.close_to_menu_bar"), t!("settings.close_to_menu_bar_hint"))
     } else {
@@ -278,9 +275,38 @@ fn general(s: &State, p: &Palette) -> El {
     .on_press(|s: &mut State| s.set_show_hidden_events(!s.settings.show_hidden_events));
     cards()
         .child(setting_card(&icons::LANGUAGE, t!("settings.language"), t!("settings.language_hint"), languages, p))
-        .child(switch_card(&icons::USER, reverse_display_names, p))
+        .child(setting_card(&icons::USER, t!("settings.name_format"), t!("settings.name_format_hint"), names, p))
         .child(switch_card(&icons::CLOSE, close_to_tray, p))
         .child(setting_card(&icons::CODE, t!("settings.developer"), t!("settings.developer_hint"), hidden, p))
+}
+
+/// The custom name format's pattern and replacement, kept by Apply (or Return in either).
+fn custom_name_format(s: &State, p: &Palette) -> El {
+    let draft = &s.name_format_draft;
+    let pattern = field_input(&draft.pattern, r"^(\S+),\s*(.+)$", p)
+        .key("name-format-pattern")
+        .label(t!("settings.name_format_pattern"))
+        .on_edit(|s: &mut State| &mut s.name_format_draft.pattern)
+        .on_submit(|s: &mut State, _| s.apply_name_format());
+    let replacement = field_input(&draft.replacement, "$2 $1", p)
+        .key("name-format-replacement")
+        .label(t!("settings.name_format_replacement"))
+        .on_edit(|s: &mut State| &mut s.name_format_draft.replacement)
+        .on_submit(|s: &mut State, _| s.apply_name_format());
+    let apply =
+        button(t!("settings.name_format_apply"), ButtonKind::Primary, draft.changed(&s.settings.custom_names), p)
+            .key("name-format-apply")
+            .on_press(State::apply_name_format);
+    col()
+        .w_full()
+        .gap(10.0)
+        .child(labelled(t!("settings.name_format_pattern"), pattern, p))
+        .child(labelled(t!("settings.name_format_replacement"), replacement, p))
+        .child(text(t!("settings.name_format_custom_hint")).font(font::META).color(p.text_muted).wrap())
+        .children(draft.invalid().then(|| {
+            status_line(&icons::ALERT, t!("settings.name_format_invalid"), p.danger, p).key("name-format-invalid")
+        }))
+        .child(row().w_full().child(el().grow(1.0)).child(apply))
 }
 
 fn messages_media(s: &State, p: &Palette) -> El {
@@ -639,6 +665,7 @@ fn voice_video(s: &State, p: &Palette) -> El {
 fn select_key(of: &SelectFor) -> String {
     match of {
         SelectFor::Language => "select-language".into(),
+        SelectFor::NameFormat => "select-name-format".into(),
         SelectFor::Notifications(account) => format!("select-default-{account}"),
         SelectFor::Ring => "select-ring".into(),
         SelectFor::Device(kind) => format!("select-device-{kind:?}"),
@@ -666,6 +693,32 @@ pub fn select_options(s: &State, of: &SelectFor, p: &Palette) -> El {
                     })
             })
             .collect(),
+        SelectFor::NameFormat => {
+            let current = &s.settings.name_format;
+            let mut options: Vec<El> = NameFormat::PRESETS
+                .into_iter()
+                .map(|format| {
+                    select_option(format.label(), None, *current == format, p)
+                        .key(format!("name-format-{}", format.id()))
+                        .on_press(move |s: &mut State| {
+                            s.popover = None;
+                            s.set_name_format(format.clone());
+                        })
+                })
+                .collect();
+            let custom = matches!(current, NameFormat::Custom(_));
+            options.push(
+                select_option(
+                    t!("settings.name_format_custom"),
+                    Some(t!("settings.name_format_custom_option")),
+                    custom,
+                    p,
+                )
+                .key("name-format-custom")
+                .on_press(State::choose_custom_name_format),
+            );
+            options
+        }
         SelectFor::Notifications(account) => {
             let current = s.accounts.get(account).map(|data| data.summary.default_notifications);
             modes()

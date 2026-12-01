@@ -8,6 +8,8 @@ export const icons = {
   unpin: { ios: 'pin.slash', android: 'keep_off' },
   pin: { ios: 'pin', android: 'push_pin' },
   bookmark: { ios: 'bookmark', android: 'bookmark' },
+  // Material Symbols draw outlines only: a saved bookmark there carries a check.
+  bookmarkFilled: { ios: 'bookmark.fill', android: 'bookmark_added' },
   note: { ios: 'note.text', android: 'sticky_note_2' },
   unbookmark: { ios: 'bookmark.slash', android: 'bookmark_remove' },
   forward: { ios: 'arrowshape.turn.up.right', android: 'forward' },

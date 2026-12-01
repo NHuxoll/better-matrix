@@ -48,7 +48,7 @@ describe('contentOf', () => {
 
   it('a notification should show the reordered sender name and retain its event target', () => {
     const raw = notification({ sender_name: 'Hopper, Grace' });
-    const content = contentOf(raw, true);
+    const content = contentOf(raw, { kind: 'comma_swap' });
     expect(content.body).toBe('Grace, Hopper: hi');
     expect(content.data).toEqual(contentOf(raw).data);
   });

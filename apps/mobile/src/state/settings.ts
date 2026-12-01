@@ -6,6 +6,7 @@ import { z } from 'zod';
 import type { PackImage } from '@better-matrix/matrix-native/types';
 
 import type { Language } from '../i18n';
+import { AS_SET, type CustomNames, type NameFormat } from './names';
 import type { PlaybackSpeed } from './voiceCard';
 
 export type Appearance = 'system' | 'light' | 'dark';
@@ -20,8 +21,10 @@ export interface Settings {
   language: Language;
   appearance: Appearance;
   messageLayout: MessageLayout;
-  /** Show a person's "Last, First" display name as "First, Last". */
-  reverseDisplayNames: boolean;
+  /** How people's display names show on this device. */
+  nameFormat: NameFormat;
+  /** The custom format last applied, kept while a preset shows names, for choosing Custom again. */
+  customNames: CustomNames;
   /** Play GIFs behind Giphy, Tenor and Imgur links inline. */
   showLinkGifs: boolean;
   /**
@@ -56,7 +59,8 @@ export const DEFAULT_SETTINGS: Settings = {
   language: 'system',
   appearance: 'system',
   messageLayout: 'rows',
-  reverseDisplayNames: false,
+  nameFormat: AS_SET,
+  customNames: { pattern: '', replacement: '' },
   showLinkGifs: true,
   showMaps: true,
   showLinkPreviews: true,
@@ -81,25 +85,47 @@ const packImage = z.object({
   mimetype: z.string().nullable(),
 });
 
-const savedSettings = z.object({
-  language: z.enum(['system', 'en', 'de', 'fr']).catch(DEFAULT_SETTINGS.language),
-  appearance: z.enum(['system', 'light', 'dark']).catch(DEFAULT_SETTINGS.appearance),
-  messageLayout: z.enum(['rows', 'bubbles']).catch(DEFAULT_SETTINGS.messageLayout),
-  reverseDisplayNames: z.boolean().catch(DEFAULT_SETTINGS.reverseDisplayNames),
-  showLinkGifs: z.boolean().catch(DEFAULT_SETTINGS.showLinkGifs),
-  showMaps: z.boolean().catch(DEFAULT_SETTINGS.showMaps),
-  showLinkPreviews: z.boolean().catch(DEFAULT_SETTINGS.showLinkPreviews),
-  ringSound: z.boolean().catch(DEFAULT_SETTINGS.ringSound),
-  lastAccount: z.string().nullable().catch(DEFAULT_SETTINGS.lastAccount),
-  pushEnabled: z.boolean().catch(DEFAULT_SETTINGS.pushEnabled),
-  pushOff: z.array(z.string()).catch(() => []),
-  playbackSpeed: z
-    .union([z.literal(1), z.literal(1.5), z.literal(2)])
-    .catch(DEFAULT_SETTINGS.playbackSpeed),
-  showRoomChanges: z.boolean().catch(DEFAULT_SETTINGS.showRoomChanges),
-  showHiddenEvents: z.boolean().catch(DEFAULT_SETTINGS.showHiddenEvents),
-  recentStickers: z.record(z.string(), z.array(packImage)).catch(() => ({})),
-});
+const savedSettings = z
+  .object({
+    language: z.enum(['system', 'en', 'de', 'fr']).catch(DEFAULT_SETTINGS.language),
+    appearance: z.enum(['system', 'light', 'dark']).catch(DEFAULT_SETTINGS.appearance),
+    messageLayout: z.enum(['rows', 'bubbles']).catch(DEFAULT_SETTINGS.messageLayout),
+    nameFormat: z
+      .union([
+        z.object({
+          kind: z.enum(['as_set', 'comma_to_space', 'comma_swap', 'space_swap', 'space_to_comma']),
+        }),
+        z.object({ kind: z.literal('custom'), pattern: z.string(), replacement: z.string() }),
+      ])
+      // Absent in settings saved before it; broken, as set.
+      .optional()
+      .catch(DEFAULT_SETTINGS.nameFormat),
+    customNames: z
+      .object({ pattern: z.string(), replacement: z.string() })
+      .optional()
+      .catch(undefined),
+    /** Before the name format: on showed "Last, First" names as "First, Last". */
+    reverseDisplayNames: z.boolean().optional().catch(undefined),
+    showLinkGifs: z.boolean().catch(DEFAULT_SETTINGS.showLinkGifs),
+    showMaps: z.boolean().catch(DEFAULT_SETTINGS.showMaps),
+    showLinkPreviews: z.boolean().catch(DEFAULT_SETTINGS.showLinkPreviews),
+    ringSound: z.boolean().catch(DEFAULT_SETTINGS.ringSound),
+    lastAccount: z.string().nullable().catch(DEFAULT_SETTINGS.lastAccount),
+    pushEnabled: z.boolean().catch(DEFAULT_SETTINGS.pushEnabled),
+    pushOff: z.array(z.string()).catch(() => []),
+    playbackSpeed: z
+      .union([z.literal(1), z.literal(1.5), z.literal(2)])
+      .catch(DEFAULT_SETTINGS.playbackSpeed),
+    showRoomChanges: z.boolean().catch(DEFAULT_SETTINGS.showRoomChanges),
+    showHiddenEvents: z.boolean().catch(DEFAULT_SETTINGS.showHiddenEvents),
+    recentStickers: z.record(z.string(), z.array(packImage)).catch(() => ({})),
+  })
+  .transform(({ reverseDisplayNames, nameFormat, customNames, ...settings }): Settings => ({
+    ...settings,
+    nameFormat:
+      nameFormat ?? (reverseDisplayNames ? { kind: 'comma_swap' } : DEFAULT_SETTINGS.nameFormat),
+    customNames: customNames ?? DEFAULT_SETTINGS.customNames,
+  }));
 
 /** Settings from saved JSON: unknown or broken fields fall back to their defaults. */
 export function parseSettings(json: string | null): Settings {

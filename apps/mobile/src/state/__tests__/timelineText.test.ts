@@ -110,7 +110,7 @@ describe('humanSize', () => {
 
 describe('typingText', () => {
   it('should name the typist in the chosen display order', () => {
-    expect(typingText([person('@grace:x', 'Hopper, Grace')], true)).toBe(
+    expect(typingText([person('@grace:x', 'Hopper, Grace')], { kind: 'comma_swap' })).toBe(
       'Grace, Hopper is typing…',
     );
   });

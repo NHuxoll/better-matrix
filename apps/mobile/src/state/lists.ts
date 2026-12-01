@@ -12,7 +12,7 @@ import type {
 
 import { locale, t } from '../i18n';
 import { spoilerSafeText } from './html';
-import { roomName } from './names';
+import { AS_SET, type NameFormat, roomName } from './names';
 import { fuzzyMatch } from './search';
 import { byRecency } from './sections';
 import { hides } from './selectors';
@@ -198,7 +198,7 @@ export function searchResults(
   found: readonly Person[],
   now: number,
   messages: MessageHit[] = [],
-  reverse = false,
+  nameFormat: NameFormat = AS_SET,
 ): SearchResults {
   const me = account.summary.id;
 
@@ -236,7 +236,7 @@ export function searchResults(
     rooms: ranked(account.rooms.filter((r) => r.kind === 'Group')),
     direct: ranked(
       account.rooms.filter((r) => r.kind === 'Direct'),
-      (room) => roomName(room, reverse),
+      (room) => roomName(room, nameFormat),
     ),
     spaces: ranked(account.spaces),
     people: found

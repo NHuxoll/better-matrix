@@ -77,7 +77,7 @@ fn a_direct_chat_should_be_searchable_in_both_name_orders() {
         let (mut rooms, spaces) = (account.rooms.clone(), account.spaces.clone());
         rooms.iter_mut().find(|room| room.room_id == ROOM).unwrap().name = "Hopper, Grace".into();
         s.accounts.set_room_list(&id, matrix_core::RoomList { rooms, spaces, ..Default::default() });
-        s.settings.reverse_display_names = true;
+        s.settings.name_format = crate::state::NameFormat::CommaSwap;
         s.search.field = rune::TextEdit::new("Grace, Hopper");
     });
     let key = format!("found-room-{ROOM}");

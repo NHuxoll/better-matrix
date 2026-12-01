@@ -8,7 +8,7 @@ use rune::{Block, Color, Cursor, El, InlineImage, Link, Mark, PillStyle, Span, T
 
 use super::theme::{Palette, font};
 use crate::i18n::t;
-use crate::state::{MediaCache, PlacedCode, RichText, SPOILER_LINK, State, mention_name, place_code};
+use crate::state::{MediaCache, NameFormat, PlacedCode, RichText, SPOILER_LINK, State, mention_name, place_code};
 
 /// What a message's text needs besides its words: whose it is, who reads it, which spoilers
 /// they revealed, and the custom emoji's pictures.
@@ -23,7 +23,8 @@ pub struct Look<'a> {
     /// Whether its custom emoji show as pictures: not while the account keeps the message's
     /// media back (ADR 0011), when they read as their short codes.
     pub pictures: bool,
-    pub reverse_display_names: bool,
+    /// How people's names in mentions show.
+    pub names: &'a NameFormat,
 }
 
 /// How far beside a message's text a press still lands on the text: a click or drag that
@@ -194,11 +195,12 @@ struct MentionLabels {
 }
 
 impl MentionLabels {
-    fn new(edit: &TextEdit, line: Range<usize>, reverse: bool) -> Self {
+    /// `format` is `None` where mentions read as written (code).
+    fn new(edit: &TextEdit, line: Range<usize>, format: Option<&NameFormat>) -> Self {
         let words = &edit.text[line.clone()];
-        if !reverse {
+        let Some(format) = format.filter(|format| **format != NameFormat::AsSet) else {
             return Self { text: words.to_owned(), ranges: Vec::new() };
-        }
+        };
         let mut labels: Vec<_> = edit
             .marks()
             .iter()
@@ -209,7 +211,7 @@ impl MentionLabels {
                     return None;
                 }
                 let range = mark.start - line.start..mark.end - line.start;
-                let std::borrow::Cow::Owned(label) = mention_name(&words[range.clone()], user_id, true) else {
+                let std::borrow::Cow::Owned(label) = mention_name(&words[range.clone()], user_id, format) else {
                     return None;
                 };
                 Some((range, label))
@@ -266,7 +268,7 @@ fn inline(
     p: &Palette,
 ) -> El {
     let words = &edit.text[range.clone()];
-    let displayed = MentionLabels::new(edit, range.clone(), look.reverse_display_names && block != Block::Code);
+    let displayed = MentionLabels::new(edit, range.clone(), (block != Block::Code).then_some(look.names));
     let mut spans = Vec::new();
     let mut links = Vec::new();
     let mut strikes = Vec::new();
@@ -455,7 +457,7 @@ mod tests {
             revealed: &s.revealed,
             media: &s.media,
             pictures: true,
-            reverse_display_names: s.settings.reverse_display_names,
+            names: &s.settings.name_format,
         }
     }
 
@@ -506,7 +508,7 @@ mod tests {
         rt.frame(0.0);
         let before = words(&rt);
         assert!(before.iter().any(|text| text.contains("@García,José")), "{before:?}");
-        rt.update(|s, _| s.set_reverse_display_names(true));
+        rt.update(|s, _| s.set_name_format(NameFormat::CommaSwap));
         rt.frame(0.0);
         let after = words(&rt);
         assert!(after.iter().any(|text| text.contains("@José, García")), "{after:?}");

@@ -891,6 +891,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-web-kit",
  "opuscule",
+ "regex",
  "reqwest 0.13.5",
  "rune",
  "rune-i18n",

@@ -268,7 +268,7 @@ export default function MessageActionsScreen() {
         ) : null}
         {can.save ? (
           <ListRow
-            icon={saved ? 'unbookmark' : 'bookmark'}
+            icon={saved ? 'bookmarkFilled' : 'bookmark'}
             title={t(saved ? 'actions.unsave' : 'actions.save')}
             chevron={false}
             testID="message-actions-save"

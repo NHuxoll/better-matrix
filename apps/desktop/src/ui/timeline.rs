@@ -128,7 +128,7 @@ impl<'a> Context<'a> {
             revealed: self.spoilers,
             media: self.media,
             pictures: !self.hides(message),
-            reverse_display_names: self.settings.reverse_display_names,
+            names: &self.settings.name_format,
         }
     }
 
@@ -1320,8 +1320,8 @@ pub(super) fn editable(message: &Message, own: &str) -> bool {
     message.editable && message.sender_id == own && matches!(message.content, MessageContent::Text { .. })
 }
 
-/// React, Reply, Thread, Edit on the user's own messages, then More behind a rule, while the
-/// message is hovered (or its reaction picker or menu is open), placed `at` what the message
+/// React, Reply, Thread, Save, Edit on the user's own messages, then More behind a rule, while
+/// the message is hovered (or its reaction picker or menu is open), placed `at` what the message
 /// says. A timeline too narrow for the whole toolbar keeps only More, whose menu offers the
 /// rest.
 fn toolbar(cx: &Context<'_>, key: &str, message: &Message, at: ToolbarAt, p: &Palette) -> El {
@@ -1329,9 +1329,14 @@ fn toolbar(cx: &Context<'_>, key: &str, message: &Message, at: ToolbarAt, p: &Pa
     // A call's card keeps no reactions, and a thread has no threads.
     let (react, thread) = (!matches!(message.content, MessageContent::Call(_)), !cx.in_thread());
     let edit = editable(message, cx.account.as_str());
-    let roomy = toolbar_width(2 + usize::from(react) + usize::from(thread) + usize::from(edit)) <= cx.content_width;
-    let (react, reply, thread, edit) = (roomy && react, roomy, roomy && thread, roomy && edit);
-    let buttons = 1 + usize::from(react) + usize::from(reply) + usize::from(thread) + usize::from(edit);
+    // What can be read can be saved for later, as the menu offers it.
+    let save =
+        !matches!(message.content, MessageContent::Redacted | MessageContent::Undecryptable | MessageContent::Call(_));
+    let wanted = 2 + usize::from(react) + usize::from(thread) + usize::from(save) + usize::from(edit);
+    let roomy = toolbar_width(wanted) <= cx.content_width;
+    let (react, reply, thread, save, edit) = (roomy && react, roomy, roomy && thread, roomy && save, roomy && edit);
+    let buttons =
+        1 + usize::from(react) + usize::from(reply) + usize::from(thread) + usize::from(save) + usize::from(edit);
     let width = toolbar_width(buttons);
     let (left, top, right) = toolbar_pins(cx, message, at, width);
     let open = cx.picking == Some(event_id.as_str());
@@ -1394,6 +1399,21 @@ fn toolbar(cx: &Context<'_>, key: &str, message: &Message, at: ToolbarAt, p: &Pa
         let root = event_id.clone();
         bar = bar.child(
             button(&icons::THREAD, t!("actions.thread"), "thread").on_press(move |s: &mut State| s.open_thread(&root)),
+        );
+    }
+    if save {
+        let saved = cx.data.is_saved(&cx.key.room_id, &event_id);
+        let (owner, room_id, id) = (cx.account.clone(), cx.key.room_id.clone(), event_id.clone());
+        // Filled while saved, where pressing it again unsaves.
+        let (glyph, label) = if saved {
+            (&icons::BOOKMARK_FILLED, t!("actions.unsave"))
+        } else {
+            (&icons::BOOKMARK, t!("actions.save"))
+        };
+        bar = bar.child(
+            button(glyph, label, "save")
+                .checked(saved)
+                .on_press(move |s: &mut State| s.set_message_saved(&owner, &room_id, &id, !saved)),
         );
     }
     if edit {

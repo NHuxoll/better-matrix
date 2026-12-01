@@ -10,7 +10,7 @@ import type {
   RoomKind,
 } from '@better-matrix/matrix-native/types';
 
-import { personName } from './names';
+import { AS_SET, type NameFormat, personName } from './names';
 import { type Key, locale, t, tp } from '../i18n';
 
 /** `HH:MM` in local time. */
@@ -80,8 +80,8 @@ export function sentAt(at: number, now: number): string {
 }
 
 /** What one room event says. */
-export function roomEventText(event: RoomEvent, reverse = false): string {
-  const name = personName(event.sender.name, reverse);
+export function roomEventText(event: RoomEvent, format: NameFormat = AS_SET): string {
+  const name = personName(event.sender.name, format);
   const change = event.change;
 
   switch (change.type) {
@@ -92,23 +92,23 @@ export function roomEventText(event: RoomEvent, reverse = false): string {
     case 'Left':
       return t('event.left', { name });
     case 'Invited':
-      return t('event.invited', { name, target: personName(change.data.name, reverse) });
+      return t('event.invited', { name, target: personName(change.data.name, format) });
     case 'InviteRevoked':
-      return t('event.invite_revoked', { name, target: personName(change.data.name, reverse) });
+      return t('event.invite_revoked', { name, target: personName(change.data.name, format) });
     case 'InviteDeclined':
       return t('event.invite_declined', { name });
     case 'Removed':
-      return t('event.removed', { name, target: personName(change.data.name, reverse) });
+      return t('event.removed', { name, target: personName(change.data.name, format) });
     case 'Banned':
-      return t('event.banned', { name, target: personName(change.data.name, reverse) });
+      return t('event.banned', { name, target: personName(change.data.name, format) });
     case 'Unbanned':
-      return t('event.unbanned', { name, target: personName(change.data.name, reverse) });
+      return t('event.unbanned', { name, target: personName(change.data.name, format) });
     case 'Knocked':
       return t('event.knocked', { name });
     case 'DisplayName':
       return change.data === null
         ? t('event.display_name_removed', { name })
-        : t('event.display_name', { name, new_name: personName(change.data, reverse) });
+        : t('event.display_name', { name, new_name: personName(change.data, format) });
     case 'ProfilePicture':
       return t('event.profile_picture', { name });
     case 'RoomName':
@@ -169,14 +169,14 @@ export function eventPeople(run: readonly RoomEvent[]): Person[] {
 }
 
 /** What a run of joins or leaves says: "Ada, Grace and Linus joined". */
-export function eventRunText(run: readonly RoomEvent[], reverse = false): string {
+export function eventRunText(run: readonly RoomEvent[], format: NameFormat = AS_SET): string {
   const first = run[0];
 
   if (!first) return '';
   const people = eventPeople(run);
 
-  if (people.length <= 1) return roomEventText(first, reverse);
-  const names = people.map((p) => personName(p.name, reverse));
+  if (people.length <= 1) return roomEventText(first, format);
+  const names = people.map((p) => personName(p.name, format));
   let listed: string;
 
   if (names.length <= EVENT_PEOPLE) {
@@ -213,16 +213,16 @@ export function humanSize(bytes: number): string {
 }
 
 /** "Ada is typing…", "Ada and Grace are typing…", "Ada, Grace and 3 others are typing…". */
-export function typingText(people: readonly Person[], reverse = false): string {
+export function typingText(people: readonly Person[], format: NameFormat = AS_SET): string {
   const [first, second] = people;
 
   if (!first) return '';
 
-  const name = personName(first.name, reverse);
+  const name = personName(first.name, format);
 
   if (!second) return t('typing.one', { name });
 
-  const other = personName(second.name, reverse);
+  const other = personName(second.name, format);
 
   if (people.length === 2) return t('typing.two', { first: name, second: other });
 
