@@ -224,6 +224,9 @@ pub struct RoomTimeline {
     /// The first entry after a "New" marker the user has already reached. Kept across diffs
     /// and reopening a warm timeline; a marker at a new boundary is shown again.
     seen_read_marker: Option<String>,
+    /// Whether the view reached that marker (rather than the user following live as messages
+    /// arrived): only then does the jump to newest button go to the first new message.
+    reached_in_view: bool,
     /// Once caught up, advancing receipts stays invisible until a later inactive period.
     read_marker_hidden: bool,
     read_marker_fade: Option<ReadMarkerFade>,
@@ -353,6 +356,7 @@ impl RoomTimeline {
         };
         if previous != event_id.as_deref() {
             self.seen_read_marker = None;
+            self.reached_in_view = false;
         }
         self.read_boundary = match event_id {
             None => ReadBoundary::Absent,
@@ -383,6 +387,12 @@ impl RoomTimeline {
         )
     }
 
+    /// The first entry after the "New" marker the view has already reached (the marker fades
+    /// then), until the read boundary moves on. None for one acknowledged while following live.
+    pub fn reached_new(&self) -> Option<&str> {
+        self.seen_read_marker.as_deref().filter(|_| self.reached_in_view)
+    }
+
     pub fn read_marker_seen(&self, id: &str) -> bool {
         self.read_marker_hidden
             || self.read_marker_boundary(id).is_some_and(|boundary| self.seen_read_marker.as_deref() == Some(boundary))
@@ -407,6 +417,7 @@ impl RoomTimeline {
         self.read_marker_fade = None;
         self.read_marker_hidden = false;
         self.seen_read_marker = None;
+        self.reached_in_view = false;
     }
 
     /// New boundaries need no indicator while the focused user is already following live.
@@ -415,6 +426,7 @@ impl RoomTimeline {
             self.entries.iter().find(|entry| matches!(entry.kind, EntryView::ReadMarker)).map(|entry| entry.id.clone());
         if let Some(id) = id {
             self.see_read_marker(&id);
+            self.reached_in_view = false;
         }
     }
 
@@ -1826,6 +1838,7 @@ impl Accounts {
         if timeline.read_marker_seen(marker) || !timeline.see_read_marker(marker) {
             return false;
         }
+        timeline.reached_in_view = true;
         let Some(at) = timeline.entries.iter().position(|entry| entry.id == marker) else { return false };
         let marker = ReadMarker {
             id: marker.to_owned(),

@@ -177,7 +177,10 @@ pub(crate) async fn run(
         Action::Children { space, recursive } => children(&account, &space, recursive).await?,
         Action::History { key, limit, cursor } => history::page(&account, &key, limit, cursor).await?,
         Action::Message(room, event) => history::message(&account, &room, &event).await?,
-        Action::Search(query, room) => json!(account.search_messages_in(&query, &usage, room.as_deref()).await?),
+        Action::Search(query, room) => {
+            let scope = room.map(crate::MessageScope::room).unwrap_or_default();
+            json!(account.search_messages(&query, &scope, &usage).await?)
+        }
         Action::Mentions { room, since_ms, limit } => {
             history::mentions(&account, room.as_deref(), since_ms, limit).await?
         }

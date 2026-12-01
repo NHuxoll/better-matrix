@@ -116,6 +116,12 @@ row narrows search to spaces, rooms (including direct chats), people or messages
 Results have sections, with **message hits** from this device beneath the people and destinations.
 Names and message excerpts highlight the characters matching the fuzzy query.
 
+**Search limit**
+: A room, direct chat or person the desktop's search is limited to, a pill in its field
+(`in #general`, `from Grace Hopper`): picked from what an `@` (or `#`, rooms only) word offers,
+or the open chat's from Ctrl+F. With any, the search finds only messages, those in the rooms
+and from the people picked (`MessageScope`).
+
 **Message hit**
 : A locally stored, decrypted message matching search: its room, sender, date and an excerpt
 with matching characters highlighted (`MessageHit`). Selecting it opens its message or thread.
@@ -138,6 +144,11 @@ rail's "+"); on phones, a chat, room, space or section under Android's floating 
 : A room's messages, oldest first, with date dividers, the "New" marker and the start of visible
 history. Followed only for the room on screen; changes arrive as diffs. A **timeline item** is
 one message with its formatting pre-parsed. See [ADR 0006](adr/0006-timelines.md).
+
+**Jump to newest**
+: The pill over a room's timeline scrolled more than a screen above its end: to the "New"
+divider below first ("Jump to unread"), then to the newest message (`NewestJump`). Its cross
+hides it until the timeline is back near its bottom.
 
 **Timeline key**
 : Which timeline: a room's main one, or one thread in it (`TimelineKey`).

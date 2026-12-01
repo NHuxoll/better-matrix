@@ -1,10 +1,30 @@
 //! Finding things: rooms, spaces and direct chats on this device, and people in the homeserver's
 //! user directory. The top bar's search and the invite dialog share [`PeopleSearch`].
+//!
+//! The top bar's search can be limited to rooms, direct chats and people: an `@` (people and
+//! rooms) or `#` (rooms) word typed in it offers them, and the one picked becomes a pill in the
+//! field (a **search limit**). With any, the search finds only messages: those in the rooms
+//! picked, from the people picked. Ctrl+F opens it limited to the open chat.
 
+use std::collections::HashSet;
+use std::ops::Range;
 use std::time::{Duration, Instant};
 
-use matrix_core::{DirectoryKind, MessageHit, Person, RequestId, RoomPreview};
+use matrix_core::{DirectoryKind, MessageHit, MessageScope, Person, RequestId, RoomKind, RoomPreview, RoomSummary};
 use rune::TextEdit;
+
+use super::suggest::{self, Query, Suggest, Suggestion, Trigger};
+
+/// A search limit pill's id: messages in a room (`in:` and its ID) or from a person (`from:`
+/// and their user ID).
+pub const LIMIT_IN: &str = "in:";
+pub const LIMIT_FROM: &str = "from:";
+
+/// The key prefix of an offered limit's row in the search's list.
+pub const LIMIT_OFFER: &str = "search-limit-";
+
+/// The most rooms, and the most people, offered for an `@` word.
+const LIMITS_OFFERED: usize = 5;
 
 /// How long the text must rest before it is searched: a word typed letter by letter is one
 /// search, not one per letter.
@@ -75,6 +95,16 @@ pub struct PeopleSearch {
     pub filter: SearchFilter,
     pub public_rooms: DirectorySearch,
     pub public_spaces: DirectorySearch,
+    /// The offered limit picked for the `@` or `#` word being typed, or its list dismissed.
+    pub suggest: Suggest,
+    /// Whether the `@` or `#` word being typed offers limits to pick: it is then left out of
+    /// the message search. Kept up to date by [`super::State::search_destinations`].
+    pub picking: bool,
+    /// Whether this is the top bar's search, which asks the user directory about the `@` word
+    /// being typed: the word is then part of what a search is for. Set by
+    /// [`super::State::search_destinations`]; the invite dialog's and new chat's searches leave
+    /// it off, so moving the caret in them searches nothing again.
+    pub limitable: bool,
 }
 
 impl Default for PeopleSearch {
@@ -90,6 +120,9 @@ impl Default for PeopleSearch {
             filter: SearchFilter::All,
             public_rooms: DirectorySearch::default(),
             public_spaces: DirectorySearch::default(),
+            suggest: Suggest::default(),
+            picking: false,
+            limitable: false,
         }
     }
 }
@@ -99,8 +132,8 @@ impl PeopleSearch {
     /// since. Clearing the text clears the results at once; results for no text (suggestions)
     /// stay until something is typed.
     pub fn due(&mut self, now: Instant) -> Option<String> {
-        let text = self.field.text.trim();
-        if self.searched.as_deref() == Some(text) {
+        let key = self.key();
+        if self.searched.as_deref() == Some(key.as_str()) {
             self.resting = None;
             return None;
         }
@@ -108,29 +141,30 @@ impl PeopleSearch {
         self.message_status = SearchStatus::Ready;
         self.public_rooms = DirectorySearch::default();
         self.public_spaces = DirectorySearch::default();
+        let text = self.query();
         if text.is_empty() {
-            self.searched = Some(String::new());
+            self.searched = Some(key);
             self.resting = None;
             self.request = None;
             self.people.clear();
             return None;
         }
         match &self.resting {
-            Some((resting, since)) if resting == text && now.duration_since(*since) >= SEARCH_PAUSE => {}
-            Some((resting, _)) if resting == text => return None,
+            Some((resting, since)) if *resting == key && now.duration_since(*since) >= SEARCH_PAUSE => {}
+            Some((resting, _)) if *resting == key => return None,
             _ => {
                 // The text moved on: an answer to the last search no longer fits it, and going
                 // back to that text searches again.
                 self.request = None;
                 self.people.clear();
                 self.searched = None;
-                self.resting = Some((text.to_owned(), now));
+                self.resting = Some((key, now));
                 return None;
             }
         }
         self.resting = None;
-        self.searched = Some(text.to_owned());
-        Some(text.to_owned())
+        self.searched = Some(key);
+        Some(text)
     }
 
     /// How long until the resting text is due, if any is waiting.
@@ -140,13 +174,13 @@ impl PeopleSearch {
 
     /// The people found by `request`, if it is still the latest search.
     pub fn found(&mut self, request: RequestId, people: Vec<Person>) {
-        if self.request == Some(request) && self.searched.as_deref() == Some(self.query()) {
+        if self.request == Some(request) && self.searched.as_deref() == Some(self.key().as_str()) {
             self.people = people;
         }
     }
 
     pub fn messages_found(&mut self, request: RequestId, messages: Vec<MessageHit>) {
-        if self.message_request() == Some(request) && self.searched.as_deref() == Some(self.query()) {
+        if self.message_request() == Some(request) && self.searched.as_deref() == Some(self.key().as_str()) {
             self.messages = messages;
         }
     }
@@ -170,7 +204,7 @@ impl PeopleSearch {
     }
 
     pub fn directory_found(&mut self, request: RequestId, rooms: Vec<RoomPreview>) {
-        if self.searched.as_deref() != Some(self.query()) {
+        if self.searched.as_deref() != Some(self.key().as_str()) {
             return;
         }
         for source in [&mut self.public_rooms, &mut self.public_spaces] {
@@ -197,13 +231,137 @@ impl PeopleSearch {
         }
     }
 
-    /// The trimmed query.
-    pub fn query(&self) -> &str {
-        self.field.text.trim()
+    /// What was typed, trimmed, without the limit pills.
+    pub fn query(&self) -> String {
+        self.typed(None)
+    }
+
+    /// The words the message search looks for: the query less an `@` or `#` word being typed to
+    /// pick a limit with. A word that offers nothing, or whose list was dismissed, is searched
+    /// for as written.
+    pub fn message_words(&self) -> String {
+        let picking = suggest::query(&self.field).filter(|query| self.picking && self.offers_limits(query));
+        self.typed(picking.map(|query| self.word(&query)))
+    }
+
+    /// Whether a typed word offers limits: an `@` or `#` word, but not a full address
+    /// (`@ada:example.org`, `#rust:matrix.org`, wherever the caret is in it), which stays a
+    /// typed link to open.
+    pub fn offers_limits(&self, query: &Query) -> bool {
+        matches!(query.trigger, Trigger::Person | Trigger::Room)
+            && self.field.text.get(self.word(query)).is_some_and(|word| !word.contains(':'))
+    }
+
+    /// Where the `@` or `#` word being typed runs: from its sigil past the caret to its end, or
+    /// to a pill right after it. A pick replaces all of it.
+    fn word(&self, query: &Query) -> Range<usize> {
+        let field = &self.field;
+        let pill = field.pills().map(|(range, _)| range.start).filter(|start| *start >= query.range.end).min();
+        let word = field.text[query.range.end..].find(char::is_whitespace).map(|at| query.range.end + at);
+        query.range.start..word.into_iter().chain(pill).min().unwrap_or(field.text.len())
+    }
+
+    /// The `@` word being typed, without its `@`, that the user directory is asked about.
+    pub fn person_word(&self) -> Option<String> {
+        suggest::query(&self.field)
+            .filter(|query| query.trigger == Trigger::Person && self.offers_limits(query))
+            .filter(|query| !query.text.is_empty() && !self.suggest.is_dismissed(query))
+            .map(|query| query.text)
+    }
+
+    /// The field's text less its pills and the byte range `skip`, trimmed; with either taken
+    /// out, runs of spaces close up.
+    fn typed(&self, skip: Option<Range<usize>>) -> String {
+        let text = &self.field.text;
+        let mut cuts: Vec<Range<usize>> = self.field.pills().map(|(range, _)| range).chain(skip).collect();
+        if cuts.is_empty() {
+            return text.trim().to_owned();
+        }
+        cuts.sort_by_key(|range| range.start);
+        let mut kept = String::new();
+        let mut at = 0;
+        for cut in cuts {
+            kept.push_str(text.get(at..cut.start.max(at)).unwrap_or_default());
+            kept.push(' ');
+            at = at.max(cut.end);
+        }
+        kept.push_str(text.get(at..).unwrap_or_default());
+        kept.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// The search limits in the field, as the pill ids say: `in:` rooms and `from:` people.
+    pub fn limits(&self) -> impl Iterator<Item = &str> {
+        self.field.pills().map(|(_, id)| id).filter(|id| id.starts_with(LIMIT_IN) || id.starts_with(LIMIT_FROM))
+    }
+
+    /// Whether the search is limited: it then finds only messages.
+    pub fn limited(&self) -> bool {
+        self.limits().next().is_some()
+    }
+
+    /// Where the message search looks, as the limits say.
+    pub fn scope(&self) -> MessageScope {
+        let mut scope = MessageScope::default();
+        for id in self.limits() {
+            if let Some(room) = id.strip_prefix(LIMIT_IN) {
+                scope.rooms.push(room.to_owned());
+            } else if let Some(person) = id.strip_prefix(LIMIT_FROM) {
+                scope.senders.push(person.to_owned());
+            }
+        }
+        scope
+    }
+
+    /// What the results are for: the query, the words of it the messages are searched for, and
+    /// the limits. A change to any searches again.
+    fn key(&self) -> String {
+        let mut key = self.query();
+        let words = self.message_words();
+        if words != key {
+            key.push('\u{1e}');
+            key.push_str(&words);
+        }
+        if let Some(person) = self.person_word().filter(|_| self.limitable) {
+            key.push('\u{1d}');
+            key.push_str(&person);
+        }
+        for id in self.limits() {
+            key.push('\u{1f}');
+            key.push_str(id);
+        }
+        key
     }
 
     pub fn waiting(&self) -> bool {
-        !self.query().is_empty() && self.searched.as_deref() != Some(self.query())
+        !self.query().is_empty() && self.searched.as_deref() != Some(self.key().as_str())
+    }
+}
+
+/// The people this device knows, as the offers list them: the members of rooms whose lists are
+/// loaded, then the partners of direct chats, which only fill in for people not loaded. A person
+/// may come more than once; the first comes first.
+fn known_people(account: &super::AccountData) -> impl Iterator<Item = (&str, &str, Option<&matrix_core::MediaRef>)> {
+    let members = account.members.values().flat_map(|members| &members.people).map(|member| as_found(&member.person));
+    // A chat named after its one partner carries their name; any other (named, or with several
+    // people) says nothing of them: they go by their ID. Its picture may be the chat's own, so
+    // it lends none.
+    let direct = account.rooms.iter().filter(|room| room.kind == RoomKind::Direct).flat_map(|room| {
+        let theirs = room.name_from_member && room.dm_users.len() == 1;
+        room.dm_users.iter().map(move |id| (id.as_str(), if theirs { room.name.as_str() } else { id.as_str() }, None))
+    });
+    members.chain(direct)
+}
+
+/// A person as the offers list them: user ID, name and picture.
+fn as_found(person: &Person) -> (&str, &str, Option<&matrix_core::MediaRef>) {
+    (person.id.as_str(), person.name.as_str(), person.avatar.as_ref())
+}
+
+/// How a limit to `room` reads in its pill: `#general`, or a direct chat's name.
+pub fn room_label(room: &RoomSummary, settings: &super::Settings) -> String {
+    match room.kind {
+        RoomKind::Group => format!("#{}", room.name),
+        RoomKind::Direct => settings.room_name(room).into_owned(),
     }
 }
 
@@ -259,6 +417,16 @@ impl super::State {
         use super::Purpose;
         use matrix_core::Command;
 
+        // A dismissal belongs to its word: once the word is gone, the next one offers again.
+        if suggest::query(&self.search.field).is_none() {
+            self.search.suggest.reset();
+        }
+        self.search.limitable = true;
+        // Only what this device knows decides it: a directory answer arriving must not change
+        // the words searched, which would search, and clear that answer, again.
+        if self.popover == Some(super::Popover::Search) {
+            self.search.picking = self.offers_known_limit();
+        }
         let previous = self.search.requests();
         let due = self.search.due(now);
         let current = self.search.requests();
@@ -268,13 +436,19 @@ impl super::State {
             }
         }
         let Some(term) = due else { return };
-        let filter = self.search.filter;
-        if filter.includes(SearchFilter::Messages) {
-            let command = Command::SearchMessages { account: account.clone(), term: term.clone() };
+        // A limited search finds messages only.
+        let filter = if self.search.limited() { SearchFilter::Messages } else { self.search.filter };
+        let words = self.search.message_words();
+        if filter.includes(SearchFilter::Messages) && !words.is_empty() {
+            let command = Command::SearchMessages { account: account.clone(), term: words, scope: self.search.scope() };
             self.search.message_status = SearchStatus::Searching(self.dispatch(command, Purpose::MessageSearch));
         }
-        if filter.includes(SearchFilter::People) {
-            let command = Command::SearchPeople { account: account.clone(), term: term.clone() };
+        // An `@` word asks the user directory for itself, so people this device doesn't know can
+        // be picked too, with or without limits.
+        let person = self.search.person_word();
+        let people = person.or_else(|| filter.includes(SearchFilter::People).then(|| term.clone()));
+        if let Some(people) = people {
+            let command = Command::SearchPeople { account: account.clone(), term: people };
             self.search.request = Some(self.dispatch(command, Purpose::People));
         }
         for (category, kind) in
@@ -286,6 +460,180 @@ impl super::State {
                 self.search.directory_mut(kind).status = SearchStatus::Searching(request);
             }
         }
+    }
+
+    /// Opens the top bar's search limited to the open room or direct chat (Ctrl+F): its pill,
+    /// then the caret. With no chat open, the search opens as it is.
+    pub fn search_in_chat(&mut self) {
+        let pill = self.active_account().and_then(|account| {
+            let room = account.room(self.active_room_id()?)?;
+            let place = room_label(room, &self.settings);
+            Some((format!("{LIMIT_IN}{}", room.room_id), crate::i18n::tf!("search.limit_in", place = place)))
+        });
+        let Some((id, label)) = pill else {
+            self.open_search();
+            return;
+        };
+        // Already limited to this chat alone: the search as it stands opens again.
+        if self.search.limits().filter(|limit| limit.starts_with(LIMIT_IN)).eq([id.as_str()]) {
+            self.open_search();
+            return;
+        }
+        self.reset_search();
+        self.open_search();
+        if self.popover == Some(super::Popover::Search) {
+            let field = &mut self.search.field;
+            field.undo_group(|edit| {
+                edit.insert_pill(id, &label);
+                edit.insert(" ");
+            });
+        }
+    }
+
+    /// Whether the `@` or `#` word being typed matches a room, or a person this device knows:
+    /// [`State::search_limit_suggestions`] less the user directory, stopping at the first.
+    fn offers_known_limit(&self) -> bool {
+        let Some(query) = suggest::query(&self.search.field).filter(|query| self.search.offers_limits(query)) else {
+            return false;
+        };
+        if self.search.suggest.is_dismissed(&query) {
+            return false;
+        }
+        let Some(account) = self.active_account() else { return false };
+        let taken = self.search.scope();
+        let lower = query.text.to_lowercase();
+        let room =
+            account.rooms.iter().any(|room| !taken.rooms.contains(&room.room_id) && self.room_named(room, &query.text));
+        room || (query.trigger == Trigger::Person
+            && known_people(account).any(|(id, name, _)| {
+                !taken.senders.iter().any(|sender| sender == id) && self.person_named(id, name, &query.text, &lower)
+            }))
+    }
+
+    /// Whether `room` is offered for the typed text: by its name.
+    fn room_named(&self, room: &RoomSummary, typed: &str) -> bool {
+        typed.is_empty() || matches(&self.settings.room_name(room), typed) || matches(&room.name, typed)
+    }
+
+    /// Whether a person is offered for the typed text: by name, or by user ID (`@ada` finds
+    /// `@ada:example.org`).
+    /// `lower` is `typed` in lower case, worked out once for every person.
+    fn person_named(&self, id: &str, name: &str, typed: &str, lower: &str) -> bool {
+        typed.is_empty()
+            || matches(&self.settings.person_name(name), typed)
+            || id.get(1..).is_some_and(|id| id.to_lowercase().starts_with(lower))
+    }
+
+    /// The rooms and people offered for the `@` or `#` word being typed in the top bar's
+    /// search, to limit it to: rooms and direct chats first, then people. `None` when no such
+    /// word is typed, the user dismissed its list, or nothing matches.
+    pub fn search_limit_suggestions(&self) -> Option<(Query, Vec<Suggestion>)> {
+        if self.popover != Some(super::Popover::Search) {
+            return None;
+        }
+        let query = suggest::query(&self.search.field).filter(|query| self.search.offers_limits(query))?;
+        if self.search.suggest.is_dismissed(&query) {
+            return None;
+        }
+        let account = self.active_account()?;
+        let typed = query.text.as_str();
+        let lower = typed.to_lowercase();
+        let taken = self.search.scope();
+        let mut rooms: Vec<&RoomSummary> = account
+            .rooms
+            .iter()
+            .filter(|room| !taken.rooms.contains(&room.room_id))
+            .filter(|room| self.room_named(room, typed))
+            .collect();
+        rooms.sort_by_key(|room| std::cmp::Reverse(account.search_usage.room(&room.room_id)));
+        let mut found: Vec<Suggestion> = rooms
+            .into_iter()
+            .take(if query.trigger == Trigger::Room { suggest::MOST } else { LIMITS_OFFERED })
+            .map(|room| Suggestion::Room {
+                room_id: room.room_id.clone(),
+                name: room_label(room, &self.settings),
+                avatar: room.avatar.clone(),
+            })
+            .collect();
+        if query.trigger == Trigger::Person {
+            // Everyone this device knows: the members of rooms it has listed, the people of
+            // direct chats, and who the user directory found for the text.
+            let mut seen = HashSet::new();
+            let mut people: Vec<_> = known_people(account)
+                // The directory's answer is for the word: with none typed, it is for other text.
+                .chain(self.search.people.iter().filter(|_| !typed.is_empty()).map(as_found))
+                // Matched before telling people apart: a person known by several names is
+                // offered under the one that matches.
+                .filter(|(id, name, _)| self.person_named(id, name, typed, &lower))
+                .filter(|(id, _, _)| !taken.senders.iter().any(|sender| sender == id) && seen.insert(*id))
+                .collect();
+            people.sort_by_cached_key(|(id, name, _)| {
+                (std::cmp::Reverse(account.search_usage.person(id)), name.to_lowercase())
+            });
+            found.extend(people.into_iter().take(LIMITS_OFFERED).map(|(id, name, avatar)| Suggestion::Person {
+                user_id: id.to_owned(),
+                name: name.to_owned(),
+                avatar: avatar.cloned(),
+            }));
+        }
+        (!found.is_empty()).then_some((query, found))
+    }
+
+    /// The top bar's search field's keys: Up and Down move through the offered limits, Tab or
+    /// Enter take one, Escape hides them; else Escape closes the search.
+    pub fn search_input_key(&mut self, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
+        use rune::Key;
+        let plain = !(key.mods.ctrl || key.mods.alt || key.mods.cmd || key.mods.logo);
+        if let Some((query, found)) = self.search_limit_suggestions().filter(|_| plain) {
+            let count = found.len();
+            match key.key {
+                Key::Down | Key::Up => {
+                    self.search.suggest.step(&query, count, if key.key == Key::Down { 1 } else { -1 });
+                    // In a short window the list scrolls: the picked offer stays in sight.
+                    if let Some(picked) = found.get(self.search.suggest.selected(&query, count)) {
+                        tx.scroll_into_view(format!("{LIMIT_OFFER}{}", picked.id()));
+                    }
+                }
+                Key::Escape => self.search.suggest.dismiss(&query),
+                Key::Tab | Key::Enter if !key.mods.shift => {
+                    let index = self.search.suggest.selected(&query, count);
+                    if let Some(suggestion) = found.get(index) {
+                        self.limit_search(&query, suggestion);
+                    }
+                }
+                _ => return self.popover_input_key(key, tx),
+            }
+            return true;
+        }
+        self.popover_input_key(key, tx)
+    }
+
+    /// Takes an offered limit pressed in the list.
+    pub fn pick_search_limit(&mut self, suggestion: &Suggestion) {
+        if let Some((query, _)) = self.search_limit_suggestions() {
+            self.limit_search(&query, suggestion);
+        }
+    }
+
+    /// Swaps the typed `@` or `#` word for the limit's pill.
+    fn limit_search(&mut self, query: &Query, suggestion: &Suggestion) {
+        let (id, label) = match suggestion {
+            Suggestion::Room { room_id, name, .. } => {
+                (format!("{LIMIT_IN}{room_id}"), crate::i18n::tf!("search.limit_in", place = name))
+            }
+            Suggestion::Person { user_id, name, .. } => (
+                format!("{LIMIT_FROM}{user_id}"),
+                crate::i18n::tf!("search.limit_from", person = self.settings.person_name(name)),
+            ),
+            _ => return,
+        };
+        let range = self.search.word(query);
+        self.search.field.undo_group(|edit| {
+            edit.replace_with_pill(range, id, &label);
+            edit.insert(" ");
+        });
+        self.search.suggest.reset();
+        self.search.field.focused = true;
     }
 
     /// Drop results and stop their local history scan when a search is left.

@@ -54,6 +54,7 @@ export type { Message } from "./Message";
 export type { MessageContent } from "./MessageContent";
 export type { MessageHit } from "./MessageHit";
 export type { MessagePreview } from "./MessagePreview";
+export type { MessageScope } from "./MessageScope";
 export type { Moderation } from "./Moderation";
 export type { NewPackImage } from "./NewPackImage";
 export type { NewPackImageSource } from "./NewPackImageSource";

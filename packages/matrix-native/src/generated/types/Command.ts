@@ -13,6 +13,7 @@ import type { MediaRef } from "./MediaRef";
 import type { MediaSize } from "./MediaSize";
 import type { MediaToggle } from "./MediaToggle";
 import type { Mentions } from "./Mentions";
+import type { MessageScope } from "./MessageScope";
 import type { Moderation } from "./Moderation";
 import type { NewRoom } from "./NewRoom";
 import type { NotificationMode } from "./NotificationMode";
@@ -878,7 +879,11 @@ account: AccountId,
 /**
  * Fuzzy search terms.
  */
-term: string, } } | { "type": "SuggestPeople", "data": AccountId } | { "type": "ListPublicRooms", "data": { 
+term: string, 
+/**
+ * The rooms and senders to search within; the default searches every message.
+ */
+scope: MessageScope, } } | { "type": "SuggestPeople", "data": AccountId } | { "type": "ListPublicRooms", "data": { 
 /**
  * Whose homeserver.
  */

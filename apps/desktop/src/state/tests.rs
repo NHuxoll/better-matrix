@@ -5060,7 +5060,7 @@ fn typing_a_search_should_also_search_only_the_active_accounts_messages() {
     s.search.field.insert("device");
     rest_search(&mut s);
     assert!(all_commands(&mut commands).iter().any(
-        |c| matches!(c, Command::SearchMessages { account: owner, term } if owner == &account && term == "device")
+        |c| matches!(c, Command::SearchMessages { account: owner, term, .. } if owner == &account && term == "device")
     ));
 }
 
@@ -5365,7 +5365,7 @@ fn an_unfiltered_search_should_request_each_source_for_the_active_account() {
     assert_eq!(
         searches,
         vec![
-            Command::SearchMessages { account: account.clone(), term: "rust".into() },
+            Command::SearchMessages { account: account.clone(), term: "rust".into(), scope: Default::default() },
             Command::SearchPeople { account: account.clone(), term: "rust".into() },
             Command::SearchDirectory {
                 account: account.clone(),
@@ -5402,7 +5402,11 @@ fn a_filter_should_only_search_its_selected_source() {
         ),
         (
             SearchFilter::Messages,
-            Command::SearchMessages { account: AccountId::new("@a:example.org"), term: "rust".into() },
+            Command::SearchMessages {
+                account: AccountId::new("@a:example.org"),
+                term: "rust".into(),
+                scope: Default::default(),
+            },
         ),
     ] {
         let (mut s, mut commands) = state();
@@ -8870,4 +8874,236 @@ fn another_reactions_list_should_replace_the_open_one_and_the_same_again_should_
     );
     s.toggle_message_people(&key, REACTED, MessagePeople::Reactors("🎉".into()));
     assert!(s.popover.is_none());
+}
+
+#[test]
+fn a_limited_search_should_search_only_the_messages_in_its_rooms_and_from_its_people() {
+    let (mut s, mut commands) = state();
+    let account = AccountId::new("@a:example.org");
+    with_rooms(&mut s, &account, &["!one:x"], Vec::new());
+    drain(&mut commands);
+    s.select_room("!one:x");
+    s.search_in_chat();
+    s.search.field.insert_pill("from:@b:example.org", "from B");
+    s.search.field.insert(" device");
+    rest_search(&mut s);
+    let sent = all_commands(&mut commands);
+    let scope = matrix_core::MessageScope { rooms: vec!["!one:x".into()], senders: vec!["@b:example.org".into()] };
+    assert!(
+        sent.iter().any(
+            |c| matches!(c, Command::SearchMessages { term, scope: sent, .. } if term == "device" && *sent == scope)
+        )
+    );
+    assert!(!sent.iter().any(|c| matches!(c, Command::SearchPeople { .. } | Command::SearchDirectory { .. })));
+}
+
+#[test]
+fn a_word_typed_to_pick_a_limit_should_not_be_searched_for() {
+    let (mut s, mut commands) = state();
+    let account = AccountId::new("@a:example.org");
+    with_rooms(&mut s, &account, &["!one:x"], Vec::new());
+    drain(&mut commands);
+    // A bare `#` offers every room.
+    s.search.field.insert("device #");
+    rest_search(&mut s);
+    assert!(
+        all_commands(&mut commands)
+            .iter()
+            .any(|c| matches!(c, Command::SearchMessages { term, .. } if term == "device"))
+    );
+}
+
+#[test]
+fn changing_the_limits_should_search_again() {
+    let (mut s, mut commands) = state();
+    let account = AccountId::new("@a:example.org");
+    with_rooms(&mut s, &account, &["!one:x"], Vec::new());
+    s.search.field.insert("device");
+    rest_search(&mut s);
+    drain(&mut commands);
+    s.search.field.insert_pill("in:!one:x", "in #one");
+    rest_search(&mut s);
+    assert!(
+        all_commands(&mut commands)
+            .iter()
+            .any(|c| matches!(c, Command::SearchMessages { scope, .. } if scope.rooms == ["!one:x"]))
+    );
+}
+
+#[test]
+fn signing_in_to_another_account_should_leave_the_last_ones_search_behind() {
+    let (mut s, mut commands) = state();
+    apply(&mut s, Event::AccountAdded(account("@a:example.org")));
+    s.search.field.insert_pill("in:!one:x", "in #one");
+    s.start_adding_account();
+    discover(&mut s, &mut commands, false, true);
+    fill_password(&mut s);
+    s.submit_password();
+    apply(&mut s, Event::AccountAdded(account("@b:example.org")));
+    assert!(!s.search.limited());
+}
+
+#[test]
+fn a_word_whose_offered_limits_were_dismissed_should_be_searched_as_written() {
+    let (mut s, mut commands) = state();
+    let account = AccountId::new("@a:example.org");
+    with_rooms(&mut s, &account, &["!one:x"], Vec::new());
+    s.search.field.insert("release #");
+    rest_search(&mut s);
+    drain(&mut commands);
+    let typed = super::suggest::query(&s.search.field).expect("a word typed for a limit");
+    s.search.suggest.dismiss(&typed);
+    rest_search(&mut s);
+    assert!(
+        all_commands(&mut commands)
+            .iter()
+            .any(|c| matches!(c, Command::SearchMessages { term, .. } if term == "release #"))
+    );
+}
+
+#[test]
+fn a_word_that_offers_nothing_should_be_searched_as_written() {
+    let (mut s, mut commands) = state();
+    let account = AccountId::new("@a:example.org");
+    with_rooms(&mut s, &account, &["!one:x"], Vec::new());
+    drain(&mut commands);
+    s.search.field.insert("release #zzz");
+    rest_search(&mut s);
+    assert!(
+        all_commands(&mut commands)
+            .iter()
+            .any(|c| matches!(c, Command::SearchMessages { term, .. } if term == "release #zzz"))
+    );
+}
+
+#[test]
+fn an_at_word_should_ask_the_user_directory_for_itself_even_in_a_limited_search() {
+    let (mut s, mut commands) = state();
+    let account = AccountId::new("@a:example.org");
+    with_rooms(&mut s, &account, &["!one:x"], Vec::new());
+    s.select_room("!one:x");
+    s.search_in_chat();
+    s.search.field.insert("@zoe");
+    drain(&mut commands);
+    rest_search(&mut s);
+    assert!(
+        all_commands(&mut commands).iter().any(|c| matches!(c, Command::SearchPeople { term, .. } if term == "zoe"))
+    );
+}
+
+#[test]
+fn a_dismissed_list_should_offer_again_once_its_word_is_gone() {
+    let (mut s, _) = state();
+    let account = AccountId::new("@a:example.org");
+    with_rooms(&mut s, &account, &["!one:x"], Vec::new());
+    s.search.field.insert("#");
+    rest_search(&mut s);
+    let typed = super::suggest::query(&s.search.field).expect("a word typed for a limit");
+    s.search.suggest.dismiss(&typed);
+    s.search.field = TextEdit::new("");
+    rest_search(&mut s);
+    s.search.field.insert("#");
+    assert!(s.search_limit_suggestions().is_some());
+}
+
+#[test]
+fn a_sender_only_the_user_directory_knows_should_stay_offered_without_searching_again() {
+    let (mut s, mut commands) = state();
+    let account = AccountId::new("@a:example.org");
+    with_rooms(&mut s, &account, &["!one:x"], Vec::new());
+    s.select_room("!one:x");
+    s.search_in_chat();
+    s.search.field.insert("@zoe");
+    rest_search(&mut s);
+    let request = s.search.request.expect("the directory asked for the word");
+    let zoe = matrix_core::Person { id: "@zoe:example.org".into(), name: "Zoe".into(), avatar: None };
+    apply(&mut s, Event::PeopleFound { request, people: vec![zoe] });
+    drain(&mut commands);
+    rest_search(&mut s);
+    let (_, offered) = s.search_limit_suggestions().expect("Zoe offered");
+    assert!(
+        offered
+            .iter()
+            .any(|offer| matches!(offer, Suggestion::Person { user_id, .. } if user_id == "@zoe:example.org"))
+    );
+    assert!(!all_commands(&mut commands).iter().any(|c| matches!(c, Command::SearchPeople { .. })));
+}
+
+#[test]
+fn ctrl_f_should_start_afresh_when_the_search_also_looks_in_other_rooms() {
+    let (mut s, _) = state();
+    let account = AccountId::new("@a:example.org");
+    with_rooms(&mut s, &account, &["!one:x", "!two:x"], Vec::new());
+    s.select_room("!one:x");
+    s.search_in_chat();
+    s.search.field.insert_pill("in:!two:x", "in #two");
+    s.search_in_chat();
+    assert_eq!(s.search.scope().rooms, ["!one:x"]);
+}
+
+#[test]
+fn moving_the_caret_onto_an_at_word_should_ask_the_user_directory_about_it() {
+    let (mut s, mut commands) = state();
+    let account = AccountId::new("@a:example.org");
+    with_rooms(&mut s, &account, &["!one:x"], Vec::new());
+    s.search.field.insert("notes @zoe later");
+    rest_search(&mut s);
+    drain(&mut commands);
+    s.search.field.set_caret("notes @zoe".len());
+    rest_search(&mut s);
+    assert!(
+        all_commands(&mut commands).iter().any(|c| matches!(c, Command::SearchPeople { term, .. } if term == "zoe"))
+    );
+}
+
+#[test]
+fn the_partner_of_a_named_direct_chat_should_be_offered_by_their_id() {
+    let (mut s, _) = state();
+    let id = AccountId::new("@a:example.org");
+    apply(&mut s, Event::AccountAdded(account(id.as_str())));
+    let mut chat = room("!dm:x");
+    chat.name = "Design".into();
+    chat.kind = RoomKind::Direct;
+    chat.dm_users = vec!["@u123:example.org".into()];
+    let list = RoomList { rooms: vec![chat], spaces: Vec::new(), invitations: Vec::new() };
+    apply(&mut s, Event::RoomsUpdated { account: id, list });
+    s.open_search();
+    s.search.field.insert("@u12");
+    let (_, offered) = s.search_limit_suggestions().expect("offered limits");
+    assert!(offered.iter().any(|offer| matches!(offer, Suggestion::Person { user_id, name, .. }
+        if user_id == "@u123:example.org" && name == "@u123:example.org")));
+}
+
+#[test]
+fn moving_the_caret_in_the_invite_search_should_not_search_again() {
+    let (mut s, mut commands) = state();
+    let account = AccountId::new("@a:example.org");
+    with_rooms(&mut s, &account, &["!one:x"], Vec::new());
+    s.invite_search.field.insert("@ada");
+    let now = std::time::Instant::now();
+    s.search_people(now);
+    s.search_people(now + search::SEARCH_PAUSE);
+    drain(&mut commands);
+    s.invite_search.field.set_caret(2);
+    s.search_people(now + search::SEARCH_PAUSE * 2);
+    s.search_people(now + search::SEARCH_PAUSE * 3);
+    assert!(!all_commands(&mut commands).iter().any(|c| matches!(c, Command::SearchPeople { .. })));
+}
+
+#[test]
+fn every_partner_of_a_group_direct_chat_should_be_offered() {
+    let (mut s, _) = state();
+    let id = AccountId::new("@a:example.org");
+    apply(&mut s, Event::AccountAdded(account(id.as_str())));
+    let mut chat = room("!dm:x");
+    chat.kind = RoomKind::Direct;
+    chat.dm_users = vec!["@u1:example.org".into(), "@u2:example.org".into()];
+    let list = RoomList { rooms: vec![chat], spaces: Vec::new(), invitations: Vec::new() };
+    apply(&mut s, Event::RoomsUpdated { account: id, list });
+    s.open_search();
+    s.search.field.insert("@u");
+    let (_, offered) = s.search_limit_suggestions().expect("offered limits");
+    for partner in ["@u1:example.org", "@u2:example.org"] {
+        assert!(offered.iter().any(|offer| matches!(offer, Suggestion::Person { user_id, .. } if user_id == partner)));
+    }
 }

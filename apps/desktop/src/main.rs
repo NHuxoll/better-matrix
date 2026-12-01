@@ -953,6 +953,16 @@ fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
         s.open_search();
         return true;
     }
+    // Find in the open chat: the search, limited to it.
+    if rune::Keybind::new("mod+f").matches_tx(key, tx)
+        && s.screen() == state::Screen::Chat
+        && s.nav.account.is_some()
+        && s.modal.is_none()
+        && s.preview.is_none()
+    {
+        s.search_in_chat();
+        return true;
+    }
     match key.key {
         // One press closes one layer: a held Escape's repeats close nothing more, as Rune's own
         // modals ignore them.
@@ -1190,6 +1200,165 @@ mod tests {
             },
             &mut rune::Tx::default(),
         );
+    }
+
+    /// A room with `read` messages, the "New" divider, then `unread` messages.
+    fn history_with_new_line(s: &mut State, read: usize, unread: usize) {
+        demo::seed(s);
+        s.select_room(demo::DEMO_THREAD.0);
+        let message = |id: String, body: &str| matrix_core::TimelineEntry {
+            id: id.clone(),
+            kind: matrix_core::EntryKind::Message(Box::new(matrix_core::Message {
+                event_id: format!("${id}"),
+                sender_id: "@grace:example.org".into(),
+                sender_name: "Grace".into(),
+                content: matrix_core::MessageContent::Text { body: body.into(), html: None },
+                ..Default::default()
+            })),
+        };
+        let mut entries: Vec<_> = (0..read).map(|i| message(format!("read-{i}"), "An old message")).collect();
+        entries.push(matrix_core::TimelineEntry { id: "new-marker".into(), kind: matrix_core::EntryKind::ReadMarker });
+        entries.extend((0..unread).map(|i| message(format!("unread-{i}"), "A new message")));
+        s.apply(
+            matrix_core::Event::TimelineChanged {
+                account: matrix_core::AccountId::new(demo::ADA),
+                key: matrix_core::TimelineKey::room(demo::DEMO_THREAD.0),
+                diffs: vec![matrix_core::TimelineDiff::Reset(entries)],
+            },
+            &mut rune::Tx::default(),
+        );
+    }
+
+    fn frames(rt: &mut Runtime<State>, count: usize) {
+        for _ in 0..count {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    #[test]
+    fn a_timeline_at_its_bottom_should_not_offer_to_jump_to_the_newest() {
+        let mut rt = runtime(demo::stress);
+        rt.settle_all();
+        frames(&mut rt, 30);
+        assert_eq!(rt.state.newest_jump.button, state::JumpButton::Hidden);
+        assert!(rt.find("jump-newest").is_none());
+    }
+
+    #[test]
+    fn scrolling_well_up_should_offer_to_jump_to_the_newest() {
+        let mut rt = runtime(demo::stress);
+        rt.settle_all();
+        rt.update(|_, tx| tx.scroll_to_instant("timeline", 0.0, 20_000.0));
+        frames(&mut rt, 60);
+        assert_eq!(rt.state.newest_jump.button, state::JumpButton::Newest);
+        press(&mut rt, "jump-newest");
+        frames(&mut rt, 180);
+        assert_eq!(rt.scroll_at_bottom("timeline"), Some(true));
+        assert!(rt.find("jump-newest").is_none());
+    }
+
+    #[test]
+    fn above_the_new_line_the_button_should_go_there_first_then_to_the_newest() {
+        let mut rt = runtime(|s| history_with_new_line(s, 80, 80));
+        rt.settle_all();
+        rt.update(|_, tx| tx.scroll_to_instant("timeline", 0.0, 0.0));
+        frames(&mut rt, 60);
+        assert_eq!(rt.state.newest_jump.button, state::JumpButton::Unread("new-marker".into()));
+        press(&mut rt, "jump-newest");
+        frames(&mut rt, 60);
+        let viewport = rt.presented("timeline").expect("the timeline").0;
+        let marker = rt.presented("new-marker").expect("the divider on screen").0;
+        assert!(marker[1] >= viewport[1] && marker[1] < viewport[1] + viewport[3] / 2.0, "{marker:?} in {viewport:?}");
+        assert_eq!(rt.state.newest_jump.button, state::JumpButton::Newest);
+        press(&mut rt, "jump-newest");
+        frames(&mut rt, 180);
+        assert_eq!(rt.scroll_at_bottom("timeline"), Some(true));
+        assert_eq!(rt.state.newest_jump.button, state::JumpButton::Hidden);
+    }
+
+    #[test]
+    fn a_room_opened_after_another_should_still_offer_to_jump_to_the_newest() {
+        let mut rt = runtime(demo::stress);
+        rt.settle_all();
+        rt.update(|_, tx| tx.scroll_to_instant("timeline", 0.0, 20_000.0));
+        frames(&mut rt, 60);
+        assert_eq!(rt.state.newest_jump.button, state::JumpButton::Newest);
+        rt.update(|s, _| s.select_room("!stress-1:example.org"));
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+            assert!(rt.find("jump-newest").is_none(), "no flash of the last room's button");
+        }
+        frames(&mut rt, 60);
+        assert_eq!(rt.state.newest_jump.button, state::JumpButton::Hidden);
+        rt.update(|s, _| s.select_room("!big:example.org"));
+        frames(&mut rt, 60);
+        assert_eq!(rt.state.newest_jump.button, state::JumpButton::Hidden, "a room opens at its newest");
+        rt.update(|_, tx| tx.scroll_to_instant("timeline", 0.0, 20_000.0));
+        frames(&mut rt, 60);
+        assert_eq!(rt.state.newest_jump.button, state::JumpButton::Newest);
+    }
+
+    #[test]
+    fn a_room_opened_from_the_overview_should_not_flash_the_last_rooms_button() {
+        let mut rt = runtime(demo::stress);
+        rt.settle_all();
+        rt.update(|_, tx| tx.scroll_to_instant("timeline", 0.0, 20_000.0));
+        frames(&mut rt, 60);
+        rt.update(|s, _| s.show_overview());
+        frames(&mut rt, 30);
+        rt.update(|s, _| s.select_room("!stress-1:example.org"));
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+            assert!(rt.find("jump-newest").is_none(), "no flash of the last room's button");
+        }
+    }
+
+    #[test]
+    fn above_a_new_line_already_reached_the_button_should_go_to_the_first_new_message() {
+        let mut rt = runtime(|s| history_with_new_line(s, 80, 80));
+        rt.settle_all();
+        // The view reached the divider: it fades, and the first new message stays where to go first.
+        rt.update(|s, _| {
+            let account = matrix_core::AccountId::new(demo::ADA);
+            let key = matrix_core::TimelineKey::room(demo::DEMO_THREAD.0);
+            assert!(s.accounts.dismiss_read_marker(&account, &key, "new-marker"));
+        });
+        rt.update(|_, tx| tx.scroll_to_instant("timeline", 0.0, 0.0));
+        frames(&mut rt, 60);
+        assert_eq!(rt.state.newest_jump.button, state::JumpButton::Unread("msg-unread-0".into()));
+        press(&mut rt, "jump-newest");
+        frames(&mut rt, 60);
+        let viewport = rt.presented("timeline").expect("the timeline").0;
+        let first = rt.presented("msg-unread-0").expect("the first new message on screen").0;
+        assert!(first[1] >= viewport[1] && first[1] < viewport[1] + viewport[3] / 2.0, "{first:?} in {viewport:?}");
+        assert_eq!(rt.state.newest_jump.button, state::JumpButton::Newest);
+    }
+
+    #[test]
+    fn a_new_line_acknowledged_while_following_live_should_not_count_as_unread() {
+        let mut rt = runtime(|s| history_with_new_line(s, 80, 80));
+        rt.settle_all();
+        rt.update(|s, _| {
+            let account = matrix_core::AccountId::new(demo::ADA);
+            let key = matrix_core::TimelineKey::room(demo::DEMO_THREAD.0);
+            s.accounts.timeline_mut(&account, &key).expect("the room's timeline").see_current_read_marker();
+        });
+        rt.update(|_, tx| tx.scroll_to_instant("timeline", 0.0, 0.0));
+        frames(&mut rt, 60);
+        assert_eq!(rt.state.newest_jump.button, state::JumpButton::Newest);
+    }
+
+    #[test]
+    fn closing_the_button_should_hide_it_until_the_bottom_is_reached() {
+        let mut rt = runtime(demo::stress);
+        rt.settle_all();
+        rt.update(|_, tx| tx.scroll_to_instant("timeline", 0.0, 20_000.0));
+        frames(&mut rt, 60);
+        press(&mut rt, "jump-newest-hide");
+        frames(&mut rt, 10);
+        assert_eq!(rt.state.newest_jump.button, state::JumpButton::Dismissed);
+        assert!(rt.find("jump-newest").is_none());
+        assert_eq!(rt.scroll_at_bottom("timeline"), Some(false), "closing it doesn't scroll");
     }
 
     #[test]

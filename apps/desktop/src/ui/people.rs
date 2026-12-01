@@ -32,6 +32,7 @@ const SAVED_SPAN: f32 = 30.0 + 8.0;
 /// messages beside it.
 pub fn top_bar(s: &State, account: &AccountData, p: &Palette, chrome: ChromeInsets) -> El {
     let placeholder = tf!("search.placeholder", account = s.settings.person_name(&account.summary.display_name));
+    let pill_palette = *p;
     let field = if s.popover == Some(crate::state::Popover::Search) {
         text_input(&s.search.field, font::BODY)
             .key(SEARCH)
@@ -40,15 +41,20 @@ pub fn top_bar(s: &State, account: &AccountData, p: &Palette, chrome: ChromeInse
             .color(p.sidebar_text)
             .grow(1.0)
             .on_edit(|s: &mut State| &mut s.search.field)
-            .on_input_key(State::popover_input_key)
-            // Enter opens a pasted invitation link or a typed address.
+            .on_input_key(State::search_input_key)
+            .pill_style(move |id| super::search::limit_pill(id, &pill_palette))
+            // Enter opens a pasted invitation link or a typed address; a limited search finds
+            // messages only, and offers no link to open.
             .on_submit(|s: &mut State, tx| {
-                let typed = s.search.query().to_owned();
+                if s.search.limited() {
+                    return;
+                }
+                let typed = s.search.query();
                 crate::state::navigate_now(s, tx, |s| s.open_typed_link(&typed));
             })
     } else {
         // The closed search is a button: text fields consume their own pointer presses.
-        let empty = s.search.query().is_empty();
+        let empty = s.search.field.text.trim().is_empty();
         let label = if empty { placeholder.as_str() } else { s.search.field.text.as_str() };
         row()
             .key(SEARCH)
@@ -216,7 +222,7 @@ pub fn invite_dialog(s: &State, account: &AccountData, room_id: &str, invited: &
                 person,
                 &s.media,
                 p,
-                s.invite_search.query(),
+                &s.invite_search.query(),
                 &s.settings.person_name(&person.name),
             )
             .child(trailing),

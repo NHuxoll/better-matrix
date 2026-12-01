@@ -6,7 +6,7 @@ use super::people::person_row;
 use super::room::display_name;
 use super::theme::{Palette, font};
 use crate::i18n::{t, tf, tp};
-use crate::state::{AccountData, SearchFilter, SearchStatus, Settings, State};
+use crate::state::{AccountData, LIMIT_FROM, LIMIT_OFFER, SearchFilter, SearchStatus, Settings, State, Suggestion};
 use matrix_core::search::fuzzy_match;
 use matrix_core::{DirectoryKind, LinkTarget, Permalink, Person, RoomKind, RoomSummary};
 use rune::{Align, El, ScrollSpec, Side, Span, col, el, icon, row, text};
@@ -42,8 +42,17 @@ fn room_match_rank(room: &RoomSummary, query: &str, settings: &Settings) -> Opti
 /// The search's results under the field: a typed link or address to open, rooms, direct chats
 /// and spaces on this device, then people from the user directory.
 pub fn search_results(s: &State, account: &AccountData, p: &Palette, available: [f32; 2], anchor: &str) -> El {
-    let query = s.search.query();
-    let filter = s.search.filter;
+    if let Some((typed, found)) = s.search_limit_suggestions() {
+        let selected = s.search.suggest.selected(&typed, found.len());
+        // Scrolled by the word: typing on starts the pick, and the list, at the top again.
+        let scroll = format!("search-limits-{}", typed.text);
+        return results_panel(limit_list(s, found, selected, p), None, &scroll, p, available, anchor);
+    }
+    let typed = s.search.query();
+    let query = typed.as_str();
+    // A limited search finds messages only: its filters don't apply.
+    let limited = s.search.limited();
+    let filter = if limited { SearchFilter::Messages } else { s.search.filter };
     let mut list = col().w_full().px(6.0).pb(6.0);
     let mut any = false;
     if let Some(link) = Permalink::parse_typed(query).filter(|link| match link.target {
@@ -318,28 +327,103 @@ pub fn search_results(s: &State, account: &AccountData, p: &Palette, available: 
         }
     }
     if !any {
-        let note = if query.is_empty() {
+        let note = if s.search.message_words().is_empty() && limited {
+            t!("search.limited_start")
+        } else if query.is_empty() {
             t!("search.start")
         } else if s.search.waiting() || s.search.request.is_some() {
             t!("search.searching")
         } else {
             t!("search.nothing")
         };
-        list = list.child(text(note).font(font::BODY).color(p.text_muted).px(10.0).py(10.0));
+        list = list.child(text(note).font(font::BODY).color(p.text_muted).px(10.0).pt(10.0).pb(4.0));
+        if query.is_empty() && !limited {
+            list = list.child(text(t!("search.limit_hint")).font(font::META).color(p.text_muted).px(10.0).pb(10.0));
+        }
     }
+    results_panel(list, (!limited).then_some(filter), "search-list", p, available, anchor)
+}
+
+/// The panel under the search field: the filters, when they apply, over `list`.
+/// `scroll` keys the list's scroll view: a new key starts it at the top.
+fn results_panel(
+    list: El,
+    filter: Option<SearchFilter>,
+    scroll: &str,
+    p: &Palette,
+    available: [f32; 2],
+    anchor: &str,
+) -> El {
     let panel = popover_panel(p)
         .key("search-results")
         .w(560.0_f32.min(available[0] - 24.0))
         .preserve_focus_on_press(true)
-        .child(filter_row(filter, p))
+        .children(filter.map(|filter| filter_row(filter, p)))
         .child(
             col()
                 .w_full()
                 .max_h((available[1] - 112.0).clamp(60.0, 460.0))
                 .scroll(ScrollSpec { stick_bottom: false })
+                .key(scroll.to_owned())
                 .child(list),
         );
     col().child(panel).anchored(anchor, Side::Bottom, Align::Center, 6.0)
+}
+
+/// The rooms and people offered for the `@` or `#` word being typed: rooms and direct chats
+/// to search in, then people to search the messages of. Up and Down move, Tab or Enter take
+/// one, as a press does.
+fn limit_list(s: &State, found: Vec<Suggestion>, selected: usize, p: &Palette) -> El {
+    let mut list = col().w_full().px(6.0).pt(4.0).pb(6.0).role("listbox");
+    let mut section_shown = (false, false);
+    for (index, suggestion) in found.into_iter().enumerate() {
+        let (leading, name, hint) = match &suggestion {
+            Suggestion::Room { room_id, name, avatar } => {
+                if !section_shown.0 {
+                    section_shown.0 = true;
+                    list = list.child(section(t!("search.limit_rooms"), p));
+                }
+                (media_avatar(room_id, name, avatar.as_ref(), &s.media, 24.0).radius(6.0), name.clone(), String::new())
+            }
+            Suggestion::Person { user_id, name, avatar } => {
+                if !section_shown.1 {
+                    section_shown.1 = true;
+                    list = list.child(section(t!("search.limit_people"), p));
+                }
+                let shown = s.settings.person_name(name).into_owned();
+                (media_avatar(user_id, &shown, avatar.as_ref(), &s.media, 24.0), shown, user_id.clone())
+            }
+            _ => continue,
+        };
+        let picked = index == selected;
+        list = list.child(
+            row()
+                .key(format!("{LIMIT_OFFER}{}", suggestion.id()))
+                .w_full()
+                .h(36.0)
+                .px(10.0)
+                .gap(10.0)
+                .center_y()
+                .radius(6.0)
+                .fill(if picked { p.hover.alpha(p.hover.a * 3.0) } else { rune::Color::TRANSPARENT })
+                .hover(p.hover.alpha(p.hover.a * 2.0))
+                .role("option")
+                .checked(picked)
+                .cursor(rune::Cursor::Pointer)
+                .child(leading)
+                .child(text(name).font(font::BODY_STRONG).color(p.text).shrink().truncate())
+                .child(text(hint).font(font::META).color(p.text_muted).grow(1.0).min_w(0.0).truncate())
+                .on_press(move |s: &mut State| s.pick_search_limit(&suggestion)),
+        );
+    }
+    list
+}
+
+/// How a search limit's pill looks in the field: the place's or the person's mark, in the
+/// accent.
+pub fn limit_pill(id: &str, p: &Palette) -> rune::PillStyle {
+    let style = rune::PillStyle::new().bg(p.accent.alpha(0.22)).fg(p.sidebar_text);
+    if id.starts_with(LIMIT_FROM) { style.icon(&icons::USER) } else { style.icon(&icons::CHAT) }
 }
 
 /// The search's offer to make the note to self.
@@ -383,8 +467,10 @@ fn filter_row(selected: SearchFilter, p: &Palette) -> El {
         )
 }
 
+/// The chip for the selected category, before the field. Hidden while limits apply: a limited
+/// search finds messages only, whatever the category.
 pub fn active_filter(s: &State, p: &Palette) -> Option<El> {
-    (s.search.filter != SearchFilter::All).then(|| {
+    (s.search.filter != SearchFilter::All && !s.search.limited()).then(|| {
         let (_, label) = filter_details(s.search.filter);
         row()
             .key("search-active-filter")

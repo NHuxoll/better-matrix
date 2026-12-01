@@ -178,6 +178,26 @@ Date: 2026-11-22
     account no longer shown is ignored. Failures show in the search and typing again retries.
     Selecting a message opens its room or thread and scrolls to its event, loading older
     history if necessary.
+  - **Search limits:** `Command::SearchMessages` takes a `MessageScope` (rooms, senders; empty
+    lists leave that side open, so the default searches everything). On desktop an `@` word in
+    the top bar's field offers rooms and direct chats ("Search in") and people ("Messages
+    from"); a `#` word offers rooms only. A full address (`@ada:example.org`) offers nothing and
+    stays a typed link. Rooms match by name; people by name or user ID, from what the device
+    knows (members of rooms whose lists are loaded, direct-chat partners) and the user
+    directory's answer for the `@` word, asked for with or without limits. Up and Down move, Tab
+    or Enter take one, Escape hides the list, a press takes one, as in the composer's
+    suggestions (`state::suggest::query` finds the word). The pick replaces the word with a
+    field pill (`in:<room ID>`, `from:<user ID>`, `TextEdit::replace_with_pill`), so Backspace
+    and undo treat it as one piece and no separate list of limits has to be kept in step with
+    the text. With any limit, only messages are searched, the filter row hides and Enter follows
+    no typed link. The word being typed for a pick is left out of the message search while it
+    matches a room or a person this device knows (not the directory's answer, which would change
+    the words searched and so search, and clear that answer, again); one that matches nothing,
+    or whose list was dismissed, is searched for as written. The `@` word the directory is asked
+    about is part of what a search is for, so moving the caret onto one asks about it. A change
+    to the limits searches again, as a change to the text does. Ctrl+F (Command+F) in an open
+    chat opens the search limited to it, its pill in the field and the caret after it (a search
+    already limited to it opens as it stands). Phones send the default scope.
   - `PeopleSearch` serves the top bar, new-chat search and invite dialog. It sends from `poll`
     once the text rests 300 ms (`SEARCH_PAUSE`) and keeps only the latest answer; changing the
     text drops the search in flight. Emptying the text clears results at once.
