@@ -137,11 +137,13 @@ describe('jumpTo', () => {
 
 describe('searchResults', () => {
   it.each(['Grace, Hopper', 'Hopper, Grace'])(
-    'the direct chat should be found by %s when the name order is reversed',
+    'the direct chat should be found by %s when names show with the comma swap',
     (term) => {
       const chat = { ...roomSummary('!dm', 'Hopper, Grace', 'Direct'), name_from_member: true };
 
-      expect(searchResults(accountWith([chat]), term, [], NOW, [], true).direct).toEqual([chat]);
+      expect(
+        searchResults(accountWith([chat]), term, [], NOW, [], { kind: 'comma_swap' }).direct,
+      ).toEqual([chat]);
     },
   );
 

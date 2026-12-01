@@ -53,7 +53,7 @@ export default function AccountMenuScreen() {
   const store = useAppStore();
   const palette = usePalette();
   const accounts = useStore(accountEntries, sameEntries);
-  const reverse = useStore((s) => s.settings.reverseDisplayNames);
+  const nameFormat = useStore((s) => s.settings.nameFormat);
   const active = useStore((s) => s.active);
   const current = accounts.find((a) => a.summary.id === active)?.summary;
   const status = useStore((s) => s.accounts.find((a) => a.summary.id === s.active)?.status);
@@ -69,7 +69,7 @@ export default function AccountMenuScreen() {
   const confirmSignOut = () => {
     if (!current) return;
     Alert.alert(
-      t('accounts.sign_out', { name: personName(current.display_name || current.id, reverse) }),
+      t('accounts.sign_out', { name: personName(current.display_name || current.id, nameFormat) }),
       t('mobile.accounts.sign_out_hint'),
       [
         { text: t('common.cancel'), style: 'cancel' },
@@ -133,7 +133,7 @@ export default function AccountMenuScreen() {
             {i > 0 ? <Divider inset={66} /> : null}
             <ListRow
               testID={`switch-${summary.id}`}
-              title={personName(summary.display_name || summary.id, reverse)}
+              title={personName(summary.display_name || summary.id, nameFormat)}
               subtitle={summary.id}
               leading={
                 <WithDot on={summary.id !== active && unread} size={36}>
@@ -182,7 +182,7 @@ export default function AccountMenuScreen() {
               testID="account-menu-sign-out"
               icon="signOut"
               title={t('accounts.sign_out', {
-                name: personName(current.display_name || current.id, reverse),
+                name: personName(current.display_name || current.id, nameFormat),
               })}
               danger
               chevron={false}

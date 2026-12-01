@@ -166,8 +166,12 @@ pub struct Settings {
     pub appearance: Appearance,
     pub message_layout: MessageLayout,
     pub zoom: Zoom,
-    /// Show a person's "Last, First" display name as "First, Last".
-    pub reverse_display_names: bool,
+    /// How people's display names show on this device: as they set them, reordered, or
+    /// rewritten by the user's own pattern.
+    pub name_format: NameFormat,
+    /// The custom format last applied, kept while a preset shows names, for choosing Custom
+    /// again.
+    pub custom_names: CustomNameFormat,
     /// Keep the app running in the system tray when its window closes.
     pub close_to_tray: bool,
     /// Play GIFs linked from Giphy, Tenor and Imgur. Loading them contacts those sites.
@@ -241,7 +245,8 @@ impl Default for Settings {
             appearance: Appearance::default(),
             message_layout: MessageLayout::default(),
             zoom: Zoom::default(),
-            reverse_display_names: false,
+            name_format: NameFormat::AsSet,
+            custom_names: CustomNameFormat::default(),
             close_to_tray: true,
             show_link_gifs: true,
             show_link_previews: true,
@@ -263,40 +268,234 @@ impl Settings {
     }
 
     pub fn person_name<'a>(&self, name: &'a str) -> Cow<'a, str> {
-        person_name(name, self.reverse_display_names)
+        self.name_format.apply(name)
     }
 
+    /// A direct chat named after the other person shows that name as a person's; a name
+    /// someone gave the room stays as typed.
     pub fn room_name<'a>(&self, room: &'a matrix_core::RoomSummary) -> Cow<'a, str> {
-        person_name(&room.name, self.reverse_display_names && room.name_from_member)
+        if room.name_from_member { self.name_format.apply(&room.name) } else { Cow::Borrowed(&room.name) }
     }
 }
 
-/// Format a person's name for display. The original name remains available to the engine and profile editor.
-pub(crate) fn person_name(name: &str, reverse: bool) -> Cow<'_, str> {
-    if reverse
-        && !(name.starts_with('@') && name.contains(':'))
-        && let Some((last, first)) = name.split_once(',')
-    {
-        let (last, first) = (last.trim(), first.trim());
-        if !last.is_empty() && !first.is_empty() && !first.contains(',') {
-            return format!("{first}, {last}").into();
+/// How people's display names show on this device (Settings, General). The name itself stays
+/// as its owner set it: the engine, profiles and mentions sent keep it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum NameFormat {
+    /// As the person set it.
+    #[default]
+    AsSet,
+    /// "Doe, Jane" shows as "Jane Doe".
+    CommaToSpace,
+    /// "Doe, Jane" shows as "Jane, Doe".
+    CommaSwap,
+    /// "Jane Doe" shows as "Doe Jane".
+    SpaceSwap,
+    /// "Jane Doe" shows as "Doe, Jane".
+    SpaceToComma,
+    /// The user's own pattern and replacement.
+    Custom(CustomNameFormat),
+}
+
+impl NameFormat {
+    /// The choices the select offers, in its order: as set first.
+    pub const PRESETS: [NameFormat; 5] =
+        [Self::AsSet, Self::CommaToSpace, Self::CommaSwap, Self::SpaceSwap, Self::SpaceToComma];
+
+    /// How it is saved, and the stable part of its element keys.
+    pub fn id(&self) -> &'static str {
+        match self {
+            Self::AsSet => "as_set",
+            Self::CommaToSpace => "comma_to_space",
+            Self::CommaSwap => "comma_swap",
+            Self::SpaceSwap => "space_swap",
+            Self::SpaceToComma => "space_to_comma",
+            Self::Custom(_) => "custom",
         }
     }
-    Cow::Borrowed(name)
+
+    /// A saved preset; anything else, the custom format included, shows names as set.
+    pub fn preset(id: &str) -> Self {
+        Self::PRESETS.into_iter().find(|format| format.id() == id).unwrap_or_default()
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::AsSet => t!("settings.name_format_as_set"),
+            Self::CommaToSpace => t!("settings.name_format_comma_to_space"),
+            Self::CommaSwap => t!("settings.name_format_comma_swap"),
+            Self::SpaceSwap => t!("settings.name_format_space_swap"),
+            Self::SpaceToComma => t!("settings.name_format_space_to_comma"),
+            Self::Custom(_) => t!("settings.name_format_custom"),
+        }
+    }
+
+    /// `name` as this format shows it. No name, a Matrix ID standing in for a missing display
+    /// name, and a name the format doesn't fit, show as they are.
+    pub fn apply<'a>(&self, name: &'a str) -> Cow<'a, str> {
+        if name.is_empty() || (name.starts_with('@') && name.contains(':')) {
+            return Cow::Borrowed(name);
+        }
+        let shown = match self {
+            Self::AsSet => None,
+            Self::CommaToSpace => last_comma_first(name).map(|(last, first)| format!("{first} {last}")),
+            Self::CommaSwap => last_comma_first(name).map(|(last, first)| format!("{first}, {last}")),
+            Self::SpaceSwap => first_space_last(name).map(|(first, last)| format!("{last} {first}")),
+            Self::SpaceToComma => first_space_last(name).map(|(first, last)| format!("{last}, {first}")),
+            Self::Custom(custom) => return custom.apply(name),
+        };
+        shown.map_or(Cow::Borrowed(name), Cow::Owned)
+    }
+}
+
+/// A "Last, First" name's two parts, trimmed: exactly one comma, with words on both sides.
+fn last_comma_first(name: &str) -> Option<(&str, &str)> {
+    let (last, first) = name.split_once(',')?;
+    let (last, first) = (last.trim(), first.trim());
+    (!last.is_empty() && !first.is_empty() && !first.contains(',')).then_some((last, first))
+}
+
+/// A "First Last" name's two parts: the last word is the last name, the words before it the
+/// first. A name with a comma, or of one word, has no such parts.
+fn first_space_last(name: &str) -> Option<(&str, &str)> {
+    let name = name.trim();
+    if name.contains(',') {
+        return None;
+    }
+    let (first, last) = name.rsplit_once(char::is_whitespace)?;
+    let first = first.trim_end();
+    (!first.is_empty() && !last.is_empty()).then_some((first, last))
+}
+
+/// The user's own name format: a regular expression and what its first match in a name turns
+/// into. The replacement reads as JavaScript's does ([`substitute`]), so a format means the same
+/// on the phone. An empty pattern changes nothing.
+#[derive(Clone, Debug, Default)]
+pub struct CustomNameFormat {
+    pattern: String,
+    replacement: String,
+    regex: Option<regex::Regex>,
+}
+
+impl CustomNameFormat {
+    /// The format, or why `pattern` isn't a regular expression.
+    pub fn new(pattern: &str, replacement: &str) -> Result<Self, regex::Error> {
+        let regex = if pattern.is_empty() { None } else { Some(regex::Regex::new(pattern)?) };
+        Ok(Self { pattern: pattern.to_owned(), replacement: replacement.to_owned(), regex })
+    }
+
+    pub fn pattern(&self) -> &str {
+        &self.pattern
+    }
+
+    pub fn replacement(&self) -> &str {
+        &self.replacement
+    }
+
+    fn apply<'a>(&self, name: &'a str) -> Cow<'a, str> {
+        let Some(regex) = &self.regex else { return Cow::Borrowed(name) };
+        let Some(found) = regex.captures(name) else { return Cow::Borrowed(name) };
+        let Some(whole) = found.get(0) else { return Cow::Borrowed(name) };
+        let mut shown = String::with_capacity(name.len() + self.replacement.len());
+        shown.push_str(&name[..whole.start()]);
+        substitute(&self.replacement, regex, &found, name, &mut shown);
+        shown.push_str(&name[whole.end()..]);
+        // A pattern that empties a name would leave a blank where the person was.
+        if shown.trim().is_empty() { Cow::Borrowed(name) } else { Cow::Owned(shown) }
+    }
+}
+
+impl PartialEq for CustomNameFormat {
+    fn eq(&self, other: &Self) -> bool {
+        self.pattern == other.pattern && self.replacement == other.replacement
+    }
+}
+
+impl Eq for CustomNameFormat {}
+
+/// `replacement` for the match `found` in `name`, onto `out`, as JavaScript's
+/// `String.prototype.replace` reads it: `$$` is a dollar sign, `$&` the match, `` $` `` and `$'`
+/// what comes before and after it, `$1` to `$99` a group (two digits only where the pattern has
+/// that many groups), `$<name>` a named group; any other `$` stays as typed.
+fn substitute(replacement: &str, regex: &regex::Regex, found: &regex::Captures<'_>, name: &str, out: &mut String) {
+    let groups = found.len() - 1;
+    let group = |i: usize| found.get(i).map_or("", |m| m.as_str());
+    let Some(whole) = found.get(0) else { return };
+    let named = regex.capture_names().any(|n| n.is_some());
+    let mut rest = replacement;
+    while let Some(at) = rest.find('$') {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        let digit = |i: usize| after.as_bytes().get(i).filter(|b| b.is_ascii_digit()).map(|b| usize::from(b - b'0'));
+        let (text, used) = match after.as_bytes().first() {
+            Some(b'$') => ("$", 1),
+            Some(b'&') => (whole.as_str(), 1),
+            Some(b'`') => (&name[..whole.start()], 1),
+            Some(b'\'') => (&name[whole.end()..], 1),
+            Some(b'<') if named => match after.find('>') {
+                Some(end) => (found.name(&after[1..end]).map_or("", |m| m.as_str()), end + 1),
+                None => ("$", 0),
+            },
+            _ => match (digit(0), digit(1)) {
+                (Some(tens), Some(ones)) if (1..=groups).contains(&(tens * 10 + ones)) => (group(tens * 10 + ones), 2),
+                (Some(n), _) if (1..=groups).contains(&n) => (group(n), 1),
+                _ => ("$", 0),
+            },
+        };
+        out.push_str(text);
+        rest = &after[used..];
+    }
+    out.push_str(rest);
+}
+
+/// The custom name format's fields in Settings → General, until Apply keeps them.
+#[derive(Clone, Debug, Default)]
+pub struct NameFormatDraft {
+    pub pattern: rune::TextEdit,
+    pub replacement: rune::TextEdit,
+    /// A pattern Apply refused, not a regular expression: the notice shows while the field
+    /// still holds it.
+    pub refused: Option<String>,
+}
+
+impl NameFormatDraft {
+    /// The fields holding `custom`.
+    pub fn of(custom: &CustomNameFormat) -> Self {
+        Self {
+            pattern: rune::TextEdit::new(custom.pattern()),
+            replacement: rune::TextEdit::new(custom.replacement()),
+            refused: None,
+        }
+    }
+
+    /// The format the fields hold, or why the pattern isn't a regular expression.
+    pub fn format(&self) -> Result<CustomNameFormat, regex::Error> {
+        CustomNameFormat::new(&self.pattern.text, &self.replacement.text)
+    }
+
+    /// Whether the pattern in the field is the one Apply refused.
+    pub fn invalid(&self) -> bool {
+        self.refused.as_deref() == Some(self.pattern.text.as_str())
+    }
+
+    /// Whether the fields hold something other than `custom`, so Apply has something to do.
+    pub fn changed(&self, custom: &CustomNameFormat) -> bool {
+        self.pattern.text != custom.pattern() || self.replacement.text != custom.replacement()
+    }
 }
 
 /// Keep a mention's leading @ with the displayed name.
-pub(crate) fn mention_name<'a>(label: &'a str, user_id: &str, reverse: bool) -> Cow<'a, str> {
+pub(crate) fn mention_name<'a>(label: &'a str, user_id: &str, format: &NameFormat) -> Cow<'a, str> {
     if label == user_id || label.strip_prefix('@') == Some(user_id) {
         return Cow::Borrowed(label);
     }
     if let Some(name) = label.strip_prefix('@') {
-        if let Cow::Owned(shown) = person_name(name, reverse) {
+        if let Cow::Owned(shown) = format.apply(name) {
             return format!("@{shown}").into();
         }
         return Cow::Borrowed(label);
     }
-    person_name(label, reverse)
+    format.apply(label)
 }
 
 /// A section of the settings modal. New sections are new variants.

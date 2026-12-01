@@ -27,7 +27,8 @@ pub use taskbar::Taskbar;
 
 use crate::i18n::Language;
 use crate::state::{
-    Appearance, Emoticons, MessageLayout, PlaybackSpeed, RecentStickers, Settings, State, Visits, Zoom,
+    Appearance, CustomNameFormat, Emoticons, MessageLayout, NameFormat, PlaybackSpeed, RecentStickers, Settings, State,
+    Visits, Zoom,
 };
 
 /// The OS services the app uses, or inert stand-ins when headless.
@@ -483,7 +484,11 @@ const MAPS: &str = "maps";
 const EMOTICONS: &str = "emoticons";
 const ZOOM: &str = "zoom";
 const CLOSE_TO_TRAY: &str = "close_to_tray";
+/// Before the name format: on showed "Last, First" names as "First, Last".
 const REVERSE_DISPLAY_NAMES: &str = "reverse_display_names";
+const NAME_FORMAT: &str = "name_format";
+/// The custom name format's pattern and replacement, in one value so a save never splits them.
+const CUSTOM_NAMES: &str = "custom_names";
 const RING_SOUND: &str = "ring_sound";
 const PLAYBACK_SPEED: &str = "playback_speed";
 const MICROPHONE: &str = "microphone";
@@ -526,7 +531,9 @@ fn save(
 
 fn write_settings(prefs: &mut Prefs, settings: &Settings) -> Result<(), rune::prefs::PrefsError> {
     prefs.set(CLOSE_TO_TRAY, &settings.close_to_tray)?;
-    prefs.set(REVERSE_DISPLAY_NAMES, &settings.reverse_display_names)?;
+    // The rule before the choice: a save cut short leaves Custom with the rule it had.
+    prefs.set(CUSTOM_NAMES, &(settings.custom_names.pattern(), settings.custom_names.replacement()))?;
+    prefs.set(NAME_FORMAT, &settings.name_format.id())?;
     prefs.set(LANGUAGE, &settings.language.id())?;
     prefs.set(APPEARANCE, &settings.appearance.id())?;
     prefs.set(MESSAGE_LAYOUT, &settings.message_layout.id())?;
@@ -547,6 +554,10 @@ fn write_settings(prefs: &mut Prefs, settings: &Settings) -> Result<(), rune::pr
 
 /// This device's saved settings, read at launch before the first frame (a small file).
 pub fn load_settings(prefs: &Prefs) -> Settings {
+    let custom_names = prefs
+        .get::<(String, String)>(CUSTOM_NAMES)
+        .and_then(|(pattern, replacement)| CustomNameFormat::new(&pattern, &replacement).ok())
+        .unwrap_or_default();
     Settings {
         last_account: prefs.get::<String>(LAST_ACCOUNT).map(matrix_core::AccountId::new),
         language: prefs.get::<String>(LANGUAGE).map_or(Language::System, |id| Language::from_id(&id)),
@@ -556,7 +567,8 @@ pub fn load_settings(prefs: &Prefs) -> Settings {
             .map_or_else(MessageLayout::default, |id| MessageLayout::from_id(&id)),
         zoom: prefs.get::<u16>(ZOOM).map_or_else(Zoom::default, Zoom::from_percent),
         close_to_tray: prefs.get::<bool>(CLOSE_TO_TRAY).unwrap_or(true),
-        reverse_display_names: prefs.get::<bool>(REVERSE_DISPLAY_NAMES).unwrap_or(false),
+        name_format: load_name_format(prefs, &custom_names),
+        custom_names,
         show_link_gifs: prefs.get::<bool>(LINK_GIFS).unwrap_or(true),
         show_link_previews: prefs.get::<bool>(LINK_PREVIEWS).unwrap_or(true),
         show_maps: prefs.get::<bool>(MAPS).unwrap_or(true),
@@ -570,6 +582,16 @@ pub fn load_settings(prefs: &Prefs) -> Settings {
         playback_speed: prefs.get::<u16>(PLAYBACK_SPEED).map_or_else(Default::default, PlaybackSpeed::from_percent),
         show_hidden_events: prefs.get::<bool>(HIDDEN_EVENTS).unwrap_or(false),
         show_room_changes: prefs.get::<bool>(ROOM_CHANGES).unwrap_or(false),
+    }
+}
+
+/// The saved name format. Settings saved before it had a switch for reversing "Last, First".
+fn load_name_format(prefs: &Prefs, custom: &CustomNameFormat) -> NameFormat {
+    match prefs.get::<String>(NAME_FORMAT).as_deref() {
+        Some("custom") => NameFormat::Custom(custom.clone()),
+        Some(id) => NameFormat::preset(id),
+        None if prefs.get::<bool>(REVERSE_DISPLAY_NAMES) == Some(true) => NameFormat::CommaSwap,
+        None => NameFormat::AsSet,
     }
 }
 

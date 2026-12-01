@@ -7,7 +7,7 @@ import { Image } from 'expo-image';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { t } from '../../i18n';
-import { mentionName, personName } from '../../state/names';
+import { AS_SET, mentionName, personName } from '../../state/names';
 import { useStore } from '../../state/react';
 import type { Suggestion } from '../../state/suggestions';
 import { font } from '../../theme/palette';
@@ -60,14 +60,14 @@ export function Suggestions({
 
 function SuggestionRow({ account, suggestion }: { account: AccountId; suggestion: Suggestion }) {
   const palette = usePalette();
-  const reverse = useStore((s) => s.settings.reverseDisplayNames);
+  const nameFormat = useStore((s) => s.settings.nameFormat);
 
   switch (suggestion.type) {
     case 'pill': {
       const user = suggestion.pill.id.startsWith('user:');
 
       const label = user
-        ? mentionName(suggestion.pill.label, suggestion.pill.id.slice('user:'.length), reverse)
+        ? mentionName(suggestion.pill.label, suggestion.pill.id.slice('user:'.length), nameFormat)
         : suggestion.pill.label;
 
       return (
@@ -76,7 +76,7 @@ function SuggestionRow({ account, suggestion }: { account: AccountId; suggestion
             <Avatar
               account={account}
               id={suggestion.face.id}
-              name={personName(suggestion.face.name, user && reverse)}
+              name={personName(suggestion.face.name, user ? nameFormat : AS_SET)}
               media={suggestion.face.media}
               size={28}
             />

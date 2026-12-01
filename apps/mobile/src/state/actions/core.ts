@@ -9,6 +9,7 @@ import type {
 
 import { forgetRoomDetails, mediaKey, previewKey, updateAccount, updateTimeline } from '../reducer';
 import type { CommandFailed } from '../requests';
+import type { NameFormat } from '../names';
 import type { Settings } from '../settings';
 import type { Store } from '../store';
 import { timelineId } from '../timeline';
@@ -32,6 +33,26 @@ export function setScope(store: Store, account: AccountId, scope: Scope): void {
 /** Changes this device's preferences. */
 export function updateSettings(store: Store, change: Partial<Settings>): void {
   store.update((s) => ({ ...s, settings: { ...s.settings, ...change } }));
+}
+
+/** Shows people's names in `format`; a custom format is kept, for choosing Custom again. */
+export function setNameFormat(store: Store, format: NameFormat): void {
+  updateSettings(
+    store,
+    format.kind === 'custom'
+      ? {
+          nameFormat: format,
+          customNames: { pattern: format.pattern, replacement: format.replacement },
+        }
+      : { nameFormat: format },
+  );
+}
+
+/** Custom, from the name formats: the custom format last applied comes back. */
+export function chooseCustomNameFormat(store: Store): void {
+  const { nameFormat, customNames } = store.getState().settings;
+
+  if (nameFormat.kind !== 'custom') setNameFormat(store, { kind: 'custom', ...customNames });
 }
 
 /** Steps the playback speed (1×, 1.5×, 2×), for the clip playing and every one after. */

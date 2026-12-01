@@ -5,7 +5,7 @@ import { z } from 'zod';
 import type { AccountId, Notification, PushContent } from '@better-matrix/matrix-native/types';
 
 import { t } from '../i18n';
-import { personName } from '../state/names';
+import { AS_SET, type NameFormat, personName } from '../state/names';
 import type { State } from '../state/types';
 
 /** Whether to show a notification: not while its room is on screen in the foreground. */
@@ -33,8 +33,8 @@ export interface NotificationContent {
 /**
  * A one-to-one direct chat names its sender. Group conversations use the room and sender.
  */
-export function contentOf(n: Notification, reverse = false): NotificationContent {
-  const sender = personName(n.sender_name, reverse);
+export function contentOf(n: Notification, format: NameFormat = AS_SET): NotificationContent {
+  const sender = personName(n.sender_name, format);
 
   return {
     identifier: `${n.account}|${n.event_id}`,
@@ -52,17 +52,20 @@ export function contentOf(n: Notification, reverse = false): NotificationContent
  * The notification for what a push turned out to be (engine/push.ts): a message as the sync's,
  * an invite, or a generic text in its room when the event can't be read. Null for nothing.
  */
-export function pushContentOf(content: PushContent, reverse = false): NotificationContent | null {
+export function pushContentOf(
+  content: PushContent,
+  format: NameFormat = AS_SET,
+): NotificationContent | null {
   switch (content.type) {
     case 'Message':
-      return contentOf(content.data, reverse);
+      return contentOf(content.data, format);
     case 'Invite': {
       const { account, room_id, room_name, event_id, sender_name } = content.data;
 
       return {
         identifier: `${account}|${event_id}`,
         title: room_name,
-        body: t('mobile.push.invite', { sender: personName(sender_name, reverse) }),
+        body: t('mobile.push.invite', { sender: personName(sender_name, format) }),
         thread: `${account}|${room_id}`,
         data: { account, roomId: room_id, eventId: event_id },
       };

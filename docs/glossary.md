@@ -194,7 +194,8 @@ removes it. `SavedFilter` in code.
 keeping its current content and formatting and removing its reply, thread and edit relations.
 
 **Hover toolbar**
-: React, reply, reply-in-thread, edit on the user's own text and, behind a rule, More, shown while
+: React, reply, reply-in-thread, save (a filled bookmark once saved, pressing it unsaves), edit on
+the user's own text and, behind a rule, More, shown while
 a message is hovered. It floats on the top edge of what the message says: in a classic row at the
 content's top right, the same on every row, on someone else's bubble at its top right, and beside
 the user's own bubble on its left. A timeline too narrow for it keeps only More. Rising over the
@@ -505,9 +506,11 @@ the server, edited under each account in Settings, Notifications (`Event::Keywor
 : The modal for this device's preferences (language, appearance) and each account's default
 notification mode, in sections (`SettingsSection`).
 
-**Reverse display names**
-: The General setting that shows a person's `Last, First` display name as `First, Last` on this
-device. It is off by default. See [ADR 0005](adr/0005-navigation-and-settings.md).
+**Name format**
+: The General setting for how people's display names show on this device (`NameFormat`): as set
+(the default), one of four presets reordering `Last, First` or `First Last` names, or a custom
+regular expression and replacement. The names themselves stay as their owners set them. See
+[ADR 0005](adr/0005-navigation-and-settings.md).
 
 **Appearance** (settings section)
 : The settings section for how the app looks: the theme (light, dark or the system's;

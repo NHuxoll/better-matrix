@@ -78,6 +78,9 @@ export interface Scene {
   routes?: Href[] | (() => Href[]);
 }
 
+/** A custom name format: "Jane Doe" as "Doe, Jane". */
+const NAME_RULE = { pattern: '^(\\S+)\\s+(\\S+)$', replacement: '$2, $1' };
+
 const general = (store: Store) => setScope(store, ADA, { space: WORK_SPACE });
 
 /** #general with `draft` in its composer, the caret at its end. */
@@ -619,7 +622,7 @@ export const scenes = {
     routes: [routes.settings(), routes.settingsMessagesMedia(), routes.settingsGiphy()],
   },
   'settings-preferences': {
-    about: 'General settings: language, display name order and developer tools',
+    about: 'General settings: language, name format and developer tools',
     setup: (store) =>
       store.update((s) => ({
         ...s,
@@ -629,6 +632,14 @@ export const scenes = {
             : account,
         ),
       })),
+    routes: [routes.settings(), routes.settingsGeneral()],
+  },
+  'settings-name-custom': {
+    about: 'General settings with a custom name format: its pattern and replacement',
+    settings: {
+      nameFormat: { kind: 'custom', ...NAME_RULE },
+      customNames: NAME_RULE,
+    },
     routes: [routes.settings(), routes.settingsGeneral()],
   },
   'settings-appearance': {

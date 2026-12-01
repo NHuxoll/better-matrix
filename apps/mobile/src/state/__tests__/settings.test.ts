@@ -1,14 +1,37 @@
 import { DEFAULT_SETTINGS, parseSettings } from '../settings';
 
 describe('parseSettings', () => {
-  it('older settings should preserve Matrix display name order', () => {
-    expect(parseSettings(JSON.stringify({ language: 'en' })).reverseDisplayNames).toBe(false);
+  it('older settings should show names as set', () => {
+    expect(parseSettings(JSON.stringify({ language: 'en' })).nameFormat).toEqual({
+      kind: 'as_set',
+    });
   });
 
-  it('the enabled name order preference should be read back', () => {
-    expect(parseSettings(JSON.stringify({ reverseDisplayNames: true })).reverseDisplayNames).toBe(
-      true,
-    );
+  it('the older reverse names switch should read back as the comma swap', () => {
+    expect(parseSettings(JSON.stringify({ reverseDisplayNames: true })).nameFormat).toEqual({
+      kind: 'comma_swap',
+    });
+  });
+
+  it('a custom name format should be read back', () => {
+    const nameFormat = { kind: 'custom', pattern: '^(\\S+) (\\S+)$', replacement: '$2, $1' };
+
+    expect(parseSettings(JSON.stringify({ nameFormat })).nameFormat).toEqual(nameFormat);
+  });
+
+  it('a saved custom format should be kept for choosing custom again', () => {
+    const customNames = { pattern: '^(.)', replacement: '$1.' };
+
+    expect(
+      parseSettings(JSON.stringify({ nameFormat: { kind: 'comma_swap' }, customNames }))
+        .customNames,
+    ).toEqual(customNames);
+  });
+
+  it('a broken name format should show names as set', () => {
+    expect(parseSettings(JSON.stringify({ nameFormat: { kind: 'shuffle' } })).nameFormat).toEqual({
+      kind: 'as_set',
+    });
   });
 
   it('push should be on for every account by default', () => {

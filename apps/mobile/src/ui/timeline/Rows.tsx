@@ -39,7 +39,7 @@ function RoomEventLineView({ events }: { events: RoomEvent[] }) {
   const palette = usePalette();
   const { account } = useTimelineContext();
   const people = eventPeople(events);
-  const reverse = useStore((s) => s.settings.reverseDisplayNames);
+  const nameFormat = useStore((s) => s.settings.nameFormat);
 
   return (
     <View style={styles.event}>
@@ -52,7 +52,7 @@ function RoomEventLineView({ events }: { events: RoomEvent[] }) {
             <Avatar
               account={account}
               id={person.id}
-              name={personName(person.name, reverse)}
+              name={personName(person.name, nameFormat)}
               media={person.avatar}
               size={FACE}
             />
@@ -71,7 +71,7 @@ function RoomEventLineView({ events }: { events: RoomEvent[] }) {
         ) : null}
       </View>
       <Text style={[font.meta, styles.grow, { color: palette.textMuted }]}>
-        {eventRunText(events, reverse)}
+        {eventRunText(events, nameFormat)}
       </Text>
     </View>
   );

@@ -26,8 +26,8 @@ export function TypingLine({ account, roomId }: { account: AccountId; roomId: st
     shallow,
   );
 
-  const reverse = useStore((s) => s.settings.reverseDisplayNames);
-  const sentence = typingText(people, reverse);
+  const nameFormat = useStore((s) => s.settings.nameFormat);
+  const sentence = typingText(people, nameFormat);
 
   return (
     <View
@@ -46,7 +46,7 @@ export function TypingLine({ account, roomId }: { account: AccountId; roomId: st
                 <Avatar
                   account={account}
                   id={person.id}
-                  name={personName(person.name, reverse)}
+                  name={personName(person.name, nameFormat)}
                   media={person.avatar}
                   size={FACE}
                 />

@@ -332,10 +332,10 @@ function Pill({ inline }: { inline: Extract<Inline, { type: 'mention' }> }) {
   const store = useAppStore();
   const { account, timelineKey, shown } = useTimelineContext();
   const me = inline.kind === 'user' && inline.id === account;
-  const reverse = useStore((s) => s.settings.reverseDisplayNames);
+  const nameFormat = useStore((s) => s.settings.nameFormat);
 
   const name =
-    inline.kind === 'user' ? mentionName(inline.label, inline.id, reverse) : inline.label;
+    inline.kind === 'user' ? mentionName(inline.label, inline.id, nameFormat) : inline.label;
 
   const label = inline.kind === 'user' && !name.startsWith('@') ? `@${name}` : name;
 

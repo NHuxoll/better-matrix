@@ -42,7 +42,7 @@ export default function LinkScreen() {
   const palette = usePalette();
   const link = useMemo(() => parsePermalink(params.uri ?? ''), [params.uri]);
   const accounts = useStore((s) => s.accounts.map((a) => a.summary), shallow);
-  const reverse = useStore((s) => s.settings.reverseDisplayNames);
+  const nameFormat = useStore((s) => s.settings.nameFormat);
 
   const [account, setAccount] = useState<AccountId | null>(() =>
     linkAccount(store.getState(), params.account ?? null),
@@ -199,12 +199,12 @@ export default function LinkScreen() {
                   <Avatar
                     account={summary.id}
                     id={summary.id}
-                    name={personName(summary.display_name, reverse)}
+                    name={personName(summary.display_name, nameFormat)}
                     media={summary.avatar}
                     size={28}
                   />
                 }
-                title={personName(summary.display_name, reverse)}
+                title={personName(summary.display_name, nameFormat)}
                 subtitle={summary.id}
                 selected={summary.id === account}
                 onPress={() => choose(summary.id)}

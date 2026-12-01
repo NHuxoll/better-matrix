@@ -17,20 +17,20 @@ export const LogRow = memo(LogRowView);
 function LogRowView({ account, entry }: { account: string; entry: LogEntry }) {
   const palette = usePalette();
   const { sender, timestamp_ms } = entry.event;
-  const reverse = useStore((s) => s.settings.reverseDisplayNames);
+  const nameFormat = useStore((s) => s.settings.nameFormat);
 
   return (
     <View testID={`log-${entry.id}`} style={styles.row}>
       <Avatar
         account={account}
         id={sender.id}
-        name={personName(sender.name, reverse)}
+        name={personName(sender.name, nameFormat)}
         media={sender.avatar}
         size={32}
       />
       <View style={styles.text}>
         <Text style={[font.body, { color: palette.text }]}>
-          {roomEventText(entry.event, reverse)}
+          {roomEventText(entry.event, nameFormat)}
         </Text>
         <Text style={[font.meta, { color: palette.textMuted }]}>{when(timestamp_ms)}</Text>
       </View>

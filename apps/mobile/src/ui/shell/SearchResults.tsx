@@ -65,7 +65,7 @@ export function SearchResults({
   const palette = usePalette();
   const now = useNow();
   const id = account.summary.id;
-  const reverse = useStore((s) => s.settings.reverseDisplayNames);
+  const nameFormat = useStore((s) => s.settings.nameFormat);
   // Rooms preview their newest message as the room lists do: without a pending ignore's person.
   const list = useStore((s) => roomListOf(s, id), shallow);
   // Only what is typed is searched: the tab's list shows while nothing is.
@@ -74,8 +74,8 @@ export function SearchResults({
   useEffect(() => type(term), [term, type]);
 
   const results = useMemo(
-    () => searchResults(account, term, people.people, now, messages.messages, reverse),
-    [account, term, people.people, now, messages.messages, reverse],
+    () => searchResults(account, term, people.people, now, messages.messages, nameFormat),
+    [account, term, people.people, now, messages.messages, nameFormat],
   );
 
   const sections = useMemo(() => {
@@ -216,10 +216,10 @@ export function SearchResults({
         return (
           <ListRow
             testID={`search-person-${item.person.id}`}
-            title={personName(item.person.name || item.person.id, reverse)}
+            title={personName(item.person.name || item.person.id, nameFormat)}
             titleContent={
               <SearchHighlight
-                text={personName(item.person.name || item.person.id, reverse)}
+                text={personName(item.person.name || item.person.id, nameFormat)}
                 query={term}
               />
             }
@@ -229,7 +229,7 @@ export function SearchResults({
               <Avatar
                 account={id}
                 id={item.person.id}
-                name={personName(item.person.name || item.person.id, reverse)}
+                name={personName(item.person.name || item.person.id, nameFormat)}
                 media={item.person.avatar}
                 size={32}
               />

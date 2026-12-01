@@ -24,11 +24,40 @@ fn older_settings_should_close_to_the_tray_by_default() {
 }
 
 #[test]
-fn the_reverse_display_names_setting_should_survive_loading_preferences() {
-    let settings = Settings { reverse_display_names: true, ..Settings::fixed_english() };
+fn a_preset_name_format_should_survive_saving_and_loading_settings() {
+    let settings = Settings { name_format: NameFormat::SpaceToComma, ..Settings::fixed_english() };
     let mut prefs = Prefs::memory();
     write_settings(&mut prefs, &settings).unwrap();
-    assert!(load_settings(&prefs).reverse_display_names);
+    assert_eq!(load_settings(&prefs).name_format, NameFormat::SpaceToComma);
+}
+
+#[test]
+fn a_custom_name_format_should_survive_saving_and_loading_settings() {
+    let rule = CustomNameFormat::new(r"^(\w+) (\w+)$", "$2 $1").unwrap();
+    let custom = NameFormat::Custom(rule.clone());
+    let settings = Settings { name_format: custom.clone(), custom_names: rule, ..Settings::fixed_english() };
+    let mut prefs = Prefs::memory();
+    write_settings(&mut prefs, &settings).unwrap();
+    let loaded = load_settings(&prefs).name_format;
+    assert_eq!(loaded, custom);
+    assert_eq!(loaded.apply("Grace Hopper"), "Hopper Grace");
+}
+
+#[test]
+fn the_custom_name_format_should_be_kept_while_a_preset_shows_names() {
+    let rule = CustomNameFormat::new("^(.)", "$1.").unwrap();
+    let settings =
+        Settings { name_format: NameFormat::CommaSwap, custom_names: rule.clone(), ..Settings::fixed_english() };
+    let mut prefs = Prefs::memory();
+    write_settings(&mut prefs, &settings).unwrap();
+    assert_eq!(load_settings(&prefs).custom_names, rule);
+}
+
+#[test]
+fn the_older_reverse_names_switch_should_load_as_the_comma_swap() {
+    let mut prefs = Prefs::memory();
+    prefs.set(REVERSE_DISPLAY_NAMES, &true).unwrap();
+    assert_eq!(load_settings(&prefs).name_format, NameFormat::CommaSwap);
 }
 
 #[test]
