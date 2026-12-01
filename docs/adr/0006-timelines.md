@@ -357,6 +357,18 @@ see who is typing there.
   message then flashes in the accent colour for 2.4 s (`State::flash`, `FLASH`). Opening at the
   message without the history before it (an event-focused timeline) is not done: the timeline
   model is the room's or a thread's, and paging back keeps one history per timeline.
+- **Jump to newest** (desktop, room timeline): a pill over the timeline's top once it is
+  scrolled more than a screen above its end, hidden at or near the bottom
+  (`state::newest::NewestJump`). While the "New" divider lies below what shows it reads "Jump
+  to unread" and lands the divider under itself (`Tx::scroll_key_to`); pressed again it glides to
+  the bottom (`Tx::scroll_to_bottom`), where the viewport follows new messages again. Its cross
+  hides it until the timeline is back near its bottom. The distance comes from Rune's
+  `on_far_from_bottom_if` (more than the viewport's height above the bottom), which reports only
+  changes and can change state, not from the scroll-offset handler, which can't. The same
+  viewport shows every room, so a room switch keeps the last report and resets only the rest;
+  the next room's rows report in its first frame but the viewport only a frame later, so the
+  button waits three frames after a switch (`NewestJump::poll`) rather than flash the last
+  room's.
 - **Room events:** `EntryKind::RoomEvent` holds the sender (a `Person`), a `RoomChange` and when
   it happened (`timestamp_ms`), converted from matrix-sdk-ui's membership, profile and state items.
   - Kinds: created; joined, left; invited, invite withdrawn or declined; removed, banned,

@@ -800,6 +800,9 @@ pub enum Command {
         account: AccountId,
         /// Fuzzy search terms.
         term: String,
+        /// The rooms and senders to search within; the default searches every message.
+        #[cfg_attr(feature = "ffi", serde(default))]
+        scope: crate::MessageScope,
     },
     /// Suggest people to start a chat with; answered by [`Event::PeopleFound`].
     SuggestPeople(AccountId),
@@ -3589,7 +3592,7 @@ impl State {
                     Ok(Outcome::Done)
                 })
             }
-            Command::SearchMessages { account, term } => {
+            Command::SearchMessages { account, term, scope } => {
                 let usage = self.accounts.get(&account).map(|running| running.usage.clone());
                 let account = self.account(&account);
                 Box::pin(async move {
@@ -3597,7 +3600,7 @@ impl State {
                         Some(usage) => usage.snapshot().await,
                         None => crate::SearchUsage::default(),
                     };
-                    let messages = account?.search_messages(&term, &usage).await?;
+                    let messages = account?.search_messages(&term, &scope, &usage).await?;
                     sink.emit(Event::MessagesFound { request, messages });
                     Ok(Outcome::Done)
                 })

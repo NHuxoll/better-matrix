@@ -31,6 +31,7 @@ mod location;
 mod media;
 mod message_actions;
 mod navigation;
+mod newest;
 mod pack_manager;
 mod packs;
 mod panes;
@@ -91,6 +92,7 @@ pub use location::{Camera, LocationForm, MAP_ZOOMS, MapFrame, MapPin, MapViewer}
 pub use media::{MediaCache, THUMBNAIL_SIZE, UploadThumbnails};
 pub use message_actions::{MessageAt, MessageHover};
 pub use navigation::{navigate, navigate_now};
+pub use newest::{JumpButton, NewestJump, ROOM_TIMELINE};
 pub use pack_manager::{ImageForm, PackField, PackManager};
 pub use packs::{PACK_IMAGE_SIZE, RecentStickers};
 pub use panes::{Pane, PaneLayout, PaneSize, PaneWidths};
@@ -105,7 +107,7 @@ pub use readers::{MessagePeople, READER_FACES, ReaderMenu};
 pub use room_discovery::Directory;
 pub use saved::{SavedIn, SavedList, SavedSince, saved_room_label, saved_rooms};
 pub use scheduled::{When, failure_reason, local_offset};
-pub use search::{PeopleSearch, SEARCH_PAUSE, SearchFilter, SearchStatus, matches};
+pub use search::{LIMIT_FROM, LIMIT_OFFER, PeopleSearch, SEARCH_PAUSE, SearchFilter, SearchStatus, matches};
 pub use sections::{
     DIRECT, FAVOURITES, INVITATIONS, LOW_PRIORITY, ROOMS, SectionView, is_builtin, note_to_self, ordered_spaces,
     sections,
@@ -1192,6 +1194,8 @@ pub struct State {
     pub near_top: Arc<AtomicBool>,
     /// Whether the main timeline is at the bottom, as the scroll handler last reported.
     pub at_bottom: Arc<AtomicBool>,
+    /// The jump to newest button over the main timeline.
+    pub newest_jump: NewestJump,
     /// The same for the thread panel.
     pub thread_near_top: Arc<AtomicBool>,
     /// The timelines the engine is following: the room on screen and its open thread.
@@ -1299,6 +1303,7 @@ impl State {
             scratch: TextEdit::new(""),
             near_top: Arc::new(AtomicBool::new(false)),
             at_bottom: Arc::new(AtomicBool::new(false)),
+            newest_jump: NewestJump::default(),
             thread_near_top: Arc::new(AtomicBool::new(false)),
             open_timelines: Vec::new(),
             timelines_ready: HashSet::new(),
@@ -1509,6 +1514,10 @@ impl State {
                 let signing_in =
                     self.sign_in.pending().and_then(|request| self.pending.get(&request)) == Some(&Purpose::SignIn);
                 if self.nav.account.is_none() || signing_in {
+                    // Another account's search (its limits name its rooms and people) goes.
+                    if self.nav.account.as_ref().is_some_and(|shown| *shown != summary.id) {
+                        self.reset_search();
+                    }
                     self.nav.account = Some(summary.id.clone());
                 }
                 // Signed in again while it ran: the engine runs it afresh, so its open timelines
@@ -1542,6 +1551,7 @@ impl State {
                 self.nav.drafts.remove(&id);
                 if self.nav.account.as_ref() == Some(&id) {
                     self.reset_search();
+                    self.newest_jump.timeline_changed();
                     self.nav.account = self.accounts.iter().next().map(|account| account.summary.id.clone());
                 }
                 self.open_timelines.retain(|(account, _)| *account != id);
@@ -2595,6 +2605,7 @@ impl State {
             if key.thread.is_none() {
                 self.near_top.store(false, Ordering::Relaxed);
                 self.at_bottom.store(false, Ordering::Relaxed);
+                self.newest_jump.timeline_changed();
             } else {
                 self.thread_near_top.store(false, Ordering::Relaxed);
             }
@@ -2613,6 +2624,10 @@ impl State {
                 continue;
             }
             self.accounts.timeline_opened(&account, &key);
+            // Whatever was shown before (another room, or none), the button waits for this one.
+            if key.thread.is_none() {
+                self.newest_jump.timeline_changed();
+            }
             // A thread kept from before shows the senders the room has named since.
             self.accounts.fill_known_senders(&account, &key);
             if let Some(timeline) = self.accounts.timeline_mut(&account, &key) {
@@ -2780,6 +2795,7 @@ impl State {
             tx.wake_after(wait);
         }
         changed |= self.position_message(tx);
+        changed |= self.newest_jump.poll(tx);
         changed |= self.expire_flash(now, tx);
         self.resume_refused();
         // Whatever stripped a pill into a code block since the last frame is taken back.
@@ -6154,7 +6170,7 @@ pub fn composer_field(target: ComposerTarget) -> &'static str {
 /// The element key of the scroll view a composer's messages appear in.
 pub fn timeline_view(target: ComposerTarget) -> &'static str {
     match target {
-        ComposerTarget::Room => "timeline",
+        ComposerTarget::Room => ROOM_TIMELINE,
         ComposerTarget::Thread => "thread-timeline",
     }
 }

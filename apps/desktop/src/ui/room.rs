@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use matrix_core::{RoomKind, RoomSummary, TimelineKey};
-use rune::{Cx, El, col, row, text};
+use rune::{Cx, El, col, el, icon, row, text};
 
 use super::components::icon_button;
 use super::composer::composer;
@@ -16,7 +16,10 @@ use super::theme::{Palette, font};
 use super::thread::thread_panel;
 use super::timeline::{Context, timeline};
 use crate::i18n::{t, tf};
-use crate::state::{AccountData, ComposerTarget, EmojiFor, PaneLayout, Popover, RichText, Settings, SidePanel, State};
+use crate::state::{
+    AccountData, ComposerTarget, EmojiFor, JumpButton, PaneLayout, Popover, ROOM_TIMELINE, RichText, Settings,
+    SidePanel, State,
+};
 
 pub fn room_pane(s: &State, account: &AccountData, p: &Palette, ui: &mut Cx<State>, layout: &PaneLayout) -> El {
     let Some(room) = s.active_room_id().and_then(|id| account.room(id)) else {
@@ -43,7 +46,7 @@ pub fn room_pane(s: &State, account: &AccountData, p: &Palette, ui: &mut Cx<Stat
             .grow(1.0)
             .min_h(0.0)
             .min_w(0.0)
-            .child(timeline(&cx, account.timeline(&key), "timeline", &s.near_top, Some(&s.at_bottom), p))
+            .child(timeline(&cx, account.timeline(&key), ROOM_TIMELINE, &s.near_top, Some(&s.at_bottom), p))
             // A room that was replaced takes no more messages: the way to the new one shows instead.
             .child(super::admin::successor_banner(s, room, p).unwrap_or_else(|| {
                 composer(
@@ -54,6 +57,7 @@ pub fn room_pane(s: &State, account: &AccountData, p: &Palette, ui: &mut Cx<Stat
                     ui,
                 )
             }))
+            .children(newest_button(s, p))
     };
     let body = match s.call_here() {
         Some(call) if call.chat && call.chat_beside() => row()
@@ -112,6 +116,54 @@ pub fn room_pane(s: &State, account: &AccountData, p: &Palette, ui: &mut Cx<Stat
     };
     pane.children(panel.zip(layout.right).map(|(panel, (which, size))| super::panes::resizable(panel, which, size, p)))
 }
+
+/// The jump to newest button, over the top of the room's timeline while it is scrolled well
+/// away from the bottom: to the "New" divider below first, then to the newest message. Its
+/// cross hides it until the timeline is back near its bottom.
+fn newest_button(s: &State, p: &Palette) -> Option<El> {
+    let label = match s.newest_jump.button {
+        JumpButton::Unread(_) => t!("timeline.jump_unread"),
+        JumpButton::Newest => t!("timeline.jump_newest"),
+        JumpButton::Hidden | JumpButton::Dismissed => return None,
+    };
+    let hide = el()
+        .key(NEWEST_HIDE)
+        .size(24.0, 24.0)
+        .center()
+        .radius(6.0)
+        .hover(p.on_accent.alpha(0.18))
+        .role("button")
+        .focusable(true)
+        .label(t!("timeline.jump_hide"))
+        .help(t!("timeline.jump_hide"))
+        .cursor(rune::Cursor::Pointer)
+        .child(icon(&icons::CLOSE, 14.0).color(p.on_accent))
+        .on_press(|s: &mut State| s.newest_jump.dismiss());
+    let pill = row()
+        .key(NEWEST)
+        .h(36.0)
+        .pl(14.0)
+        .pr(6.0)
+        .gap(8.0)
+        .center_y()
+        .radius(8.0)
+        .fill(p.accent)
+        .hover(p.accent.alpha(0.9))
+        .shadow(4.0, 16.0, rune::Color::BLACK.alpha(0.25))
+        .role("button")
+        .focusable(true)
+        .label(label)
+        .cursor(rune::Cursor::Pointer)
+        .child(icon(&icons::ARROW_DOWN, 16.0).color(p.on_accent))
+        .child(text(label).font(font::BODY_STRONG).color(p.on_accent))
+        .child(hide)
+        .on_press_tx(|s: &mut State, tx| s.jump_to_newest(tx));
+    Some(row().pin(Some(0.0), Some(12.0), Some(0.0), None).center().child(pill))
+}
+
+/// The jump to newest button's key, and its cross's.
+pub const NEWEST: &str = "jump-newest";
+pub const NEWEST_HIDE: &str = "jump-newest-hide";
 
 /// The event whose reaction picker is open in this timeline, for keeping its toolbar shown.
 pub fn picking<'a>(s: &'a State, key: &TimelineKey) -> Option<&'a str> {

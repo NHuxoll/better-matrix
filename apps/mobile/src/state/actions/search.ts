@@ -41,7 +41,10 @@ export class MessageSearcher {
       let messages: MessageHit[] = [];
 
       const done = this.store.run(
-        { type: 'SearchMessages', data: { account: this.account, term } },
+        {
+          type: 'SearchMessages',
+          data: { account: this.account, term, scope: { rooms: [], senders: [] } },
+        },
         (event) => {
           if (event.type !== 'MessagesFound' || generation !== this.generation) return;
           messages = event.data.messages;

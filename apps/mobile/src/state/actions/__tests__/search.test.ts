@@ -34,7 +34,10 @@ it('should search local messages once after typing rests', () => {
   app.search.type('device');
   jest.advanceTimersByTime(SEARCH_PAUSE_MS);
   expect(app.sent.map((s) => s.command)).toEqual([
-    { type: 'SearchMessages', data: { account: ADA, term: 'device' } },
+    {
+      type: 'SearchMessages',
+      data: { account: ADA, term: 'device', scope: { rooms: [], senders: [] } },
+    },
   ]);
 });
 

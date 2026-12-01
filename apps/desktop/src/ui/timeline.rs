@@ -354,28 +354,40 @@ impl Row {
 }
 
 type Plan = Rc<Vec<(String, Row)>>;
+/// Where a plan has "New" dividers: a fading one and the current, at most.
+type Markers = Rc<[usize]>;
+/// A view's cached plan: the timeline and revision it is of, the rows and their "New" dividers.
+type CachedPlan = (AccountId, TimelineKey, u64, Plan, Markers);
 
 thread_local! {
-    /// Each timeline view's last plan, by view key, with the timeline and revision it is of.
-    static PLANS: std::cell::RefCell<HashMap<String, (AccountId, TimelineKey, u64, Plan)>> =
+    /// Each timeline view's last plan, by view key, with the timeline and revision it is of and
+    /// where its "New" dividers are.
+    static PLANS: std::cell::RefCell<HashMap<String, CachedPlan>> =
         std::cell::RefCell::new(HashMap::new());
 }
 
 /// The plan of a timeline, made again only when it changed since the view last planned it.
-fn cached_plan(view_key: &str, cx: &Context<'_>, timeline: Option<&RoomTimeline>, revision: u64) -> Plan {
+fn cached_plan(view_key: &str, cx: &Context<'_>, timeline: Option<&RoomTimeline>, revision: u64) -> (Plan, Markers) {
     PLANS.with(|plans| {
         let mut plans = plans.borrow_mut();
         if revision != 0
-            && let Some((account, key, planned, plan)) = plans.get(view_key)
+            && let Some((account, key, planned, plan, markers)) = plans.get(view_key)
             && account == cx.account
             && key == cx.key
             && *planned == revision
         {
-            return Rc::clone(plan);
+            return (Rc::clone(plan), Rc::clone(markers));
         }
         let plan = Rc::new(plan(cx, timeline));
-        plans.insert(view_key.to_owned(), (cx.account.clone(), cx.key.clone(), revision, Rc::clone(&plan)));
-        plan
+        let markers: Markers = plan
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, row))| matches!(row, Row::ReadMarker(_)))
+            .map(|(at, _)| at)
+            .collect();
+        let entry = (cx.account.clone(), cx.key.clone(), revision, Rc::clone(&plan), Rc::clone(&markers));
+        plans.insert(view_key.to_owned(), entry);
+        (plan, markers)
     })
 }
 
@@ -585,9 +597,12 @@ pub fn timeline(
     // The plan leaves out people the user ignores: it is made again when that list changes too.
     // Everyone left out as ignored (shown, saved or being saved): the rows change with them.
     let version = plan_version(revision, cx.data.ignores_fingerprint());
-    let plan = cached_plan(view_key, cx, timeline, version);
+    let (plan, markers) = cached_plan(view_key, cx, timeline, version);
     let (keys, shown) = (Rc::clone(&plan), Rc::clone(&plan));
     let (account, key, palette) = (cx.account.clone(), cx.key.clone(), *p);
+    // The room's timeline (the one that reports reaching its bottom) drives the jump to
+    // newest button.
+    let watch = at_bottom.is_some();
     let (seen_account, seen_key) = (account.clone(), key.clone());
     let frame_width = rune::memo::layout_with(&format!("{view_key}-frame"), |frame| frame[2]);
     let reader_faces = match frame_width {
@@ -639,11 +654,19 @@ pub fn timeline(
                     let item = timeline.entries.get(*entry)?.message()?;
                     (!item.pending && !item.event_id.starts_with("local:")).then(|| item.event_id.clone())
                 });
+                // A "New" divider below what shows, where the jump to newest button goes first.
+                let unread = markers.iter().filter(|&&at| at >= rows.end).find_map(|&at| match shown.get(at) {
+                    Some((key, Row::ReadMarker(id))) if timeline.read_marker_opacity(id) >= 1.0 => Some(key.clone()),
+                    _ => None,
+                });
                 // Where reading got to is bookkeeping for read receipts: no view shows it.
                 if let Some(event_id) = last_message {
                     s.read_position_shown(&seen_account, &seen_key, event_id);
                 }
                 changed |= s.read_marker_visible(&seen_account, &seen_key, marker);
+                if watch {
+                    changed |= s.newest_jump.rows_shown(unread);
+                }
             }
             let near = rows.start.saturating_sub(SHOWN_MARGIN)..(rows.end + SHOWN_MARGIN).min(shown.len());
             let entries = shown.get(near).unwrap_or_default().iter().filter_map(|(_, row)| row.entries());
@@ -658,6 +681,7 @@ pub fn timeline(
     if revision != 0 {
         list = list.virtual_rows_version(version);
     }
+
     let flag = Arc::clone(near_top);
     let bottom = at_bottom.map(Arc::clone);
     // Short timelines sit at the bottom, by the composer, as in chat apps: the frame takes the
@@ -680,6 +704,11 @@ pub fn timeline(
             }
         })
         .child(list);
+    // More than a screen above the bottom, the jump to newest button shows. Only a change to
+    // the button runs the view.
+    if watch {
+        viewport = viewport.on_far_from_bottom_if(0.0, None, |s: &mut State, far| s.newest_jump.far_from_bottom(far));
+    }
     // History lands whole, in this timeline only, and the viewport with it: a short timeline's
     // viewport easing taller would uncover the rows from the bottom. News elsewhere in the
     // window keeps its motion.

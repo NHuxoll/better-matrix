@@ -485,7 +485,7 @@ mod tests {
         signed_in(&mut s, ADA, &["!lab:example.org"]);
         s.search.field = rune::TextEdit::new("!lab:example.org");
         s.open_typed_link("!lab:example.org");
-        assert_eq!((s.active_room_id(), s.search.query()), (Some("!lab:example.org"), ""));
+        assert_eq!((s.active_room_id(), s.search.query().as_str()), (Some("!lab:example.org"), ""));
     }
 
     #[test]
@@ -494,7 +494,7 @@ mod tests {
         signed_in(&mut s, ADA, &[]);
         s.search.field = rune::TextEdit::new("rust");
         s.open_typed_link("rust");
-        assert_eq!((s.modal.is_none(), s.search.query()), (true, "rust"));
+        assert_eq!((s.modal.is_none(), s.search.query().as_str()), (true, "rust"));
     }
 
     #[test]

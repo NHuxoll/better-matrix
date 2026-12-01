@@ -458,6 +458,7 @@ pub fn new_chat_panel(s: &State, account: &AccountData, p: &Palette) -> El {
     // The user's own notes come first: before anything is typed, for their name, and for the
     // user's own ID, which the people found leave out.
     let typed = s.chat_search.query();
+    let typed = typed.as_str();
     if typed.is_empty()
         || typed.eq_ignore_ascii_case(me)
         || matrix_core::search::fuzzy_match(t!("note_to_self.name"), typed).is_some()

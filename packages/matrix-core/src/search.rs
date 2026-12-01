@@ -32,6 +32,32 @@ pub struct MessageHit {
     pub highlights: Vec<usize>,
 }
 
+/// Where a message search looks: only the messages of these rooms, and only those these people
+/// sent. An empty list leaves that side open: the default searches every joined room.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(serde::Serialize, serde::Deserialize, ts_rs::TS))]
+pub struct MessageScope {
+    /// Room IDs; any of them.
+    pub rooms: Vec<String>,
+    /// User IDs of the senders; any of them.
+    pub senders: Vec<String>,
+}
+
+impl MessageScope {
+    /// One room's messages.
+    pub fn room(room_id: impl Into<String>) -> Self {
+        Self { rooms: vec![room_id.into()], senders: Vec::new() }
+    }
+
+    fn holds_room(&self, room_id: &str) -> bool {
+        self.rooms.is_empty() || self.rooms.iter().any(|room| room == room_id)
+    }
+
+    fn holds_sender(&self, sender: &str) -> bool {
+        self.senders.is_empty() || self.senders.iter().any(|person| person == sender)
+    }
+}
+
 /// A fuzzy match: character positions and a rank (smaller is better).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FuzzyMatch {
@@ -102,49 +128,36 @@ fn fold(c: char) -> impl Iterator<Item = char> {
 const SEARCHED_TYPES: [&str; 4] = ["m.room.message", "m.sticker", "org.matrix.msc3381.poll.start", "m.room.redaction"];
 
 impl Account {
-    /// Search only joined rooms' locally stored, decrypted history; never fetch or paginate.
-    /// Reads the SDK's encrypted-at-rest cache, including closed rooms and thread-only events.
-    /// Results are bounded, ranked by local interaction frequency, then match quality and recency.
-    pub async fn search_messages(&self, term: &str, usage: &SearchUsage) -> Result<Vec<MessageHit>, Error> {
-        self.search_messages_in(term, usage, None).await
-    }
-
-    pub(crate) async fn search_messages_in(
+    /// Search only joined rooms' locally stored, decrypted history within `scope`; never fetch
+    /// or paginate. Reads the SDK's encrypted-at-rest cache, including closed rooms and
+    /// thread-only events. Results are bounded, ranked by local interaction frequency, then
+    /// match quality and recency.
+    pub async fn search_messages(
         &self,
         term: &str,
+        scope: &MessageScope,
         usage: &SearchUsage,
-        only_room: Option<&str>,
     ) -> Result<Vec<MessageHit>, Error> {
         if term.trim().is_empty() {
             return Ok(Vec::new());
         }
         let mut found = Vec::new();
         for room in self.client().joined_rooms() {
-            if room.is_space() || only_room.is_some_and(|id| id != room.room_id().as_str()) {
+            if room.is_space() || !scope.holds_room(room.room_id().as_str()) {
                 continue;
             }
-            let events = {
-                let lock = self.client().event_cache_store().lock().await.map_err(|e| Error::Account(e.to_string()))?;
-                // Reading persistent events doesn't rely on the in-memory cache's generation.
-                let (MappedCrossProcessLockState::Clean(store) | MappedCrossProcessLockState::Dirty(store)) = lock;
-                // Only the types search reads (the store indexes them): reactions, state and
-                // undecrypted events are most of a room's history.
-                let mut events = Vec::new();
-                for kind in SEARCHED_TYPES {
-                    let found = store
-                        .get_room_events(room.room_id(), Some(kind), None)
-                        .await
-                        .map_err(|e| Error::Account(e.to_string()))?;
-                    events.extend(found);
-                }
-                events
-            };
+            let events = self.stored_events(room.room_id()).await?;
             let query = term.to_owned();
             let room_id = room.room_id().to_string();
+            let senders = scope.clone();
             // Parsing and fuzzy matching a large history must not occupy a runtime worker.
-            let hits = tokio::task::spawn_blocking(move || search_events(&room_id, &events, &query))
-                .await
-                .map_err(|e| Error::Account(e.to_string()))?;
+            let hits = tokio::task::spawn_blocking(move || {
+                let mut hits = search_events(&room_id, &events, &query);
+                hits.retain(|(_, hit)| senders.holds_sender(&hit.sender));
+                hits
+            })
+            .await
+            .map_err(|e| Error::Account(e.to_string()))?;
             found.extend(hits);
             found.sort_by(|(a, x), (b, y)| {
                 usage
@@ -158,6 +171,22 @@ impl Account {
             found.truncate(30);
         }
         Ok(found.into_iter().map(|(_, hit)| hit).collect())
+    }
+
+    /// A room's stored events of the types search reads.
+    async fn stored_events(&self, room_id: &matrix_sdk::ruma::RoomId) -> Result<Vec<TimelineEvent>, Error> {
+        let lock = self.client().event_cache_store().lock().await.map_err(|e| Error::Account(e.to_string()))?;
+        // Reading persistent events doesn't rely on the in-memory cache's generation.
+        let (MappedCrossProcessLockState::Clean(store) | MappedCrossProcessLockState::Dirty(store)) = lock;
+        // Only the types search reads (the store indexes them): reactions, state and
+        // undecrypted events are most of a room's history.
+        let mut events = Vec::new();
+        for kind in SEARCHED_TYPES {
+            let found =
+                store.get_room_events(room_id, Some(kind), None).await.map_err(|e| Error::Account(e.to_string()))?;
+            events.extend(found);
+        }
+        Ok(events)
     }
 }
 

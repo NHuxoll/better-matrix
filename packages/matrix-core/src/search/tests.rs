@@ -97,7 +97,7 @@ async fn search_should_read_closed_rooms_from_the_store_without_a_request() {
         lock.as_clean().unwrap().save_event(&room, event(message("$stored", "hello device"))).await.unwrap();
     }
     drop(server);
-    let hits = account.search_messages("device", &SearchUsage::default()).await.unwrap();
+    let hits = account.search_messages("device", &MessageScope::default(), &SearchUsage::default()).await.unwrap();
     assert_eq!(hits.iter().map(|h| h.event_id.as_str()).collect::<Vec<_>>(), ["$stored"]);
 }
 
@@ -119,7 +119,9 @@ async fn a_stored_redaction_should_hide_a_stored_message_from_search() {
             "origin_server_ts":101, "content":{"redacts":"$secret"}});
         store.save_event(&room, event(redaction)).await.unwrap();
     }
-    assert!(account.search_messages("device", &SearchUsage::default()).await.unwrap().is_empty());
+    assert!(
+        account.search_messages("device", &MessageScope::default(), &SearchUsage::default()).await.unwrap().is_empty()
+    );
 }
 
 #[test]
@@ -156,7 +158,7 @@ async fn local_search_should_bound_results_and_put_newer_equal_matches_first() {
             store.save_event(&room, event(value)).await.unwrap();
         }
     }
-    let hits = account.search_messages("device", &SearchUsage::default()).await.unwrap();
+    let hits = account.search_messages("device", &MessageScope::default(), &SearchUsage::default()).await.unwrap();
     assert_eq!((hits.len(), hits[0].event_id.as_str()), (30, "$stored-39"));
 }
 
@@ -180,5 +182,36 @@ async fn frequent_senders_should_be_ranked_before_newer_equal_message_matches() 
         store.save_event(&room, event(message("$new", "hello device"))).await.unwrap();
     }
     let usage = SearchUsage { people: BTreeMap::from([("@grace:example.org".into(), 10)]), ..SearchUsage::default() };
-    assert_eq!(account.search_messages("device", &usage).await.unwrap()[0].event_id, "$frequent");
+    assert_eq!(
+        account.search_messages("device", &MessageScope::default(), &usage).await.unwrap()[0].event_id,
+        "$frequent"
+    );
+}
+
+#[tokio::test]
+async fn a_scoped_search_should_find_only_the_chosen_rooms_and_senders() {
+    let server = crate::test_server::Server::new(crate::test_server::thread_response);
+    let account = Account::for_test(&server.url()).await;
+    account
+        .client()
+        .sync_once(matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::ZERO))
+        .await
+        .unwrap();
+    let room = RoomId::parse("!room:example.org").unwrap();
+    {
+        let lock = account.client().event_cache_store().lock().await.unwrap();
+        let store = lock.as_clean().unwrap();
+        let mut grace = message("$grace", "hello device");
+        grace["sender"] = json!("@grace:example.org");
+        store.save_event(&room, event(grace)).await.unwrap();
+        store.save_event(&room, event(message("$ada", "hello device"))).await.unwrap();
+    }
+    let ids = |hits: Vec<MessageHit>| hits.into_iter().map(|hit| hit.event_id).collect::<Vec<_>>();
+    let from_grace = MessageScope { rooms: Vec::new(), senders: vec!["@grace:example.org".into()] };
+    let found = account.search_messages("device", &from_grace, &SearchUsage::default()).await.unwrap();
+    assert_eq!(ids(found), ["$grace"]);
+    let elsewhere = MessageScope::room("!elsewhere:example.org");
+    assert!(account.search_messages("device", &elsewhere, &SearchUsage::default()).await.unwrap().is_empty());
+    let here = MessageScope::room("!room:example.org");
+    assert_eq!(account.search_messages("device", &here, &SearchUsage::default()).await.unwrap().len(), 2);
 }
