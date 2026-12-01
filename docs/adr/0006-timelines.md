@@ -360,7 +360,9 @@ see who is typing there.
 - **Jump to newest** (desktop, room timeline): a pill over the timeline's top once it is
   scrolled more than a screen above its end, hidden at or near the bottom
   (`state::newest::NewestJump`). While the "New" divider lies below what shows it reads "Jump
-  to unread" and lands the divider under itself (`Tx::scroll_key_to`); pressed again it glides to
+  to unread" and lands the divider under itself (`Tx::scroll_key_to`); once the divider was
+  reached (it fades), the first new message it stood above takes its place until the read boundary
+  moves on (`RoomTimeline::reached_new`); pressed again it glides to
   the bottom (`Tx::scroll_to_bottom`), where the viewport follows new messages again. Its cross
   hides it until the timeline is back near its bottom. The distance comes from Rune's
   `on_far_from_bottom_if` (more than the viewport's height above the bottom), which reports only

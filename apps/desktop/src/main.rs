@@ -1314,6 +1314,28 @@ mod tests {
     }
 
     #[test]
+    fn above_a_new_line_already_reached_the_button_should_go_to_the_first_new_message() {
+        let mut rt = runtime(|s| history_with_new_line(s, 80, 80));
+        rt.settle_all();
+        // The divider was reached: it fades, and the first new message stays where to go first.
+        rt.update(|s, _| {
+            let account = matrix_core::AccountId::new(demo::ADA);
+            let key = matrix_core::TimelineKey::room(demo::DEMO_THREAD.0);
+            let timeline = s.accounts.timeline_mut(&account, &key).expect("the room's timeline");
+            assert!(timeline.see_read_marker("new-marker"));
+        });
+        rt.update(|_, tx| tx.scroll_to_instant("timeline", 0.0, 0.0));
+        frames(&mut rt, 60);
+        assert_eq!(rt.state.newest_jump.button, state::JumpButton::Unread("msg-unread-0".into()));
+        press(&mut rt, "jump-newest");
+        frames(&mut rt, 60);
+        let viewport = rt.presented("timeline").expect("the timeline").0;
+        let first = rt.presented("msg-unread-0").expect("the first new message on screen").0;
+        assert!(first[1] >= viewport[1] && first[1] < viewport[1] + viewport[3] / 2.0, "{first:?} in {viewport:?}");
+        assert_eq!(rt.state.newest_jump.button, state::JumpButton::Newest);
+    }
+
+    #[test]
     fn closing_the_button_should_hide_it_until_the_bottom_is_reached() {
         let mut rt = runtime(demo::stress);
         rt.settle_all();

@@ -383,6 +383,12 @@ impl RoomTimeline {
         )
     }
 
+    /// The first entry after the "New" marker the user has already reached (the marker fades
+    /// then), until the read boundary moves on.
+    pub fn reached_new(&self) -> Option<&str> {
+        self.seen_read_marker.as_deref()
+    }
+
     pub fn read_marker_seen(&self, id: &str) -> bool {
         self.read_marker_hidden
             || self.read_marker_boundary(id).is_some_and(|boundary| self.seen_read_marker.as_deref() == Some(boundary))

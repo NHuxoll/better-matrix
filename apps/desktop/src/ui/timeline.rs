@@ -654,11 +654,26 @@ pub fn timeline(
                     let item = timeline.entries.get(*entry)?.message()?;
                     (!item.pending && !item.event_id.starts_with("local:")).then(|| item.event_id.clone())
                 });
-                // A "New" divider below what shows, where the jump to newest button goes first.
-                let unread = markers.iter().filter(|&&at| at >= rows.end).find_map(|&at| match shown.get(at) {
-                    Some((key, Row::ReadMarker(id))) if timeline.read_marker_opacity(id) >= 1.0 => Some(key.clone()),
-                    _ => None,
-                });
+                // Where the jump to newest button goes first: a "New" divider below what shows, or,
+                // once the divider was reached and faded, the first new message it stood above.
+                let divider = || {
+                    markers.iter().filter(|&&at| at >= rows.end).find_map(|&at| match shown.get(at) {
+                        Some((key, Row::ReadMarker(id))) if timeline.read_marker_opacity(id) >= 1.0 => {
+                            Some(key.clone())
+                        }
+                        _ => None,
+                    })
+                };
+                let first_new = || {
+                    let entry =
+                        timeline.entries.iter().position(|entry| Some(entry.id.as_str()) == timeline.reached_new())?;
+                    let below = shown.get(rows.end..)?;
+                    below
+                        .iter()
+                        .find(|(_, row)| row.entries().is_some_and(|run| run.contains(&entry)))
+                        .map(|(key, _)| key.clone())
+                };
+                let unread = if watch { divider().or_else(first_new) } else { None };
                 // Where reading got to is bookkeeping for read receipts: no view shows it.
                 if let Some(event_id) = last_message {
                     s.read_position_shown(&seen_account, &seen_key, event_id);
