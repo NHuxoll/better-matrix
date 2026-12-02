@@ -258,10 +258,17 @@ fn language(info: &str) -> String {
 /// assert_eq!(html_as_typed("![cat](https://x.org/c.png)"), "\\![cat](https://x.org/c.png)");
 /// ```
 pub fn html_as_typed(text: &str) -> std::borrow::Cow<'_, str> {
-    let addressed = addresses_as_typed(text);
-    match markup_as_typed(&addressed, true) {
-        std::borrow::Cow::Borrowed(_) => addressed,
-        std::borrow::Cow::Owned(escaped) => std::borrow::Cow::Owned(escaped),
+    as_typed(text, true)
+}
+
+/// `text` with its raw HTML, then its bare web addresses, as typed, and with `images`, its
+/// images as links. Markup goes first: an address an HTML block held is Markdown's once the
+/// block is escaped (`<div>` above `https://x.org/__init__`).
+fn as_typed(text: &str, images: bool) -> std::borrow::Cow<'_, str> {
+    let marked = markup_as_typed(text, images);
+    match addresses_as_typed(&marked) {
+        std::borrow::Cow::Borrowed(_) => marked,
+        std::borrow::Cow::Owned(addressed) => std::borrow::Cow::Owned(addressed),
     }
 }
 
@@ -418,6 +425,11 @@ fn markup_edits(text: &str, images: bool, all: bool) -> Vec<(Range<usize>, Strin
                         }
                         written.push(c);
                     }
+                }
+            }
+            Event::SoftBreak | Event::HardBreak if image.is_some() => {
+                if let Some((_, written)) = &mut image {
+                    written.push_str(if event == Event::HardBreak { "\\\n" } else { "\n" });
                 }
             }
             Event::Start(Tag::HtmlBlock) => block = Some((false, false)),
@@ -697,9 +709,8 @@ pub fn html(text: &str) -> String {
 /// `text` as Matrix HTML, and whether it used Markdown. Tables keep their head (`<thead>`) and
 /// body; a task list's boxes show as ☐ and ☑, which Matrix HTML has no element for.
 fn render(text: &str) -> (String, bool) {
-    // Raw HTML shows as typed, as the timeline shows it (`html_as_typed`).
-    let addressed = addresses_as_typed(text);
-    let text = &markup_as_typed(&addressed, false);
+    // Raw HTML and addresses show as typed, as the timeline shows them (`html_as_typed`).
+    let text = &as_typed(text, false);
     let mut html = String::new();
     let mut formatted = false;
     // Whether the table cells being written head their table, and where the code block being
@@ -939,6 +950,25 @@ mod tests {
         assert_eq!(
             html_as_typed("[![<https://x.org/foo>](https://x.org/i)](https://x.org/)"),
             "[https\\:\\/\\/x\\.org\\/foo](https://x.org/)"
+        );
+    }
+
+    #[test]
+    fn an_address_after_a_typed_html_line_should_stay_as_typed() {
+        let text = "<div>\nhttps://x.org/src/__tests__/file?a=1&copy=2\n**done**";
+        let html = to_html(text).unwrap_or_default();
+        assert!(html.contains("https://x.org/src/__tests__/file?a=1&amp;copy=2"), "{html}");
+        assert!(html.contains("<strong>done</strong>"), "{html}");
+        assert!(html_as_typed(text).contains("https://x.org/src/\\_\\_tests\\_\\_/file?a=1\\&copy=2"));
+        let done = text.find("**done**").unwrap_or_default();
+        assert!(styles(text).iter().all(|styled| styled.range.start >= done || styled.style != Style::Strong));
+    }
+
+    #[test]
+    fn a_linked_images_words_should_keep_their_line_breaks() {
+        assert_eq!(
+            html_as_typed("[![overview\nchart](https://x.org/i)](https://x.org/)"),
+            "[overview\nchart](https://x.org/)"
         );
     }
 

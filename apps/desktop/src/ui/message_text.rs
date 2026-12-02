@@ -343,16 +343,20 @@ fn mention_look(url: &str, me: &str, p: &Palette) -> Option<(Span, rune::LinkPai
     Some((Span::new(0, 0).bg(bg, 2.0).color(fg), rune::LinkPaint::new().bg(bg.alpha(bg.a * 0.8))))
 }
 
-/// Whether a link in a message may be opened: a web or mail address, or a permalink.
 /// Where a link leads, if it may lead anywhere ([`openable`]): an email address in angle
-/// brackets (`<ada@x.org>`) reaches the link as the bare address.
+/// brackets (`<ada@x.org>`) reaches the link as the bare mailbox.
 fn link_target(url: &str) -> Option<std::borrow::Cow<'_, str>> {
-    if !url.contains(':') && url.contains('@') {
+    let mailbox = url
+        .split_once('@')
+        .is_some_and(|(name, domain)| !name.is_empty() && !domain.is_empty() && !domain.contains('@'))
+        && !url.contains(|c: char| matches!(c, ':' | '/' | '?' | '#') || c.is_whitespace());
+    if mailbox {
         return Some(format!("mailto:{url}").into());
     }
     openable(url).then_some(url.into())
 }
 
+/// Whether a link in a message may be opened: a web or mail address, or a permalink.
 fn openable(url: &str) -> bool {
     let scheme = url.split_once(':').map(|(scheme, _)| scheme.to_ascii_lowercase());
     matches!(scheme.as_deref(), Some("http" | "https" | "mailto")) || matrix_core::Permalink::is_permalink(url)
@@ -848,6 +852,8 @@ mod tests {
         assert_eq!(link_target("ada@x.org").as_deref(), Some("mailto:ada@x.org"));
         assert_eq!(link_target("https://x.org/@ada").as_deref(), Some("https://x.org/@ada"));
         assert_eq!(link_target("better-matrix:spoiler/$e/0"), None);
+        assert_eq!(link_target("//example.org/@ada"), None);
+        assert_eq!(link_target("/team/@ada"), None);
     }
 
     #[test]
