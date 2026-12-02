@@ -220,8 +220,7 @@ pub fn fences(text: &str) -> Vec<Fence> {
     let mut fences = Vec::new();
     // The block being read: where it starts and ends, and where its code ends so far.
     let mut open: Option<(Range<usize>, usize)> = None;
-    // The quotes and list items the text is in at this point, innermost last: whether each is a
-    // quote.
+    // The quotes and list items the text is in at this point: whether each is a quote.
     let mut containers: Vec<bool> = Vec::new();
     for (event, range) in Parser::new_ext(text, OPTIONS).into_offset_iter() {
         match event {
@@ -246,17 +245,19 @@ pub fn fences(text: &str) -> Vec<Fence> {
                 // code) nor a blank line it runs out on.
                 let mark = source.trim_start().chars().next().unwrap_or('`');
                 let fenced = text[last_start..block.start + source.len()].contains(mark);
-                // What follows is blank, and in a quote's fence each blank line a quote's: a line
-                // without its `>` is outside the quote, and so the fence.
+                // What follows is blank, and in a quote's fence each line (a last empty one too)
+                // a blank line of each of its quotes: one with fewer `>`s is past a quote's end,
+                // and so the fence's.
                 let rest = &text[block.start + source.len()..];
-                let quoted = containers.last().copied().unwrap_or(false);
-                let in_quote = |line: &str| {
+                let quotes = containers.iter().filter(|quote| **quote).count();
+                let in_quotes = |line: &str| {
                     line.trim_start().starts_with('>')
+                        && line.matches('>').count() >= quotes
                         && line.trim_matches(|c: char| c == '>' || c.is_whitespace()).is_empty()
                 };
-                let runs_on = match quoted {
-                    true => rest.strip_prefix('\n').unwrap_or(rest).lines().all(in_quote),
-                    false => rest.trim().is_empty(),
+                let runs_on = match quotes {
+                    0 => rest.trim().is_empty(),
+                    _ => rest.strip_prefix('\n').is_none_or(|rest| rest.split('\n').all(in_quotes)),
                 };
                 let close = match last > first && code <= last_start && fenced {
                     true => Some(last),
@@ -927,6 +928,13 @@ mod tests {
     #[test]
     fn a_blank_line_after_a_quoted_fence_should_be_outside_it() {
         assert_eq!(super::fences("> ```\n> x\n\n"), [super::Fence { open: 0, close: Some(2) }]);
+    }
+
+    #[test]
+    fn a_last_line_without_its_quotes_should_be_past_a_quoted_fence() {
+        for text in ["> ```\n> x\n", "> > ```\n> > x\n> ", "> - ```\n>   x\n\n"] {
+            assert_eq!(super::fences(text), [super::Fence { open: 0, close: Some(2) }], "{text:?}");
+        }
     }
 
     #[test]

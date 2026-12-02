@@ -9181,3 +9181,21 @@ fn a_markdown_paste_should_drop_carriage_returns() {
     assert!(s.paste_into_composer(ComposerTarget::Room, &content));
     assert_eq!(s.composer.edit.text, "**a**\n- b\n");
 }
+
+#[test]
+fn a_copied_draft_with_toolbar_formatting_should_paste_with_it() {
+    let (mut s, _) = state();
+    s.composer.edit.insert("hello **world**");
+    s.composer.edit.set_selection(0, 5);
+    s.composer.format(crate::state::Format::Bold);
+    let html = s.composer.edit.to_html();
+    let sent = |s: &mut State| match s.composer.take_outgoing(crate::state::Emoticons::AsEmoji).1.as_slice() {
+        [Outgoing::Text { html, .. }] => html.clone().unwrap_or_default(),
+        _ => String::new(),
+    };
+    let before = sent(&mut s);
+    let content = rune::clipboard::ClipboardContent::new("hello **world**").with_html(&html);
+    assert!(!s.paste_into_composer(ComposerTarget::Room, &content), "the editor pastes the formatting");
+    s.composer.edit.paste_html(&html, "hello **world**");
+    assert_eq!(sent(&mut s), before);
+}

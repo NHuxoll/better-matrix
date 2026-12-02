@@ -628,38 +628,43 @@ fn line_syntax<'a>(edit: &'a TextEdit, lines: &[rune::ParagraphInfo], source: &S
 /// as it goes outside its pieces), and each line of a code block made with the toolbar as
 /// letters, since it goes in a fence of its own.
 fn markdown_source(edit: &TextEdit) -> String {
+    use matrix_core::markdown::Style;
     let mut masked = edit.text.clone();
-    let code = edit.paragraphs().into_iter().filter(|line| line.block == Block::Code).map(|line| (line.range, 'x'));
-    let inline = edit.marks().iter().filter(|mark| mark.mark == Mark::Code).map(|mark| (mark.range(), ','));
-    let pills = edit.pills().map(|(range, _)| (range, ','));
+    let code =
+        edit.paragraphs().into_iter().filter(|line| line.block == Block::Code).map(|line| (line.range, 'x', false));
+    let inline = edit.marks().iter().filter(|mark| mark.mark == Mark::Code).map(|mark| (mark.range(), ',', true));
+    // A pill goes as one piece, the blank space at its edges and all.
+    let pills = edit.pills().map(|(range, _)| (range, ',', false));
     mask(&mut masked, code.chain(inline).chain(pills));
     let links: Vec<Range<usize>> =
         edit.marks().iter().filter(|mark| matches!(mark.mark, Mark::Link(_))).map(rune::MarkRange::range).collect();
     if !links.is_empty() {
-        // A link typed as Markdown under a toolbar link stays one: the toolbar's keeps out of it.
+        // A link or code typed as Markdown under a toolbar link stays one: the toolbar's keeps
+        // out of it.
         let mut typed: Vec<Range<usize>> = matrix_core::markdown::styles(&masked)
             .into_iter()
-            .filter(|styled| styled.style == matrix_core::markdown::Style::Link)
+            .filter(|styled| matches!(styled.style, Style::Link | Style::Code))
             .map(|styled| styled.range)
             .collect();
         typed.sort_unstable_by_key(|range| range.start);
         let words = links.into_iter().flat_map(|link| without(link, &typed));
-        mask(&mut masked, words.map(|range| (range, ',')));
+        mask(&mut masked, words.map(|range| (range, ',', true)));
     }
     masked
 }
 
 /// Writes each of `stretches` over `text` at the same length, line by line (a line break stays
-/// one): a code block's line (`x`) all letters, else its words as a punctuation-bounded piece
-/// (`,`), the blank space at its edges as typed, since it goes outside the piece's tags.
-fn mask(text: &mut String, stretches: impl Iterator<Item = (Range<usize>, char)>) {
-    for (range, edge) in stretches {
+/// one), as `x`s between two of its `edge`: a code block's line all letters (`x`), a pill and the
+/// toolbar's code or a link's words as a punctuation-bounded piece (`,`). Where it keeps its
+/// blank edges (code, a link), they stay as typed, since they go outside the piece's tags.
+fn mask(text: &mut String, stretches: impl Iterator<Item = (Range<usize>, char, bool)>) {
+    for (range, edge, keeps_edges) in stretches {
         let fill: Vec<String> = text[range.clone()]
             .split('\n')
             .map(|part| {
-                let (lead, words, trail) = match edge {
-                    'x' => ("", part, ""),
-                    _ => {
+                let (lead, words, trail) = match keeps_edges {
+                    false => ("", part, ""),
+                    true => {
                         let (start, words) = (part.len() - part.trim_start().len(), part.trim());
                         (&part[..start], words, &part[start + words.len()..])
                     }
@@ -2520,6 +2525,28 @@ let x = 1;</code></pre><p>done</p>"#;
     fn toolbar_bold_and_code_on_an_intraword_stretch_should_go_as_previewed() {
         let c = formatted("a**foo**", &[(3..6, Format::Code), (3..6, Format::Bold)]);
         assert_eq!(html_sent(c).matches("<strong>").count(), 1);
+    }
+
+    #[test]
+    fn a_toolbar_link_starting_in_typed_code_should_keep_out_of_it() {
+        let mut c = composer("run `make` now");
+        c.edit.set_selection(5, 14);
+        c.edit.set_link(Some("https://x.org"));
+        let html = html_sent(c);
+        assert!(html.contains("<code>make</code>") && !html.contains('\\'), "{html}");
+    }
+
+    #[test]
+    fn a_spoiler_with_blank_edges_should_preview_as_it_sends() {
+        let mut c = composer("-");
+        c.edit.set_selection(1, 1);
+        c.edit.insert_pill("spoiler", " title");
+        let previewed = markdown_styles(&c.edit);
+        assert!(
+            !previewed
+                .iter()
+                .any(|styled| styled.style == matrix_core::markdown::Style::Marker && styled.range.start == 0)
+        );
     }
 
     #[test]

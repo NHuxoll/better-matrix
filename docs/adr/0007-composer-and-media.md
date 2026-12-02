@@ -51,13 +51,15 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     before an item's first words start its content there, so what's under it is indented as far),
     a toolbar code block's line in a typed fence (its own `>`s and indent read as typed) goes as a
     line of that fence, a fence
-    still open runs to the end (a blank last line doesn't close it; in a quote, a line without its
-    `>` is past the quote's end, and so the fence's), and `/plain` sends everything
+    still open runs to the end (a blank last line doesn't close it; in a quote, a line with fewer
+    `>`s than the fence's quotes is past a quote's end, and so the fence's), and `/plain` sends
+    everything
     as typed, with its words escaped as HTML so no client, this
     one included, reads Markdown in them. Typed HTML is escaped before addresses, so an address
     below a `<div>` line still goes as typed. Toolbar inline code and a toolbar link's words
     read nothing as Markdown (`__init__` keeps its underscores, as does a link pasted as
-    `__init__.py`), except a link typed as Markdown under a toolbar link, which stays one. Typed
+    `__init__.py`), except a link or code typed as Markdown under a toolbar link, which stays one.
+    Typed
     HTML's tags are escaped a pass at a time, so code an
     HTML block held keeps its `<`; past 16 passes, every `<` still read as markup is escaped.
   - What one send carries goes in order: the words, then each attachment. Each is its own
@@ -87,7 +89,9 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     of backticks in its code. An edit counts as unchanged when its field is as it opened (text and
     formatting), so opening a message and sending it as it was sends no edit.
   - **Pasting** text that is Markdown (`markdown::is_formatted`) puts it in as written (line
-    breaks folded to `\n`), not the HTML an editor or page puts beside it: that would lose what a
+    breaks folded to `\n`), unless its HTML holds the very same words with formatting besides (a
+    draft copied from a composer: toolbar bold beside typed `**`), not the HTML an editor or page
+    puts beside it: that would lose what a
     field can't hold (a table).
     A paste holding the app's own pills, or into a code block, pastes as before, as does one
     whose HTML holds inline code or a link (the composer's own `<code>__init__</code>`, a link
