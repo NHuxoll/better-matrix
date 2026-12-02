@@ -618,6 +618,8 @@ fn typed_styles(text: &str) -> Vec<Styled> {
         match event {
             Event::Start(Tag::Table(_)) => {
                 if tables == 0 {
+                    // It shows as typed, pipes and all: none of it is a frame's syntax.
+                    words.push(range.clone());
                     styled.push(Styled { range, style: Style::Table });
                 }
                 tables += 1;
@@ -900,6 +902,14 @@ fn escape(text: &str, html: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::{Style, Styled, html_as_typed, is_formatted, styles, to_html};
+
+    #[test]
+    fn a_table_in_a_quote_should_show_its_cells_as_typed() {
+        let text = "> | a |\n> | - |";
+        let cell = text.find('a').unwrap_or_default();
+        let marked = styles(text).into_iter().filter(|styled| styled.style == Style::Marker);
+        assert!(!marked.into_iter().any(|styled| styled.range.contains(&cell)));
+    }
 
     fn styled(text: &str, style: Style) -> Vec<&str> {
         styles(text).into_iter().filter(|s| s.style == style).map(|s| &text[s.range]).collect()

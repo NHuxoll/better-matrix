@@ -29,7 +29,10 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     formatting keeps out of typed code, tables and Markdown's syntax, goes around an element
     whose words it covers (italic over `A**bold**B`), breaks where Markdown's other elements do
     so the tags nest, a toolbar link keeps out of typed links, and toolbar code keeps out of
-    pills (a spoiler's words never show in code). The Markdown is read with each pill as the
+    pills (a spoiler's words never show in code). A formatting placeholder's ends read to
+    Markdown as the characters beside it would (`composer::piece_mark`: as a letter beside a
+    letter or digit, else as punctuation), so `un**` before one still opens bold. The Markdown is
+    read with each pill as the
     punctuation it goes as, so a pill's words never count as syntax; a pill that lands in a
     link's address, in a link or in code goes as its words (a spoiler as its fallback), and a
     toolbar link keeps out of pills, as links don't nest. A typed escape (`\*`) makes HTML too,
@@ -43,7 +46,9 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     blank lines at a fence's edges go (HTML readers drop a code block's first line break), a toolbar
     list item's marker goes on its first line with words (an item blank throughout goes nowhere),
     indents go as typed after the toolbar's `> ` and list markers, so Markdown reads them as it
-    would anywhere (four spaces past an item's marker are code, as the preview shows), a fence
+    would anywhere (four spaces past an item's marker are code, as the preview shows; one to three
+    before an item's first words start its content there, so what's under it is indented as far),
+    a toolbar code block's line in a typed fence goes as a line of that fence, a fence
     still open runs to the end (a blank last line doesn't close it), and `/plain` sends everything
     as typed, with its words escaped as HTML so no client, this
     one included, reads Markdown in them. Typed HTML is escaped before addresses, so an address
@@ -170,8 +175,9 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
   typed; sending a message or an edit sends each as its emoji (desktop `composer::with_emoji`,
   the field itself unchanged). One counts only as a word of its own: whitespace or the start
   before it, whitespace, the end or `.`, `,`, `!`, `?` after it, and not between backticks; `<3`
-  beside a number stays a comparison. The desktop also leaves code, code blocks, links and pills
-  (mentions, maths, spoilers) as typed. Inline code sends one literally. A device setting
+  beside a number stays a comparison. The desktop also leaves code, code blocks (as the field's
+  Markdown reads once sent, `composer::markdown_styles`), links and pills (mentions, maths,
+  spoilers) as typed. Inline code sends one literally. A device setting
   under Messages & media (`Settings::emoticons`, `Emoticons::AsEmoji` by default, or `AsTyped`)
   sends them all as typed instead, so `:D` can go as it is; the composer takes the choice
   when it builds what to send (`take_outgoing`, `take_edit`). Phones don't replace them yet.
