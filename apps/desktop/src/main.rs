@@ -1057,7 +1057,6 @@ fn run_app() {
             // Windows also runs Rune's foreground activation for a later launch.
             cfg!(target_os = "linux") && requested
         });
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
     let app = app.turn_scope(|_| {}, State::settle_tray);
     // Renders, scripts and traces run on the detached demo state: no engine, no keychain, and
     // nothing they change reaches the user's saved settings.

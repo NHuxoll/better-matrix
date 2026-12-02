@@ -218,9 +218,14 @@ Date: 2026-11-22
     Windows requires `ICustomDestinationList::SetAppID` before `BeginList`; Rune's jump list
     doesn't call it, and changing Rune is out of this app's hands. Without a jump list, Windows
     and Linux don't keep the rooms opened at all (`Shell::offers_jump_list`).
-- **Close to tray:** by default, closing the main window leaves the engine and app state running
-  with a system tray icon (a menu-bar item on macOS). Its menu reopens the window or quits the
-  app. The icon disappears when the window regains focus. Closing counts as losing focus
+- **Close to tray:** the system tray icon (a menu-bar item on macOS) shows from the window's first
+  appearance until the app quits, as Discord's does, whether the window is open, minimized or
+  closed. Its menu (and, on Linux and Windows, a click) brings the window forward, restoring it
+  if minimized, or quits the app. It shows from `State::settle_tray`, the end of each turn,
+  once the window is visible: `App::on_visibility` reports only changes after the first frame.
+  By default, closing the main window leaves the engine and app state running with the icon;
+  a tray lost while the window shows (a panel started late, or restarting) is let go and
+  tried again every 30 seconds and on closing (`platform::tray_step`). Closing counts as losing focus
   (drafts are written, GIFs hold, new messages stay unread), and the window coming back on screen
   (`App::on_visibility`) counts as regaining it: Rune reports only changes of focus, and a window
   closed while focused never reported losing it, so its return would otherwise never report focus.

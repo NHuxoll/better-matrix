@@ -798,7 +798,7 @@ pub enum Command {
     SearchMessages {
         /// The account whose history to search.
         account: AccountId,
-        /// Fuzzy search terms.
+        /// The words to find, each as typed, or together in double quotes (`search::word_match`).
         term: String,
         /// The rooms and senders to search within; the default searches every message.
         #[cfg_attr(feature = "ffi", serde(default))]

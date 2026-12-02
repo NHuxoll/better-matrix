@@ -4,7 +4,9 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use rune::{Block, Color, Cursor, El, InlineImage, Link, Mark, PillStyle, Span, TextEdit, TextStyle, col, row, text};
+use rune::{
+    Block, Color, Cursor, El, InlineImage, Link, Mark, PillStyle, Span, TextEdit, TextStyle, col, el, row, text,
+};
 
 use super::theme::{Palette, font};
 use crate::i18n::t;
@@ -183,7 +185,7 @@ fn code_header(key: &str, language: Option<&str>, code: String, p: &Palette) -> 
 fn markdown(key: &str, source: &str, edit: &TextEdit, look: Look<'_>, color: Color, p: &Palette) -> El {
     let style = markdown_style(color, p);
     let (me, palette, frame_key) = (look.me.to_owned(), *p, key.to_owned());
-    let source = diagrams_as_code(named_mentions(source, look.names));
+    let source = rules_as_code(diagrams_as_code(named_mentions(source, look.names)));
     // Blocks keyed by where they start, as the classic layout keys its lines.
     let blocks: Vec<_> =
         matrix_core::markdown::block_starts(&source).into_iter().map(|at| (at, format!("{key}-{at}"))).collect();
@@ -213,6 +215,10 @@ fn markdown(key: &str, source: &str, edit: &TextEdit, look: Look<'_>, color: Col
         })
         .link_style(move |url| mention_look(url, &me, &palette))
         .code_frame(move |card, frame| {
+            // Only the empty blocks breaks become: a sender's code in this language stays code.
+            if frame.language == Some(RULE) && frame.source.is_empty() {
+                return rule(format!("{frame_key}-rule-{}", frame.index), &palette);
+            }
             let key = format!("{frame_key}-code-{}", frame.index);
             // The renderer keys the frame as its block: the card inside keeps its own key.
             let opens = opens_with_code && frame.index == 0;
@@ -287,6 +293,57 @@ fn diagrams_as_code(source: std::borrow::Cow<'_, str>) -> std::borrow::Cow<'_, s
         marked.insert(at, DIAGRAM);
     }
     std::borrow::Cow::Owned(marked)
+}
+
+/// What marks a thematic break's stand-in code block ([`rules_as_code`]): a zero-width space as
+/// its language.
+const RULE: &str = "\u{200b}";
+
+/// `source` with each thematic break (`---`) as an empty code block in the [`RULE`] language:
+/// the renderer draws its rules a hairline thin, and only code blocks come back to the app to
+/// draw ([`rule`]). The fence's second line repeats the break's quote marks, and spaces where it
+/// has a list marker, so the block stays where the break was.
+fn rules_as_code(source: std::borrow::Cow<'_, str>) -> std::borrow::Cow<'_, str> {
+    let rules = matrix_core::markdown::rules(&source);
+    if rules.is_empty() {
+        return source;
+    }
+    let mut marked = source.into_owned();
+    for at in rules.into_iter().rev() {
+        let line = marked[..at.start].rfind(['\n', '\r']).map_or(0, |end| end + 1);
+        // Tabs as the spaces they stand for (to the next multiple of four columns), so the
+        // markers' columns stay put when a quote marker gains a space below.
+        let mut columns = String::new();
+        for c in marked[line..at.start].chars() {
+            match c {
+                '\t' => columns.extend(std::iter::repeat_n(' ', 4 - columns.chars().count() % 4)),
+                c => columns.push(c),
+            }
+        }
+        let mut within = String::new();
+        let mut prefix = columns.chars().peekable();
+        while let Some(c) = prefix.next() {
+            match c {
+                // A quote marker takes one space after it: give it one of its own, so the
+                // spaces standing for a list marker after it (`>- `) all stay indent.
+                '>' => {
+                    within.push('>');
+                    if prefix.peek().is_some_and(|next| !next.is_whitespace()) {
+                        within.push(' ');
+                    }
+                }
+                c if c.is_whitespace() => within.push(c),
+                _ => within.push(' '),
+            }
+        }
+        marked.replace_range(at, &format!("```{RULE}\n{within}```"));
+    }
+    std::borrow::Cow::Owned(marked)
+}
+
+/// A thematic break, two points thick in the palette's divider colour, with room around it.
+fn rule(key: String, p: &Palette) -> El {
+    col().w_full().py(4.0).child(el().key(key).w_full().h(2.0).radius(1.0).fill(p.divider).a11y_hidden())
 }
 
 /// Markdown words without their backslash escapes.
@@ -927,6 +984,60 @@ mod tests {
     fn a_mention_link_written_in_a_tables_code_should_stay_as_written() {
         let source = "| a |\n| --- |\n| `[Doe, Jane](https://matrix.to/#/@jane:x.org)` |";
         assert_eq!(named_mentions(source, &NameFormat::CommaToSpace), source);
+    }
+
+    fn rules(s: &State, _: &mut rune::Cx<State>) -> El {
+        let rich = crate::state::rich_body("above\n\n---\n\n> quoted\n> ***\n\nbelow", None).unwrap_or_default();
+        formatted("message", &rich, test_look(s), &super::super::theme::palette(true))
+    }
+
+    #[test]
+    fn a_thematic_break_should_draw_two_points_thick_wherever_it_stands() {
+        let mut rt = Runtime::new(State::detached(), rules, (500.0, 300.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let heights: Vec<f32> = ["message-rule-0", "message-rule-1"].iter().map(|key| rect(&rt, key)[3]).collect();
+        assert_eq!(heights, [2.0, 2.0]);
+        assert!(copy_buttons(&rt).is_empty());
+    }
+
+    fn code_in_the_rule_language(s: &State, _: &mut rune::Cx<State>) -> El {
+        let rich = crate::state::rich_body("```\u{200b}\nhidden?\n```", None).unwrap_or_default();
+        formatted("message", &rich, test_look(s), &super::super::theme::palette(true))
+    }
+
+    #[test]
+    fn a_senders_code_in_the_rule_language_should_stay_code() {
+        let mut rt = Runtime::new(State::detached(), code_in_the_rule_language, (500.0, 300.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert_eq!(copy_buttons(&rt).len(), 1);
+        assert!(rt.find("message-rule-0").is_none());
+    }
+
+    #[test]
+    fn a_rule_between_carriage_returns_should_take_no_earlier_line() {
+        let source = std::borrow::Cow::Borrowed("before\r\r> ***\rafter");
+        assert_eq!(rules_as_code(source), "before\r\r> ```\u{200b}\n> ```\rafter");
+    }
+
+    #[test]
+    fn a_rule_in_a_list_right_after_a_quote_marker_should_leave_the_quote_as_words() {
+        let rewritten = rules_as_code(std::borrow::Cow::Borrowed(">- ***\n> after"));
+        assert_eq!(rewritten, ">- ```\u{200b}\n>   ```\n> after");
+        assert_eq!(matrix_core::markdown::fence_languages(&rewritten).len(), 1);
+    }
+
+    #[test]
+    fn a_rule_after_a_tab_in_a_quote_should_leave_the_quote_as_words() {
+        for source in [">-\t***\n> after", ">> \t***\n>> after"] {
+            let rewritten = rules_as_code(std::borrow::Cow::Borrowed(source));
+            assert_eq!(matrix_core::markdown::fence_languages(&rewritten).len(), 1, "{rewritten:?}");
+        }
+    }
+
+    #[test]
+    fn a_rule_in_a_list_should_stay_in_its_item_as_code() {
+        let source = std::borrow::Cow::Borrowed("- a\n  ***\n\n> 1. ___");
+        assert_eq!(rules_as_code(source), "- a\n  ```\u{200b}\n  ```\n\n> 1. ```\u{200b}\n>    ```");
     }
 
     fn two_blocks(s: &State, _: &mut rune::Cx<State>) -> El {

@@ -272,8 +272,9 @@ pub fn search_results(s: &State, account: &AccountData, p: &Palette, available: 
     }
     let failed = s.search.message_status == SearchStatus::Failed;
     let searching = s.search.message_request().is_some();
-    // Hits from people the user ignores don't show, those found before the ignore included.
-    let mut messages: Vec<_> = s
+    // Hits from people the user ignores don't show, those found before the ignore included. They
+    // keep the engine's order: whole words first, then usage, then the newest.
+    let messages: Vec<_> = s
         .search
         .messages
         .iter()
@@ -282,7 +283,6 @@ pub fn search_results(s: &State, account: &AccountData, p: &Palette, available: 
     if filter.includes(SearchFilter::Messages) && (!messages.is_empty() || searching || failed) {
         any = true;
         list = list.child(section(t!("search.messages"), p));
-        messages.sort_by_key(|hit| std::cmp::Reverse(account.search_usage.message(&hit.room_id, &hit.sender)));
         for hit in messages {
             let hit = hit.clone();
             let room =

@@ -70,8 +70,8 @@ at startup and hourly; only clicking the icon downloads, replaces the install an
 Available for installed macOS and Windows release builds.
 
 **Close to tray**
-: Closing the desktop window while Better Matrix keeps running. The system tray (menu bar on
-macOS) offers Open and Quit. General settings can make closing quit, and closing quits whenever
+: Closing the desktop window while Better Matrix keeps running. The system tray icon (menu bar on
+macOS) is there the whole time the app runs and offers Open and Quit. General settings can make closing quit, and closing quits whenever
 the tray is unavailable. See [ADR 0005](adr/0005-navigation-and-settings.md).
 
 **Update command**
@@ -114,7 +114,13 @@ direct chats and spaces by name, people from the user directory, and a **typed l
 The desktop also searches public rooms and spaces from the homeserver’s directory. Its filter
 row narrows search to spaces, rooms (including direct chats), people or messages; no filter searches all.
 Results have sections, with **message hits** from this device beneath the people and destinations.
-Names and message excerpts highlight the characters matching the fuzzy query.
+Names match fuzzily (letters in order); messages must hold every typed word, or a quoted
+phrase, as typed. Both ignore case and accents. Results highlight the characters matching.
+
+**Word match**
+: How message search matches (`search::word_match`): every typed word appears as typed, in any
+order, or together when quoted; case, accents and `ß`/`ss` don't matter. Its **fit** (`Fit`)
+says how the worst word sits: a whole word, a word's start, or inside a word, best first.
 
 **Search limit**
 : A room, direct chat or person the desktop's search is limited to, a pill in its field

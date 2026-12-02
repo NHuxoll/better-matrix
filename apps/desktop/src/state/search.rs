@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
+use matrix_core::search::QUOTES;
 use matrix_core::{DirectoryKind, MessageHit, MessageScope, Person, RequestId, RoomKind, RoomPreview, RoomSummary};
 use rune::TextEdit;
 
@@ -252,13 +253,20 @@ impl PeopleSearch {
             && self.field.text.get(self.word(query)).is_some_and(|word| !word.contains(':'))
     }
 
-    /// Where the `@` or `#` word being typed runs: from its sigil past the caret to its end, or
-    /// to a pill right after it. A pick replaces all of it.
+    /// Where the `@` or `#` word being typed runs: from its sigil past the caret to its end (a
+    /// space or a quote), or to a pill right after it. A pick replaces all of it.
     fn word(&self, query: &Query) -> Range<usize> {
         let field = &self.field;
         let pill = field.pills().map(|(range, _)| range.start).filter(|start| *start >= query.range.end).min();
-        let word = field.text[query.range.end..].find(char::is_whitespace).map(|at| query.range.end + at);
-        query.range.start..word.into_iter().chain(pill).min().unwrap_or(field.text.len())
+        // A quote closing a phrase (`"deploy to #general", rollback`) ends the word too.
+        let word = field.text[query.range.end..]
+            .find(|c: char| c.is_whitespace() || QUOTES.contains(&c))
+            .map(|at| query.range.end + at);
+        let end = word.into_iter().chain(pill).min().unwrap_or(field.text.len());
+        // With the caret past it, the quote is still not the word's.
+        let sigil = query.range.start + 1;
+        let word = field.text.get(sigil..end).unwrap_or_default().trim_end_matches(QUOTES);
+        query.range.start..sigil + word.len()
     }
 
     /// The `@` word being typed, without its `@`, that the user directory is asked about.

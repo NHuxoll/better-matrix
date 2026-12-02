@@ -59,5 +59,55 @@
     "query": "a",
     "positions": [2],
     "rank": 12
+  },
+  {
+    "text": "Café crème",
+    "query": "cafe CREME",
+    "positions": [0, 1, 2, 3, 5, 6, 7, 8, 9]
+  },
+  {
+    "text": "cafe",
+    "query": "café",
+    "positions": [0, 1, 2, 3]
+  },
+  {
+    "text": "Ελλάδα",
+    "query": "ελλαδα",
+    "positions": [0, 1, 2, 3, 4, 5]
+  },
+  {
+    "text": "한국",
+    "query": "하",
+    "positions": null
+  },
+  {
+    "text": "résumé",
+    "query": "resume",
+    "positions": [0, 1, 3, 4, 5, 6],
+    "rank": 0
+  },
+  {
+    "text": "Straße",
+    "query": "strasse",
+    "positions": [0, 1, 2, 3, 4, 5],
+    "rank": 0
+  },
+  {
+    "text": "このボット",
+    "query": "ボット",
+    "positions": [2, 3, 4],
+    "rank": 2
+  },
+  {
+    "text": "سَلَام",
+    "query": "سلام",
+    "positions": [0, 2, 4, 5],
+    "rank": 0
+  },
+  {
+    "text": "סְלִיחָה",
+    "query": "סליחה",
+    "positions": [0, 2, 4, 5, 7],
+    "rank": 0
   }
 ]

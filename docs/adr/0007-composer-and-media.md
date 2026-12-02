@@ -153,6 +153,11 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     copying its code on the right, over its lines in the language's colours. A block opening a
     message (in a quote or list too) starts below the reach of the message's hover toolbar
     (`TOOLBAR_OVERLAP`), which would otherwise cover that button.
+  - **A thematic break** (`---`) is a 2 pt line in the divider colour, on phones too. rune-kit
+    draws its own a hairline thin and hands only code blocks back to the app, so the renderer
+    gets each break (`markdown::rules`) as an empty code block in a marked language, which
+    `code_frame` draws as the line; the fence's second line repeats the break's quote marks and
+    list indent, so the block stays where the break was. A diagram's code card works the same way.
   - A pasted lone web address goes into the draft as a link, and pasted over a selection links
     the selection (`Composer::paste_link`, one undo step); text typed after it is plain.
   - `Format` lists every toolbar action; the toolbar renders the list. Spoiler and Formula

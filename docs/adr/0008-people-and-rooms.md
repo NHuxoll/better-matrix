@@ -161,8 +161,8 @@ Date: 2026-11-22
     earlier interactions and await initialization without holding up the engine actor. No usage goes to the homeserver. Counts begin learning with
     this feature and survive app restarts. If saved usage cannot be read, that session keeps
     new counts in memory and skips writes, preserving the saved data for the next launch.
-    Message preference is the sum of room and sender counts, before fuzzy quality and recency,
-    applied before retaining the best 30 hits. Room and people preference is also applied
+    Message preference is the sum of room and sender counts, after how well the words fit and
+    before recency, applied before retaining the best 30 hits. Room and people preference is also applied
     before the six-entry UI limit (and before the directory's 20-entry limit). A typed full
     user ID stays first; frequency ties keep existing relevance/federation order.
   - `Command::SearchMessages` → `Event::MessagesFound` searches only the active account's joined
@@ -170,8 +170,24 @@ Date: 2026-11-22
     It never requests history or uses server search, and stores no extra plaintext index.
     Parsing and matching run on the blocking pool, outside the UI and engine actor. The cache
     lock is released per room before matching. Edits replace original text, redactions remove
-    it, and undecrypted events are excluded. At most 30 hits, by usage then match quality and recency,
-    carry a bounded excerpt and Unicode scalar offsets for both renderers.
+    it, and undecrypted events are excluded. At most 30 hits carry a bounded excerpt and Unicode
+    scalar offsets for both renderers.
+  - **Matching:** names (rooms, people, spaces) match fuzzily (`search::fuzzy_match`): each word
+    as letters in order, so `ghp` finds Grace Hopper. Messages don't: in a long message nearly
+    any word's letters turn up in order, so `bot` found "about". A message matches when it holds
+    every typed word as typed, in any order (`search::word_match`); a word still being typed
+    finds the words it starts, and words in double quotes (straight or typographic, an open one
+    running to the end) must stand together as a phrase. Both ignore case, Latin, Greek and
+    Cyrillic accents (`cafe` finds "Café", `Über` finds "uber"), Hebrew points and Arabic vowel
+    and hamza marks (`احمد` finds "أحمد", as Arabic search usually wants, at the cost of
+    `سيل` finding "سئل"); other scripts' marks (an Indic vowel sign) change the letter and stay. Hits order by how well their worst word fits: whole words, then a word's
+    start, then inside a word (`Fit`); then usage, then the newest. Where in a message its
+    words stand says nothing about the hit, so it doesn't rank. Both apps list hits in the
+    engine's order. A message is searched by the words it shows (`html::plain_text` of its HTML,
+    or of the Markdown a text message sent without HTML), so Markdown's marks (`**bot**`) don't
+    split a phrase; a reply's quoted fallback is left out. Failing that, its body as written is
+    searched (a link's address, a mention's ID), except when its HTML hides a spoiler, whose
+    words the body may spell out.
   - Local message searches share the field's 300 ms pause but run independently of the user
     directory; a slow or failed directory doesn't delay local results. Changing text cancels
     the previous message request and clears its hits; an obsolete answer or an answer for an

@@ -50,7 +50,7 @@ Date: 2026-11-16
     by name, then people from the user directory, listed in the tab's place while something is
     typed (`ui/shell/SearchResults`, from the pure `searchResults`), and the tab's list behind it
     otherwise. Messages stored on this device form the last section (`SearchMessages`, ADR
-    0008); names and message excerpts highlight fuzzy matches. Per-account `SearchUsage` from
+    0008); names (fuzzy) and message excerpts (words as typed) highlight what matched. Per-account `SearchUsage` from
     the engine ranks frequently used rooms, people and messages within each section. A result opens at its event,
     including a reply inside its thread. A pasted invitation link or a typed address (`#room:server`, `@user:server`,
     `!room`) is offered first as a link to open, and the search key opens it at once

@@ -1,4 +1,4 @@
-//! Local message search and the fuzzy matcher used by search result highlights.
+//! Local message search, and the matchers behind search results and their highlights.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -65,62 +65,228 @@ pub struct FuzzyMatch {
     pub positions: Vec<usize>,
     /// Prefer consecutive characters, word starts and earlier matches.
     pub rank: usize,
+    /// How well the term that fits worst sits in its word.
+    pub fit: Fit,
 }
 
-/// Match each query word as a case-insensitive subsequence, preferring a contiguous match.
-/// Whitespace separates independent terms; all must match. The phones run the same vectors.
+/// How a matched term sits in the text's words, best first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Fit {
+    /// A whole word: `bot` in "a bot here".
+    Word,
+    /// The start of a word: `bot` in "bots".
+    Start,
+    /// Inside a word: `bot` in "robot".
+    Inside,
+}
+
+/// Match each query word as a case- and accent-insensitive subsequence, preferring a contiguous
+/// match. Whitespace separates independent terms; all must match. The phones run the same
+/// vectors.
 pub fn fuzzy_match(text: &str, query: &str) -> Option<FuzzyMatch> {
+    find_terms(text, query.split_whitespace(), Spread::Scattered)
+}
+
+/// Match each query word as a case- and accent-insensitive run of characters, as message search
+/// does: in a long message nearly any word's letters turn up in order, so scattered letters
+/// find noise. Words in double quotes match together as one phrase. Each term takes its best
+/// fit (a whole word, then a word's start) before its earliest place.
+pub fn word_match(text: &str, query: &str) -> Option<FuzzyMatch> {
+    find_terms(text, phrases(query).iter().map(String::as_str), Spread::Contiguous)
+}
+
+/// The double quotes that hold a phrase together in a message search.
+pub const QUOTES: [char; 6] = ['"', '\u{201c}', '\u{201d}', '\u{201e}', '«', '»'];
+
+/// `query`'s terms: its words, and the words in double quotes (straight, typographic or «») as one
+/// term with single spaces. A quote left open runs to the end, as while typing.
+fn phrases(query: &str) -> Vec<String> {
+    let mut terms = Vec::new();
+    for (i, part) in query.split(QUOTES).enumerate() {
+        if i % 2 == 0 {
+            terms.extend(part.split_whitespace().map(str::to_owned));
+        } else {
+            let phrase = part.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !phrase.is_empty() {
+                terms.push(phrase);
+            }
+        }
+    }
+    terms
+}
+
+/// How a term's characters may lie in the text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Spread {
+    /// In order, with anything between.
+    Scattered,
+    /// Side by side.
+    Contiguous,
+}
+
+fn find_terms<'a>(text: &str, terms: impl Iterator<Item = &'a str>, spread: Spread) -> Option<FuzzyMatch> {
     let chars: Vec<char> = text.chars().collect();
-    // Keep an original position for every folded character (lowercase can expand one scalar).
-    let folded: Vec<(char, usize)> =
-        chars.iter().enumerate().flat_map(|(i, c)| fold(*c).map(move |c| (c, i))).collect();
+    // Keep an original position for every folded character (folding can expand one scalar).
+    let mut folded: Vec<(char, usize)> = Vec::with_capacity(chars.len());
+    for (i, &c) in chars.iter().enumerate() {
+        fold(c, |c| folded.push((c, i)));
+    }
     let mut occurrences: HashMap<char, Vec<usize>> = HashMap::new();
     for (i, &(c, _)) in folded.iter().enumerate() {
         occurrences.entry(c).or_default().push(i);
     }
     let mut positions = BTreeSet::new();
     let mut rank = 0;
-    for term in query.split_whitespace() {
-        let needle: Vec<char> = term.chars().flat_map(fold).collect();
-        let mut best: Option<(usize, Vec<usize>)> = None;
+    let mut fit = Fit::Word;
+    let mut asked = false;
+    for term in terms {
+        let mut needle = Vec::new();
+        for c in term.chars() {
+            fold(c, |c| needle.push(c));
+        }
+        // A term of accents alone asks for nothing.
+        let Some(head) = needle.first() else { continue };
+        asked = true;
         if needle.iter().any(|c| !occurrences.contains_key(c)) {
             return None;
         }
-        for &start in occurrences.get(&needle[0])? {
-            let mut at = start;
-            let mut found = vec![folded[start].1];
-            for c in &needle[1..] {
-                let candidates = occurrences.get(c)?;
-                let next = candidates.partition_point(|&i| i <= at);
-                let Some(&index) = candidates.get(next) else { break };
-                at = index;
-                found.push(folded[at].1);
-            }
-            if found.len() != needle.len() {
-                continue;
-            }
-            let first = found[0];
-            let last = found[found.len() - 1];
+        let mut best: Option<(Fit, usize, Vec<usize>)> = None;
+        for &start in occurrences.get(head)? {
+            let found = match spread {
+                Spread::Scattered => scattered(&occurrences, &needle, start),
+                Spread::Contiguous => contiguous(&folded, &needle, start),
+            };
+            let Some(found) = found else { continue };
+            // Measured on the folded text, so a dropped accent is no gap and no word's edge.
+            let (first, last) = (found[0], found[found.len() - 1]);
             let gaps = (last - first + 1).saturating_sub(needle.len());
-            let boundary = first == 0 || !chars[first - 1].is_alphanumeric();
+            // A term opening or closing with punctuation (`.html`) brings its own word edge.
+            let boundary = !in_word(*head) || first == 0 || !in_word(folded[first - 1].0);
+            let ends = !in_word(needle[needle.len() - 1]) || folded.get(last + 1).is_none_or(|&(c, _)| !in_word(c));
+            let first = folded[first].1;
+            let here = match (boundary, gaps == 0 && ends) {
+                (false, _) => Fit::Inside,
+                (true, false) => Fit::Start,
+                (true, true) => Fit::Word,
+            };
             let score = gaps * 100 + usize::from(!boundary) * 10 + first;
-            if best.as_ref().is_none_or(|(score_before, _)| score < *score_before) {
-                best = Some((score, found));
+            // Names rank by score alone (the phones rank the same); message terms by fit first.
+            let better = best.as_ref().is_none_or(|(fit_before, score_before, _)| match spread {
+                Spread::Scattered => score < *score_before,
+                Spread::Contiguous => (here, score) < (*fit_before, *score_before),
+            });
+            if better {
+                best = Some((here, score, found));
             }
-            // A consecutive word-start match cannot improve enough to justify scanning on.
-            if gaps == 0 && boundary {
+            // Nothing later can beat a consecutive word start (a whole word, for messages).
+            let settled = match spread {
+                Spread::Scattered => gaps == 0 && boundary,
+                Spread::Contiguous => here == Fit::Word,
+            };
+            if settled {
                 break;
             }
         }
-        let (score, found) = best?;
+        let (here, score, found) = best?;
         rank += score;
-        positions.extend(found);
+        fit = fit.max(here);
+        positions.extend(found.into_iter().map(|i| folded[i].1));
     }
-    Some(FuzzyMatch { positions: positions.into_iter().collect(), rank })
+    // A message search for nothing searchable (a lone quote, an accent) finds nothing.
+    if !asked && spread == Spread::Contiguous {
+        return None;
+    }
+    Some(FuzzyMatch { positions: positions.into_iter().collect(), rank, fit })
 }
 
-fn fold(c: char) -> impl Iterator<Item = char> {
-    c.to_lowercase().map(|c| if c == 'ς' { 'σ' } else { c })
+/// `needle`'s characters in order from folded index `start`, each at its first place after the
+/// one before; their folded indices.
+fn scattered(occurrences: &HashMap<char, Vec<usize>>, needle: &[char], start: usize) -> Option<Vec<usize>> {
+    let mut found = vec![start];
+    for c in &needle[1..] {
+        let candidates = occurrences.get(c)?;
+        let next = candidates.partition_point(|&i| i <= found[found.len() - 1]);
+        found.push(*candidates.get(next)?);
+    }
+    Some(found)
+}
+
+/// `needle` side by side from folded index `start`, if it is there; its folded indices.
+fn contiguous(folded: &[(char, usize)], needle: &[char], start: usize) -> Option<Vec<usize>> {
+    let run = folded.get(start..start + needle.len())?;
+    run.iter().map(|&(c, _)| c).eq(needle.iter().copied()).then(|| (start..start + needle.len()).collect())
+}
+
+/// `c` as search compares it, to `emit`: lowercase, without accents (`é` is `e`), `ß` as `ss`,
+/// and a final sigma as any other. The marks [`is_accent`] names go; other scripts' marks (an
+/// Indic vowel sign, a virama) change the letter and stay.
+fn fold(c: char, mut emit: impl FnMut(char)) {
+    if c.is_ascii() {
+        return emit(c.to_ascii_lowercase());
+    }
+    let mut push = |c: char| {
+        for c in c.to_lowercase() {
+            match c {
+                _ if is_accent(c) => {}
+                'ß' => {
+                    emit('s');
+                    emit('s');
+                }
+                'ς' => emit('σ'),
+                _ => emit(c),
+            }
+        }
+    };
+    let mut accented = false;
+    unicode_normalization::char::decompose_canonical(c, |part| accented |= is_accent(part));
+    if accented {
+        unicode_normalization::char::decompose_canonical(c, push);
+    } else {
+        push(c);
+    }
+}
+
+/// Whether `c` joins the letters beside it into one word. Scripts written without spaces
+/// (Chinese, Japanese, Thai, Lao, Khmer, Myanmar) have no word edges to find: each of their
+/// characters counts as one, or every match in them would rank as inside a word.
+fn in_word(c: char) -> bool {
+    // Marks (a virama, a vowel sign) belong to the letters they join; an emoji's (its
+    // presentation selector, a keycap) belong to no word.
+    (c.is_alphanumeric() || unicode_normalization::char::is_combining_mark(c))
+        && !matches!(
+            c as u32,
+            0x20e3 | 0xfe00..=0xfe0f | 0xe0100..=0xe01ef
+                | 0x0e00..=0x0eff
+                | 0x1000..=0x109f
+                | 0x1780..=0x17ff
+                | 0x3040..=0x30ff
+                | 0x31f0..=0x31ff
+                | 0x3400..=0x4dbf
+                | 0x4e00..=0x9fff
+                | 0xf900..=0xfaff
+                | 0xff66..=0xff9f
+                | 0x20000..=0x3134f
+        )
+}
+
+/// Marks search reads past: Latin, Greek and Cyrillic accents, Hebrew points, and Arabic vowel
+/// and hamza marks (so `احمد` finds "أحمد", as Arabic search usually wants), which most text
+/// leaves out.
+fn is_accent(c: char) -> bool {
+    matches!(c,
+        '\u{300}'..='\u{36f}'
+        | '\u{591}'..='\u{5bd}'
+        | '\u{5bf}'
+        | '\u{5c1}'..='\u{5c2}'
+        | '\u{5c4}'..='\u{5c5}'
+        | '\u{5c7}'
+        | '\u{610}'..='\u{61a}'
+        | '\u{64b}'..='\u{65f}'
+        | '\u{670}'
+        | '\u{6d6}'..='\u{6dc}'
+        | '\u{6df}'..='\u{6e4}'
+        | '\u{6e7}'..='\u{6e8}'
+        | '\u{6ea}'..='\u{6ed}')
 }
 
 /// The event types search reads: those with a [`message_body`] (whose edits share their type),
@@ -130,8 +296,9 @@ const SEARCHED_TYPES: [&str; 4] = ["m.room.message", "m.sticker", "org.matrix.ms
 impl Account {
     /// Search only joined rooms' locally stored, decrypted history within `scope`; never fetch
     /// or paginate. Reads the SDK's encrypted-at-rest cache, including closed rooms and
-    /// thread-only events. Results are bounded, ranked by local interaction frequency, then
-    /// match quality and recency.
+    /// thread-only events. Each word of `term` must appear as typed ([`word_match`]). Results
+    /// are bounded: whole words first, then words' starts, then inside words; within each, by
+    /// local interaction frequency, then recency.
     pub async fn search_messages(
         &self,
         term: &str,
@@ -150,7 +317,7 @@ impl Account {
             let query = term.to_owned();
             let room_id = room.room_id().to_string();
             let senders = scope.clone();
-            // Parsing and fuzzy matching a large history must not occupy a runtime worker.
+            // Parsing and matching a large history must not occupy a runtime worker.
             let hits = tokio::task::spawn_blocking(move || {
                 let mut hits = search_events(&room_id, &events, &query);
                 hits.retain(|(_, hit)| senders.holds_sender(&hit.sender));
@@ -159,11 +326,10 @@ impl Account {
             .await
             .map_err(|e| Error::Account(e.to_string()))?;
             found.extend(hits);
+            // Where in a message its words are doesn't make it a better hit: recency does.
             found.sort_by(|(a, x), (b, y)| {
-                usage
-                    .message(&y.room_id, &y.sender)
-                    .cmp(&usage.message(&x.room_id, &x.sender))
-                    .then(a.cmp(b))
+                a.cmp(b)
+                    .then(usage.message(&y.room_id, &y.sender).cmp(&usage.message(&x.room_id, &x.sender)))
                     .then(y.timestamp_ms.cmp(&x.timestamp_ms))
                     .then(x.room_id.cmp(&y.room_id))
                     .then(x.event_id.cmp(&y.event_id))
@@ -190,7 +356,8 @@ impl Account {
     }
 }
 
-fn search_events(room: &str, events: &[TimelineEvent], term: &str) -> Vec<(usize, MessageHit)> {
+/// Each hit with how well its terms fit their words.
+fn search_events(room: &str, events: &[TimelineEvent], term: &str) -> Vec<(Fit, MessageHit)> {
     let events: Vec<Value> = events.iter().filter_map(|e| e.raw().deserialize_as_unchecked().ok()).collect();
     let mut redacted = HashSet::new();
     let mut edits: HashMap<&str, BTreeMap<(u64, &str), &Value>> = HashMap::new();
@@ -230,13 +397,10 @@ fn search_events(room: &str, events: &[TimelineEvent], term: &str) -> Vec<(usize
             })
             .unwrap_or(&e["content"]);
         let Some(body) = message_body(kind, content) else { continue };
-        // Matched and quoted as it shows: a hidden spoiler's words neither find it nor show.
-        let body = crate::html::shown_text(body, content["formatted_body"].as_str());
-        let body = body.split_whitespace().collect::<Vec<_>>().join(" ");
-        let Some(matched) = fuzzy_match(&body, term) else { continue };
+        let Some((body, matched)) = shown_match(kind, content, body, term) else { continue };
         let (body, highlights) = excerpt(&body, &matched.positions);
         found.push((
-            matched.rank,
+            matched.fit,
             MessageHit {
                 room_id: room.to_owned(),
                 event_id: id.to_owned(),
@@ -251,6 +415,40 @@ fn search_events(room: &str, events: &[TimelineEvent], term: &str) -> Vec<(usize
         ));
     }
     found
+}
+
+/// `body` matched as it shows, and the words it was matched in: Markdown's marks (`**bot**`)
+/// are no part of the words, a reply's quoted fallback is not its words, and a hidden spoiler's
+/// words neither find it nor show. Failing that, the body as written (without a reply's
+/// fallback): a link's address, a mention's ID, Markdown as the phones show it.
+fn shown_match(kind: &str, content: &Value, body: &str, term: &str) -> Option<(String, FuzzyMatch)> {
+    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let found = |text: String| word_match(&text, term).map(|matched| (text, matched));
+    let body = match content["m.relates_to"]["m.in_reply_to"].is_object() {
+        true => matrix_sdk::ruma::events::room::message::sanitize::remove_plain_reply_fallback(body),
+        false => body,
+    };
+    if let Some(html) = content["formatted_body"].as_str().filter(|_| content["format"] == "org.matrix.custom.html") {
+        // The body holds what the words don't show (a link's address, a mention's ID), unless
+        // it spells out a hidden spoiler.
+        let shown = found(words(&crate::html::plain_text(html)));
+        return match crate::html::holds_spoiler(html) {
+            true => shown,
+            false => shown.or_else(|| found(words(body))),
+        };
+    }
+    // Only a text message's words are Markdown (a file's name is as named), and only marks that
+    // can split or join words are worth the parse.
+    let text =
+        kind == "m.room.message" && matches!(content["msgtype"].as_str(), Some("m.text" | "m.notice" | "m.emote"));
+    let shown = (text && body.contains(['*', '_', '`', '~', '[', '\\', '&', '<', '>', '|']))
+        .then(|| crate::markdown::to_html(body))
+        .flatten()
+        .map(|html| words(&crate::html::plain_text(&html)));
+    match shown {
+        Some(shown) => found(shown).or_else(|| found(words(body))),
+        None => found(words(body)),
+    }
 }
 
 pub(crate) fn message_body<'a>(kind: &str, content: &'a Value) -> Option<&'a str> {

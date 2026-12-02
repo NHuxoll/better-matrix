@@ -37,6 +37,8 @@ ts-rs = { workspace = true, optional = true }
 zune-core = { workspace = true, optional = true }
 zune-jpeg = { workspace = true, optional = true }
 pulldown-cmark = { version = "0.13.6", default-features = false }
+# Search ignores accents: "cafe" finds "café" (src/search.rs).
+unicode-normalization = "0.1.26"
 
 # Android trusts Mozilla's roots (src/tls.rs).
 [target.'cfg(target_os = "android")'.dependencies]

@@ -9005,6 +9005,39 @@ fn a_word_typed_to_pick_a_limit_should_not_be_searched_for() {
 }
 
 #[test]
+fn a_quote_closing_a_phrase_should_stay_searched_after_a_limit_word() {
+    let (mut s, mut commands) = state();
+    let account = AccountId::new("@a:example.org");
+    with_rooms(&mut s, &account, &["!one:x"], Vec::new());
+    drain(&mut commands);
+    s.search.field.insert("\"deploy to #\"");
+    // Picking a room with the caret inside the phrase.
+    s.search.field.set_caret(s.search.field.text.len() - 1);
+    rest_search(&mut s);
+    assert!(
+        all_commands(&mut commands)
+            .iter()
+            .any(|c| matches!(c, Command::SearchMessages { term, .. } if term == "\"deploy to \""))
+    );
+}
+
+#[test]
+fn words_after_a_phrase_with_a_limit_word_should_stay_outside_it() {
+    let (mut s, mut commands) = state();
+    let account = AccountId::new("@a:example.org");
+    with_rooms(&mut s, &account, &["!one:x"], Vec::new());
+    drain(&mut commands);
+    s.search.field.insert("\"deploy to #\", rollback");
+    s.search.field.set_caret("\"deploy to #".len());
+    rest_search(&mut s);
+    assert!(
+        all_commands(&mut commands)
+            .iter()
+            .any(|c| matches!(c, Command::SearchMessages { term, .. } if term == "\"deploy to \", rollback"))
+    );
+}
+
+#[test]
 fn changing_the_limits_should_search_again() {
     let (mut s, mut commands) = state();
     let account = AccountId::new("@a:example.org");

@@ -4,7 +4,6 @@
 import type {
   Message,
   MessageHit,
-  SearchUsage,
   Person,
   RoomSummary,
   SpaceSummary,
@@ -248,19 +247,14 @@ export function searchResults(
           (account.searchUsage.people[b.id] ?? 0) - (account.searchUsage.people[a.id] ?? 0),
       )
       .slice(0, 6),
+    // In the engine's order: whole words first, then usage, then the newest.
     messages: messages
       // What people the user ignores said stays out of the results (ADR 0011).
       .filter(
         (hit) =>
           account.rooms.some((r) => r.room_id === hit.room_id) && !hides(account, hit.sender),
-      )
-      .sort((a, b) => messageUsage(account.searchUsage, b) - messageUsage(account.searchUsage, a)),
+      ),
   };
-}
-
-/** The same room-plus-person score used by matrix-core's bounded message search. */
-function messageUsage(usage: SearchUsage, hit: MessageHit): number {
-  return (usage.rooms[hit.room_id] ?? 0) + (usage.people[hit.sender] ?? 0);
 }
 
 /** Whether the search found anything to list. */

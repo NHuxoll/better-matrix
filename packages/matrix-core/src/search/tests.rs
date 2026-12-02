@@ -25,6 +25,153 @@ fn fuzzy_matches_should_follow_the_shared_unicode_vectors() {
     }
 }
 
+fn found(events: &[Value], term: &str) -> Vec<String> {
+    let events: Vec<_> = events.iter().cloned().map(event).collect();
+    let mut hits = search_events("!room:example.org", &events, term);
+    hits.sort_by_key(|(fit, _)| *fit);
+    hits.into_iter().map(|(_, hit)| hit.event_id).collect()
+}
+
+#[test]
+fn a_word_match_should_prefer_a_whole_word_to_an_earlier_words_start() {
+    let matched = word_match("Bots, eine Art Bot", "bot").unwrap();
+    assert_eq!((matched.positions, matched.fit), (vec![15, 16, 17], Fit::Word));
+}
+
+#[test]
+fn message_search_should_not_find_a_words_letters_scattered_through_a_message() {
+    let messages = [message("$about", "kiwi-about.html"), message("$bot", "eine Art Bot, der hilft")];
+    assert_eq!(found(&messages, "bot"), ["$bot"]);
+}
+
+#[test]
+fn message_search_should_put_whole_words_before_starts_and_starts_before_inside_words() {
+    let messages = [message("$inside", "ein Angebot"), message("$start", "die Bots"), message("$word", "ein Bot")];
+    assert_eq!(found(&messages, "bot"), ["$word", "$start", "$inside"]);
+}
+
+#[test]
+fn message_search_should_ignore_accents_both_ways() {
+    let messages = [message("$accented", "ein Café über dem Fluss"), message("$plain", "cafe uber alles")];
+    assert_eq!(found(&messages, "cafe").len(), 2);
+    assert_eq!(found(&messages, "Über").len(), 2);
+}
+
+#[test]
+fn message_search_should_match_quoted_words_only_together() {
+    let messages = [message("$apart", "the bot has art"), message("$phrase", "eine Art Bot")];
+    assert_eq!(found(&messages, "art bot").len(), 2);
+    assert_eq!(found(&messages, "\"art bot\""), ["$phrase"]);
+    assert_eq!(found(&messages, "\u{201e}art bot\u{201c}"), ["$phrase"]);
+}
+
+#[test]
+fn an_accent_written_apart_should_fit_a_word_as_one_written_together() {
+    let apart = word_match("re\u{301}sume\u{301} attached", "resume").unwrap();
+    let together = word_match("résumé attached", "resume").unwrap();
+    assert_eq!((apart.fit, together.fit), (Fit::Word, Fit::Word));
+    assert_eq!(apart.positions, [0, 1, 3, 4, 5, 6]);
+}
+
+#[test]
+fn a_formatted_message_should_be_found_by_the_words_it_shows() {
+    let mut bold = message("$bold", "the **bot** works");
+    bold["content"]["format"] = json!("org.matrix.custom.html");
+    bold["content"]["formatted_body"] = json!("the <strong>bot</strong> works");
+    assert_eq!(found(&[bold], "\"the bot\""), ["$bold"]);
+}
+
+#[test]
+fn a_match_in_a_script_without_spaces_should_count_as_a_whole_word() {
+    assert_eq!(word_match("このボットです", "ボット").unwrap().fit, Fit::Word);
+}
+
+#[test]
+fn a_term_opening_with_punctuation_should_bring_its_own_word_edge() {
+    assert_eq!(word_match("about.html", ".html").unwrap().fit, Fit::Word);
+}
+
+#[test]
+fn a_letter_after_a_virama_should_be_inside_its_word() {
+    assert_eq!(word_match("हिन्दी", "दी").unwrap().fit, Fit::Inside);
+}
+
+#[test]
+fn guillemets_should_quote_a_phrase() {
+    assert_eq!(phrases("«art bot» now"), ["art bot", "now"]);
+}
+
+#[test]
+fn a_sharp_s_should_be_found_as_double_s() {
+    assert_eq!(word_match("die Straße", "strasse").unwrap().fit, Fit::Word);
+}
+
+#[test]
+fn markdown_sent_without_html_should_be_found_by_the_words_it_shows() {
+    assert_eq!(found(&[message("$plain", "a B**o**t here")], "bot"), ["$plain"]);
+}
+
+#[test]
+fn words_in_separate_blocks_should_stay_separate_words() {
+    let mut blocks = message("$blocks", "hello\n\nbot");
+    blocks["content"]["format"] = json!("org.matrix.custom.html");
+    blocks["content"]["formatted_body"] = json!("hello<div>bot</div>");
+    assert_eq!(found(&[blocks], "\"hello bot\""), ["$blocks"]);
+}
+
+#[test]
+fn quoted_lines_sent_as_markdown_should_read_as_one_quote() {
+    assert_eq!(found(&[message("$quote", "> release\n> notes")], "\"release notes\""), ["$quote"]);
+}
+
+#[test]
+fn a_files_name_should_be_found_as_named() {
+    let mut file = message("$file", "[draft](archive).txt");
+    file["content"]["msgtype"] = json!("m.file");
+    assert_eq!(found(&[file], "archive"), ["$file"]);
+}
+
+#[test]
+fn a_markdown_links_address_should_still_find_the_message() {
+    assert_eq!(found(&[message("$link", "[notes](https://example.org)")], "example.org"), ["$link"]);
+}
+
+#[test]
+fn a_replys_quoted_fallback_should_not_find_the_reply() {
+    let mut reply = message("$reply", "> <@ada:example.org> budget\n\nThanks");
+    reply["content"]["m.relates_to"] = json!({"m.in_reply_to": {"event_id": "$original"}});
+    assert!(found(&[reply.clone()], "budget").is_empty());
+    assert_eq!(found(&[reply], "thanks"), ["$reply"]);
+}
+
+#[test]
+fn a_formatted_links_address_should_still_find_the_message() {
+    let mut link = message("$link", "see [docs](https://example.org/path)");
+    link["content"]["format"] = json!("org.matrix.custom.html");
+    link["content"]["formatted_body"] = json!("see <a href=\"https://example.org/path\">docs</a>");
+    assert_eq!(found(&[link], "example.org"), ["$link"]);
+}
+
+#[test]
+fn a_word_right_after_an_emoji_should_be_a_whole_word() {
+    assert_eq!(word_match("\u{26a0}\u{fe0f}Warning: disk", "warning").unwrap().fit, Fit::Word);
+}
+
+#[test]
+fn a_markdown_tables_cells_should_read_as_words() {
+    assert_eq!(found(&[message("$table", "| Build | passed |\n| - | - |")], "\"build passed\""), ["$table"]);
+}
+
+#[test]
+fn a_lone_quote_should_find_no_message() {
+    assert!(found(&[message("$any", "anything at all")], "\"").is_empty());
+}
+
+#[test]
+fn an_open_quote_should_match_its_words_together_while_typing() {
+    assert_eq!(phrases("deploy \"art  bo"), ["deploy", "art bo"]);
+}
+
 #[test]
 fn an_edit_should_replace_the_original_searchable_text() {
     let mut edit = message("$edit", "* replacement text");
@@ -189,6 +336,29 @@ async fn frequent_senders_should_be_ranked_before_newer_equal_message_matches() 
 }
 
 #[tokio::test]
+async fn a_hit_starting_a_word_should_rank_before_a_frequent_senders_hit_inside_a_word() {
+    let server = crate::test_server::Server::new(crate::test_server::thread_response);
+    let account = Account::for_test(&server.url()).await;
+    account
+        .client()
+        .sync_once(matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::ZERO))
+        .await
+        .unwrap();
+    let room = RoomId::parse("!room:example.org").unwrap();
+    {
+        let lock = account.client().event_cache_store().lock().await.unwrap();
+        let store = lock.as_clean().unwrap();
+        let mut inside = message("$inside", "ein gutes Angebot");
+        inside["sender"] = json!("@grace:example.org");
+        store.save_event(&room, event(inside)).await.unwrap();
+        store.save_event(&room, event(message("$word", "eine Art Bot"))).await.unwrap();
+    }
+    let usage = SearchUsage { people: BTreeMap::from([("@grace:example.org".into(), 10)]), ..SearchUsage::default() };
+    let hits = account.search_messages("bot", &MessageScope::default(), &usage).await.unwrap();
+    assert_eq!(hits.iter().map(|hit| hit.event_id.as_str()).collect::<Vec<_>>(), ["$word", "$inside"]);
+}
+
+#[tokio::test]
 async fn a_scoped_search_should_find_only_the_chosen_rooms_and_senders() {
     let server = crate::test_server::Server::new(crate::test_server::thread_response);
     let account = Account::for_test(&server.url()).await;
@@ -214,4 +384,15 @@ async fn a_scoped_search_should_find_only_the_chosen_rooms_and_senders() {
     assert!(account.search_messages("device", &elsewhere, &SearchUsage::default()).await.unwrap().is_empty());
     let here = MessageScope::room("!room:example.org");
     assert_eq!(account.search_messages("device", &here, &SearchUsage::default()).await.unwrap().len(), 2);
+}
+
+#[test]
+fn an_unvocalized_arabic_word_should_find_its_vocalized_form() {
+    let found = word_match("السَّلَامُ عَلَيْكُمْ", "السلام").expect("found");
+    assert_eq!(found.fit, Fit::Word);
+}
+
+#[test]
+fn an_unpointed_hebrew_word_should_find_its_pointed_form() {
+    assert!(word_match("סְלִיחָה", "סליחה").is_some());
 }
