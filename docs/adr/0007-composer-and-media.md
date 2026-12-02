@@ -40,15 +40,15 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     address's last characters still closes), and every line break stays one: chat text isn't
     wrapped by hand the way Markdown files are. Text without formatting goes plain.
     Code fences are Markdown's: the lines inside go as typed (toolbar marks there don't apply),
-    blank lines at a fence's edges go (HTML readers drop a code block's first line break), a
-    toolbar list item's marker goes on its first line with words (an item blank throughout goes
-    nowhere), a toolbar list or quote line's indent doesn't make it code, a
-    fence still open runs to the end (a blank last line doesn't close it), and `/plain` sends
-    everything as typed, with its words escaped as HTML so no client, this one included, reads
-    Markdown in them. Typed HTML is escaped before addresses, so an address below a `<div>`
-    line still goes as typed. Toolbar inline code reads nothing as Markdown (`__init__` keeps its
-    underscores). Typed HTML's tags are escaped a pass at a time, so code an HTML block held
-    keeps its `<`; past 16 passes, every `<` still read as markup is escaped.
+    blank lines at a fence's edges go (HTML readers drop a code block's first line break), a toolbar
+    list item's marker goes on its first line with words (an item blank throughout goes nowhere), a
+    toolbar list or quote line's indent doesn't make it code where Markdown nests nothing by it
+    (`composer::indent_lost`), a fence still open runs to the end (a blank last line doesn't close
+    it), and `/plain` sends everything as typed, with its words escaped as HTML so no client, this
+    one included, reads Markdown in them. Typed HTML is escaped before addresses, so an address
+    below a `<div>` line still goes as typed. Toolbar inline code reads nothing as Markdown
+    (`__init__` keeps its underscores). Typed HTML's tags are escaped a pass at a time, so code an
+    HTML block held keeps its `<`; past 16 passes, every `<` still read as markup is escaped.
   - What one send carries goes in order: the words, then each attachment. Each is its own
     `Command::Send`, so the engine runs a room's sends one after another in the order they came
     (`Running::sends`). The SDK sends an attachment straight to the server, past the room's send
@@ -56,41 +56,41 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     would wedge the queue and hold every later message in the room), so an attachment first
     waits for that queue to send the words before it (`queue_sent`): not when the queue is
     stopped or held by a message it couldn't send, which no wait would get out.
-  - Between an opening fence and its closing one Enter starts a new line instead of sending,
-    nothing is suggested, and a paste goes as plain text (a copied code block would carry on past
-    the closing fence), each line in the fence's quote or list item as Enter puts it, so a block is typed as in other chat apps; the caret stays in view as the
-    composer adds lines; Shift+Enter does the same. The new line stays in the fence's quote or
-    list item (a typed one's `>` and indent go on, before a line's own `>`s too; a toolbar
-    quote's line stays a quote, a toolbar list's goes on in its item), one step to undo. A slash command's
-    name isn't part of its line, so `/plain ```` opens a fence for Enter like any other.
-  - **Editing** a message puts back what was typed: its body, with the HTML's pills, when the
-    field rebuilt from it gives the same HTML again, as the SDK's sanitiser writes both out
-    (`composer::typed_field`, `html::same`; a pill's words inside an address aren't the pill);
-    else a message holding what a field can't (a table, a heading, a rule) as its Markdown
+  - Between an opening fence and its closing one Enter starts a new line instead of sending, nothing
+    is suggested, and a paste goes as plain text (a copied code block would carry on past the
+    closing fence), each line in the fence's quote or list item as Enter puts it (after the line's
+    own `>`s or indent), so a block is typed as in other chat apps; the caret stays in view as the
+    composer adds lines; Shift+Enter does the same. The new line stays in the fence's quote or list
+    item (a typed one's `>` and indent go on, before a line's own `>`s too; a toolbar quote's line
+    stays a quote, a toolbar list's goes on in its item), one step to undo. A slash command's name
+    isn't part of its line, so `/plain ```` opens a fence for Enter like any other.
+  - **Editing** a message puts back what was typed: its body, with the HTML's pills, when the field
+    rebuilt from it gives the same HTML again, as the SDK's sanitiser writes both out
+    (`composer::typed_field`, `html::same`; a pill's words inside an address aren't the pill); else
+    a message holding what a field can't (a table, a heading, a rule) as its Markdown
     (`html::to_editable_markdown`: spoilers and formulas held as placeholders, none in a link or
-    code, where Markdown keeps only words), every pill put back, as is HTML whose words
-    Markdown would read as formatting (a `/plain` message's stars), and otherwise (a message from another
-    client, or one sent before Markdown) the HTML in the field as rich text, each
-    code block with a language, and each right beside another block, as the fence it came from,
-    longer than any line of backticks in its code. An edit counts as unchanged when its field is
-    as it opened (text and formatting), so opening a message and sending it as it was sends no
-    edit.
+    code, where Markdown keeps only words), every pill put back, as is HTML whose words Markdown
+    would read as formatting (a `/plain` message's stars), and otherwise (a message from another
+    client, or one sent before Markdown) the HTML in the field as rich text, each code block with a
+    language, and each right beside another block, as the fence it came from, longer than any line
+    of backticks in its code. An edit counts as unchanged when its field is as it opened (text and
+    formatting), so opening a message and sending it as it was sends no edit.
   - **Pasting** text that is Markdown (`markdown::is_formatted`) puts it in as written, not the
     HTML an editor or page puts beside it: that would lose what a field can't hold (a table).
     A paste holding the app's own pills, or into a code block, pastes as before, as does one
     whose HTML holds inline code or a link (the composer's own `<code>__init__</code>`, a link
     named `__init__.py`), whose words as Markdown would read as formatting, unless it holds what
     a field can't; an address copied as code stays code.
-  - **The composer previews Markdown in place** (`ui::composer::markdown_preview`): the syntax
-    stays visible and editable, dimmed, while what it formats shows formatted: bold, italic,
-    strike, inline code on a tint, links in the accent, headings larger, quotes with a bar,
-    fenced and indented code in the monospace face on a tint. Tables stay as typed (no preview).
-    Fences of backticks or tildes hold Enter alike, found as Markdown reads them
-    (`markdown::fences`): in a quote or list item, typed or the toolbar's, and after typed HTML
-    too, never in the toolbar's inline code. The preview reads the text as it's sent
-    (`markdown::styles`, `markdown::address_escapes`: typed HTML escaped), so what follows a
-    `<div>` line previews, an address there keeps its words under toolbar formatting, and the toolbar keeps out of code, as it's sent. A
-    reference's definition is syntax, which the toolbar's formatting keeps out of.
+  - **The composer previews Markdown in place** (`ui::composer::markdown_preview`): the syntax stays
+    visible and editable, dimmed, while what it formats shows formatted: bold, italic, strike,
+    inline code on a tint, links in the accent, headings larger, quotes with a bar, fenced and
+    indented code in the monospace face on a tint. Tables stay as typed (no preview). Fences of
+    backticks or tildes hold Enter alike, found as Markdown reads them (`markdown::fences`): in a
+    quote or list item, typed or the toolbar's, and after typed HTML too, never in the toolbar's
+    inline code. The preview reads the text as it's sent (`markdown::styles`,
+    `markdown::address_escapes`: typed HTML escaped), so what follows a `<div>` line previews, an
+    address there keeps its words under toolbar formatting, and the toolbar keeps out of code, as
+    it's sent. A reference's definition is syntax, which the toolbar's formatting keeps out of.
   - **The timeline draws messages with rune-kit's Markdown renderer**, the app's own and every other
     client's: a message's Markdown is its body when it came without HTML but with Markdown in it
     (its raw HTML escaped to show as typed, `markdown::html_as_typed`), else its HTML read back as
@@ -104,22 +104,22 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     (`<b>Note:</b>text`, which Markdown's emphasis can't hug). Lists in a row alternate their
     markers (`-`/`*`, `.`/`)`) so Markdown keeps them apart. A body without HTML draws as Markdown
     only when it uses Markdown, its addresses as typed; plain words with a link keep the classic
-    layout. A link opens only to a web or mail address (`<ada@x.org>` too, a bare mailbox only) or a permalink, never the
-    app's own scheme (a spoiler's), which a sender could write to uncover one. Line breaks stay line breaks; links open
-    as the app opens them. Received HTML is also parsed once on arrival with `TextEdit::from_html`
-    (a sanitising parser) for what reads the message's words (previews, notifications, quotes,
-    search, the classic layout). Every bare web address in a message, plain or formatted, becomes a
-    link there too (`links::link_ranges`), except inside code and where the sender already linked
-    the words. Mention links are named in the reader's name format where Markdown reads them as
-    links (`markdown::mentions`), never in code. Pressing a link opens it in the browser (`on_link`,
-    `State::open_link`). Blocks are keyed by where they start in the Markdown, as the classic layout
-    keys its lines.
-  - **A code block** (a diff or patch too, labelled with its own fence's language, read as
-    renderers read it: first word, any case, `rust,ignore` is `rust`; a `mermaid` diagram shows
-    as its code, in the card too) is a card: a header with its language (or "Code") on the left
-    and a button copying its code on the right, over its lines in the language's colours. A block opening a
-    message (in a quote or list too) starts below the reach of the message's hover toolbar (`TOOLBAR_OVERLAP`), which
-    would otherwise cover that button.
+    layout. A link opens only to a web or mail address (`<ada@x.org>` too, a bare mailbox only) or a
+    permalink, never the app's own scheme (a spoiler's), which a sender could write to uncover one.
+    Line breaks stay line breaks; links open as the app opens them. Received HTML is also parsed
+    once on arrival with `TextEdit::from_html` (a sanitising parser) for what reads the message's
+    words (previews, notifications, quotes, search, the classic layout). Every bare web address in a
+    message, plain or formatted, becomes a link there too (`links::link_ranges`), except inside code
+    and where the sender already linked the words. Mention links are named in the reader's name
+    format where Markdown reads them as links (`markdown::mentions`), never in code. Pressing a link
+    opens it in the browser (`on_link`, `State::open_link`). Blocks are keyed by where they start in
+    the Markdown, as the classic layout keys its lines.
+  - **A code block** (a diff or patch too, labelled with its own fence's language, read as renderers
+    read it: first word, any case, `rust,ignore` is `rust`; a `mermaid` diagram shows as its code,
+    in the card too) is a card: a header with its language (or "Code") on the left and a button
+    copying its code on the right, over its lines in the language's colours. A block opening a
+    message (in a quote or list too) starts below the reach of the message's hover toolbar
+    (`TOOLBAR_OVERLAP`), which would otherwise cover that button.
   - A pasted lone web address goes into the draft as a link, and pasted over a selection links
     the selection (`Composer::paste_link`, one undo step); text typed after it is plain.
   - `Format` lists every toolbar action; the toolbar renders the list. Spoiler and Formula

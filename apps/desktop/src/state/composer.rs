@@ -257,7 +257,8 @@ fn markdown_of(edit: &TextEdit) -> (String, Vec<Piece>) {
     let mut out = String::with_capacity(edit.text.len());
     let mut pieces = Vec::new();
     let lines = edit.paragraphs();
-    let syntax = line_syntax(edit, &lines);
+    let lost = indent_lost(edit, &lines);
+    let syntax = line_syntax(edit, &lines, &lost);
     let mut previous: Option<Block> = None;
     // The width of the marker of the last item at each list level.
     let mut widths = [0usize; 8];
@@ -265,9 +266,6 @@ fn markdown_of(edit: &TextEdit) -> (String, Vec<Piece>) {
     // line with words (`- ` alone under words would underline them as a heading, and an item
     // starts with at most one blank line), and an item blank throughout goes nowhere.
     let mut wordless = false;
-    // The lines of code in Markdown fences, which keep their indent.
-    let fences = code_fences(edit);
-    let in_fence = |index: usize| fences.iter().any(|f| f.open < index && f.close.is_none_or(|close| index < close));
     let marker = |block: Block| if matches!(block, Block::Numbered(_)) { "1. " } else { "- " };
     let mut index = 0;
     while let Some(line) = lines.get(index) {
@@ -275,9 +273,10 @@ fn markdown_of(edit: &TextEdit) -> (String, Vec<Piece>) {
         let continues = line.soft_break && previous == Some(line.block);
         let blank = edit.text[line.range.clone()].trim().is_empty() && line.block != Block::Code;
         if listed && blank && (!continues || wordless) {
+            // Its marker isn't written yet: nothing under it is indented by it.
             if !continues {
                 let level = usize::from(line.block.list_level().unwrap_or(0)).min(widths.len() - 1);
-                widths[level] = marker(line.block).len();
+                widths[level] = 0;
             }
             wordless = true;
             previous = Some(line.block);
@@ -329,8 +328,7 @@ fn markdown_of(edit: &TextEdit) -> (String, Vec<Piece>) {
             Block::Quote => out.push_str("> "),
             _ => {}
         }
-        // In a list or quote, a line's indent would make it code; a fence's code keeps it.
-        let words = match framed(line.block) && !in_fence(index) {
+        let words = match lost[index] {
             true => words.trim_start(),
             false => &words,
         };
@@ -339,6 +337,35 @@ fn markdown_of(edit: &TextEdit) -> (String, Vec<Piece>) {
         index += 1;
     }
     (out, pieces)
+}
+
+/// For each of a field's `lines`, whether it goes without its indent, which would make it code
+/// where Markdown nests nothing by it: a toolbar list item's first line, and a toolbar quote or
+/// list line indented as code where it starts its quote or item or follows a blank line. Code in
+/// a Markdown fence keeps its indent, as does what Markdown nests (a typed list in a quote).
+fn indent_lost(edit: &TextEdit, lines: &[rune::ParagraphInfo]) -> Vec<bool> {
+    let fences = code_fences(edit);
+    let in_fence = |index: usize| fences.iter().any(|f| f.open < index && f.close.is_none_or(|close| index < close));
+    let blank = |line: &rune::ParagraphInfo| edit.text[line.range.clone()].trim().is_empty();
+    lines
+        .iter()
+        .enumerate()
+        .map(|(index, line)| {
+            let listed = matches!(line.block, Block::Bullet(_) | Block::Numbered(_));
+            if !(listed || line.block == Block::Quote) || in_fence(index) {
+                return false;
+            }
+            let previous = index.checked_sub(1).and_then(|before| lines.get(before));
+            let same = previous.is_some_and(|previous| previous.block == line.block);
+            let starts = !same || (listed && !line.soft_break);
+            let columns: usize = edit.text[line.range.clone()]
+                .chars()
+                .take_while(|c| c.is_whitespace())
+                .map(|c| if c == '\t' { 4 } else { 1 })
+                .sum();
+            (listed && starts) || (columns >= 4 && (starts || previous.is_some_and(blank)))
+        })
+        .collect()
 }
 
 /// The Markdown typed on one line of a field, as the toolbar's formatting must keep out of it
@@ -368,8 +395,9 @@ struct LineSyntax<'a> {
 }
 
 /// Each of `lines`' Markdown ([`LineSyntax`]). The Markdown is read with each pill as the
-/// punctuation-bounded piece it goes as ([`piece_mark`]), so nothing in a pill's words counts.
-fn line_syntax<'a>(edit: &'a TextEdit, lines: &[rune::ParagraphInfo]) -> Vec<LineSyntax<'a>> {
+/// punctuation-bounded piece it goes as ([`piece_mark`]), so nothing in a pill's words counts;
+/// a line that's `lost` its indent ([`indent_lost`]) isn't indented code.
+fn line_syntax<'a>(edit: &'a TextEdit, lines: &[rune::ParagraphInfo], lost: &[bool]) -> Vec<LineSyntax<'a>> {
     use matrix_core::markdown::Style;
     let mut syntax: Vec<LineSyntax<'a>> = lines.iter().map(|_| LineSyntax::default()).collect();
     // The lines a stretch touches, its ends included.
@@ -424,6 +452,10 @@ fn line_syntax<'a>(edit: &'a TextEdit, lines: &[rune::ParagraphInfo]) -> Vec<Lin
                     escaped.extend(typed.filter(|(_, c)| matches!(c, '`' | '~')).map(|(at, _)| marker.start + at));
                 }
             }
+            // Indented code whose first line goes without its indent isn't code once sent.
+            Style::CodeBlock
+                if !source[range.clone()].trim_start().starts_with(['`', '~'])
+                    && touched(&range).next().is_some_and(|line| lost[line]) => {}
             Style::Code | Style::CodeBlock | Style::Table => {
                 for line in touched(&range) {
                     syntax[line].literal.push(clip(&range, line));
@@ -691,20 +723,23 @@ fn fence_prefix(edit: &TextEdit, fence: matrix_core::markdown::Fence) -> String 
     before.chars().map(|c| if c == '>' || c.is_whitespace() { c } else { ' ' }).collect()
 }
 
-/// Keeps the caret's line, just broken off a line of code, in `block`: a toolbar quote stays a
-/// quote, and a toolbar list's code goes on in its item, as Shift+Enter would.
-fn keep_in_block(edit: &mut TextEdit, block: Block) {
-    match block {
-        Block::Quote => edit.set_block(Block::Quote),
-        Block::Bullet(_) | Block::Numbered(_) => {
-            edit.set_block(block);
-            let mut soft = edit.soft_breaks().to_vec();
-            soft.push(edit.line_of_byte(edit.focus) as u32);
-            soft.sort_unstable();
-            soft.dedup();
-            edit.set_soft_breaks(soft);
-        }
-        _ => {}
+/// Keeps `lines`, just broken off a line of code, in `block`: a toolbar quote's stay quoted, and
+/// a toolbar list's go on in its item, as Shift+Enter would.
+fn keep_in_block(edit: &mut TextEdit, block: Block, lines: Range<usize>) {
+    if lines.is_empty() || !matches!(block, Block::Quote | Block::Bullet(_) | Block::Numbered(_)) {
+        return;
+    }
+    let mut blocks = edit.blocks().to_vec();
+    for slot in blocks.iter_mut().skip(lines.start).take(lines.len()) {
+        *slot = block;
+    }
+    edit.set_blocks(blocks);
+    if block != Block::Quote {
+        let mut soft = edit.soft_breaks().to_vec();
+        soft.extend(lines.map(|line| line as u32));
+        soft.sort_unstable();
+        soft.dedup();
+        edit.set_soft_breaks(soft);
     }
 }
 
@@ -1547,23 +1582,38 @@ impl Composer {
         let block = self.edit.active_block();
         self.edit.undo_group(|edit| {
             edit.insert(&inserted);
-            keep_in_block(edit, block);
+            let line = edit.line_of_byte(edit.focus);
+            keep_in_block(edit, block, line..line + 1);
         });
     }
 
     /// A paste into a Markdown code fence: its lines as typed, each in the quote or list item
-    /// its fence is in, as Enter puts them; one step to undo.
+    /// its fence is in, as Enter puts them; one step to undo. On a line's own `>`s or indent,
+    /// it goes after them, where the line's code starts.
     pub fn paste_in_fence(&mut self, text: &str) {
-        let prefix = caret_fence(&self.edit).map(|fence| fence_prefix(&self.edit, fence)).unwrap_or_default();
-        let block = self.edit.active_block();
-        self.edit.undo_group(|edit| {
-            for (index, line) in text.split('\n').enumerate() {
-                if index > 0 {
-                    edit.insert(&format!("\n{prefix}"));
-                    keep_in_block(edit, block);
-                }
-                edit.insert(line.strip_suffix('\r').unwrap_or(line));
+        let Some(fence) = caret_fence(&self.edit) else { return self.edit.insert(text) };
+        let prefix = fence_prefix(&self.edit, fence);
+        let line = self.edit.line_of_byte(self.edit.focus);
+        if self.edit.anchor == self.edit.focus
+            && line != fence.open
+            && let Some(paragraph) = self.edit.paragraphs().get(line)
+        {
+            let own = self.edit.text[paragraph.range.clone()]
+                .char_indices()
+                .take_while(|(at, c)| *at < prefix.len() && (*c == '>' || c.is_whitespace()))
+                .last()
+                .map_or(0, |(at, c)| at + c.len_utf8());
+            let start = paragraph.range.start + own;
+            if self.edit.focus < start {
+                self.edit.set_selection(start, start);
             }
+        }
+        let lines: Vec<&str> = text.split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line)).collect();
+        let block = self.edit.active_block();
+        let first = self.edit.line_of_byte(self.edit.anchor.min(self.edit.focus));
+        self.edit.undo_group(|edit| {
+            edit.insert(&lines.join(&format!("\n{prefix}")));
+            keep_in_block(edit, block, first + 1..first + lines.len());
         });
     }
 
@@ -2170,6 +2220,60 @@ let x = 1;</code></pre><p>done</p>"#;
         c.edit.set_selection(6, 14);
         c.format(Format::Bold);
         assert_eq!(html_sent(c), "<ul><li>a</li><li><strong>indented</strong></li></ul>");
+    }
+
+    #[test]
+    fn a_typed_list_in_a_toolbar_quote_should_keep_its_nesting() {
+        let c = formatted("- a\n  - b", &[(0..9, Format::Quote)]);
+        assert_eq!(html_sent(c), "<blockquote><ul><li>a<ul><li>b</li></ul></li></ul></blockquote>");
+    }
+
+    #[test]
+    fn a_fence_in_a_typed_list_in_a_toolbar_quote_should_stay_in_the_item() {
+        let text = "- top\n  ```rust\n    let a = 1;\n  ```";
+        let c = formatted(text, &[(0..text.len(), Format::Quote)]);
+        let html = html_sent(c);
+        assert!(html.contains("<li>top<pre><code class=\"language-rust\">  let a = 1;</code></pre></li>"), "{html}");
+    }
+
+    #[test]
+    fn an_indented_first_toolbar_item_should_keep_its_formatting() {
+        for (format, sent) in [
+            (Format::BulletList, "<ul><li><strong>indented</strong></li></ul>"),
+            (Format::Quote, "<blockquote><p><strong>indented</strong></p></blockquote>"),
+        ] {
+            let c = formatted("    indented", &[(0..0, format), (4..12, Format::Bold)]);
+            assert_eq!(html_sent(c), sent);
+        }
+    }
+
+    #[test]
+    fn empty_parent_items_should_not_indent_their_child_into_code() {
+        let mut c = composer("\n\nx");
+        c.edit.set_blocks(vec![Block::Bullet(0), Block::Bullet(1), Block::Bullet(2)]);
+        assert!(!html_sent(c).contains("<pre>"));
+    }
+
+    #[test]
+    fn a_paste_before_a_quoted_code_lines_marker_should_go_after_it() {
+        let mut c = composer("> ```\n> here\n> ```");
+        c.edit.set_selection(6, 6);
+        c.paste_in_fence("a\nb");
+        assert_eq!(c.edit.text, "> ```\n> a\n> bhere\n> ```");
+    }
+
+    #[test]
+    fn a_paste_in_a_toolbar_list_fence_should_keep_its_lines_in_the_item_and_undo_at_once() {
+        let mut c = composer_at_end(formatted("```", &[(0..0, Format::BulletList)]));
+        c.new_code_line();
+        let before = (c.edit.text.clone(), c.edit.blocks().to_vec());
+        c.paste_in_fence("one\ntwo\nthree");
+        let mut undone = c.edit.clone();
+        undone.undo();
+        assert_eq!((undone.text.clone(), undone.blocks().to_vec()), before);
+        c.new_code_line();
+        c.edit.insert("```");
+        assert_eq!(html_sent(c), "<ul><li><pre><code>one\ntwo\nthree</code></pre></li></ul>");
     }
 
     #[test]

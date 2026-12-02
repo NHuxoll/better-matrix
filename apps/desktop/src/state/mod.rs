@@ -6049,8 +6049,9 @@ impl State {
         // Inline code and links copied as such (the composer's own `<code>__init__</code>`, a
         // link named `__init__.py`) keep them: their words as Markdown would read as formatting,
         // and an address in code isn't a link. Unless the HTML holds what a field can't.
+        let html = content.html().map(str::to_ascii_lowercase);
         let rich =
-            |tag: &str| content.html().is_some_and(|html| html.contains(tag) && !composer::holds_markdown_only(html));
+            |tag: &str| html.as_deref().is_some_and(|html| html.contains(tag) && !composer::holds_markdown_only(html));
         let (code, linked) = (rich("<code"), rich("<a "));
         // Markdown pastes as it is written, as the composer writes Markdown (ADR 0007): the HTML
         // an editor or page puts beside it would lose what a field can't hold (a table, say).
