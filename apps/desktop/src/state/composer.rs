@@ -1539,6 +1539,17 @@ impl Composer {
             && self.edit.pills().any(|(range, _)| end <= range.start && range.end <= last.range.end)
     }
 
+    /// Whether pasting `text` copied as `html` would put a code block in front of a spoiler on
+    /// the selection's last line: a pasted code block's last line takes the rest of that line,
+    /// and code lines keep no pills, so the spoiler's words would go as plain code.
+    pub fn pasting_code_reveals_spoiler(&self, text: &str, html: &str) -> bool {
+        let end = self.edit.anchor.max(self.edit.focus);
+        let line_end = self.edit.text[end..].find('\n').map_or(self.edit.text.len(), |at| end + at);
+        text.contains('\n')
+            && html.to_ascii_lowercase().contains("<pre")
+            && self.edit.pills().any(|(range, id)| id == "spoiler" && end <= range.start && range.end <= line_end)
+    }
+
     /// Whether a pill lies in the paragraphs the selection touches.
     fn pills_in_selected_paragraphs(&self) -> bool {
         let text = &self.edit.text;

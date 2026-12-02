@@ -104,6 +104,7 @@
   "composer.attach": "Attach files",
   "composer.edit_cancel": "Stop editing",
   "composer.editing": "Editing your message",
+  "composer.code_before_spoiler": "A code block can't be pasted in front of a spoiler: its words would show.",
   "composer.spoiler_in_code": "A spoiler can't be pasted into a code block: its words would show.",
   "composer.emoji": "Emoji",
   "composer.formatting": "Formatting",

@@ -491,8 +491,18 @@ fn markup_edits(text: &str, shown: bool, all: bool) -> Vec<(Range<usize>, String
     let mut image: Option<(Range<usize>, String)> = None;
     // Whether the event starts a line going on a paragraph.
     let mut line = false;
+    // How deep the event is, and the text's last block when it's a paragraph outside any other.
+    let (mut depth, mut last) = (0usize, None);
     for (event, range) in Parser::new_ext(text, OPTIONS).into_offset_iter() {
         let starts_line = std::mem::replace(&mut line, matches!(event, Event::SoftBreak | Event::HardBreak));
+        if depth == 0 {
+            last = matches!(event, Event::Start(Tag::Paragraph)).then(|| range.clone());
+        }
+        match event {
+            Event::Start(_) => depth += 1,
+            Event::End(_) => depth = depth.saturating_sub(1),
+            _ => {}
+        }
         match event {
             Event::Text(_) if shown && starts_line && image.is_none() => {
                 let words = &text[range.clone()];
@@ -563,6 +573,15 @@ fn markup_edits(text: &str, shown: bool, all: bool) -> Vec<(Range<usize>, String
                 }
             }
             _ => {}
+        }
+    }
+    // A last paragraph of a line or two opening with `|` is a table still arriving to the
+    // timeline's renderer, which would draw it as one.
+    if shown && let Some(last) = last {
+        let source = &text[last.clone()];
+        let lead = source.len() - source.trim_start().len();
+        if source.trim().starts_with('|') && source.trim_end().lines().count() <= 2 {
+            edits.push(escape(last.start + lead));
         }
     }
     edits.sort_by_key(|(range, _)| range.start);
@@ -1078,6 +1097,15 @@ mod tests {
         let shown = super::html(&html_as_typed(text));
         assert_eq!(shown, super::html(text), "{shown}");
         assert!(!shown.contains('!'), "{shown}");
+    }
+
+    #[test]
+    fn a_last_line_of_pipes_in_a_plain_body_should_show_as_typed() {
+        let text = "**Status**\n\n| job 1 | pending |";
+        assert_eq!(html_as_typed(text), "**Status**\n\n\\| job 1 | pending |");
+        assert_eq!(super::html(&html_as_typed(text)), super::html(text));
+        let table = "| a | b |\n| - | - |\n| 1 | 2 |";
+        assert_eq!(html_as_typed(table), table);
     }
 
     #[test]

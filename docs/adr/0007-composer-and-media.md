@@ -121,14 +121,15 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
   - **The timeline draws messages with rune-kit's Markdown renderer**, the app's own and every other
     client's: a message's Markdown is its body when it came without HTML but with Markdown in it
     (its raw HTML escaped to show as typed, its images as the links they're sent as, and a
-    number going on a paragraph's line (`2. Dezember`) as words, which rune-kit would otherwise
-    number as a list, `markdown::html_as_typed`), else its HTML read back as
+    number going on a paragraph's line (`2. Dezember`) and a last paragraph opening with `|` as
+    words, which rune-kit would otherwise draw as a list or a table still arriving,
+    `markdown::html_as_typed`), else its HTML read back as
     Markdown (`matrix_core::html::to_markdown`: mentions as matrix.to links drawn as chips, custom
     emoji as their short code drawn as the picture, tables as pipe tables, code blocks as fences in
     their language, the reply fallback dropped, ☑/☐ list items as tasks, an empty item keeping its
-    place). HTML Markdown can't hold
-    keeps the classic layout below: spoilers, formulas, underline, a custom emoji without an ASCII
-    short code (or two pictures under one, or words spelling its short code), a table too large to
+    place). HTML Markdown can't hold keeps the classic layout below: spoilers, formulas,
+    underline, a line break in inline code or a heading, a custom emoji without an ASCII short
+    code (or two pictures under one, or words spelling its short code), a table too large to
     fill out or wider than the renderer's 128 columns, and anything whose Markdown, read back, shows
     other words, other spacing between them or other inline formatting than the HTML
     (`<b>Note:</b>text`, which Markdown's emphasis can't hug). Lists in a row alternate their
@@ -210,7 +211,9 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
   shows as ordinary text, as fields keep no pills in code blocks; for the same reason the
   composer makes no spoiler or formula inside a code block, nor a code block over a pill, and a
   key or paste that would join a paragraph holding a pill onto a code block (Backspace or Delete
-  at the join, or typing, Enter, cutting or pasting over a selection across it) does nothing.
+  at the join, or typing, Enter, cutting or pasting over a selection across it) does nothing,
+  as does pasting a code block of more than one line in front of a spoiler on its line (its
+  last line would take the spoiler in; a notice says why).
   Any other change that strips a pill into a code block (the field's own cut, word deletion,
   Tab, input methods) is taken back after its frame, and again before a message is sent or
   scheduled (`Composer::keep_pills`), so a spoiler never leaves as plain words.

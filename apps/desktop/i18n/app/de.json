@@ -104,6 +104,7 @@
   "composer.attach": "Dateien anhängen",
   "composer.edit_cancel": "Bearbeiten beenden",
   "composer.editing": "Du bearbeitest deine Nachricht",
+  "composer.code_before_spoiler": "Ein Codeblock kann nicht vor einem Spoiler eingefügt werden: Seine Wörter wären sichtbar.",
   "composer.spoiler_in_code": "Ein Spoiler kann nicht in einen Codeblock eingefügt werden: Seine Wörter wären sichtbar.",
   "composer.emoji": "Emoji",
   "composer.formatting": "Formatierung",

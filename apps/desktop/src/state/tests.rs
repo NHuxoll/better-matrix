@@ -9390,3 +9390,38 @@ fn markdown_pasted_into_toolbar_code_should_stay_code() {
     };
     assert_eq!(html, "<p><code>foo__init__()</code></p>");
 }
+
+/// A field holding a spoiler, then words, with the caret at its start.
+fn spoiler_line(s: &mut State) {
+    s.composer.edit.insert_pill("spoiler", "the butler did it");
+    s.composer.edit.insert(" in the end");
+    s.composer.edit.set_selection(0, 0);
+}
+
+#[test]
+fn a_copied_code_line_pasted_before_a_spoiler_should_keep_it_hidden() {
+    let mut copied = Composer::default();
+    copied.edit.insert("setup:\nself.__init__()");
+    copied.edit.set_blocks(vec![rune::Block::Paragraph, rune::Block::Code]);
+    let end = copied.edit.text.len();
+    copied.edit.set_selection(6, end);
+    let (text, html) = (copied.edit.text[6..].to_owned(), copied.edit.selected_html());
+    let (mut s, _) = state();
+    spoiler_line(&mut s);
+    let content = rune::clipboard::ClipboardContent::new(text).with_html(&html);
+    assert!(s.paste_into_composer(ComposerTarget::Room, &content));
+    assert_eq!(s.composer.edit.pills().count(), 1);
+    assert!(s.notice.is_some());
+}
+
+#[test]
+fn a_code_block_pasted_before_a_spoiler_should_keep_it_hidden() {
+    let (mut s, _) = state();
+    spoiler_line(&mut s);
+    let content = rune::clipboard::ClipboardContent::new("print(1)\nprint(2)")
+        .with_html("<pre><code>print(1)\nprint(2)</code></pre>");
+    if !s.paste_into_composer(ComposerTarget::Room, &content) {
+        s.composer.edit.paste_html("<pre><code>print(1)\nprint(2)</code></pre>", "print(1)\nprint(2)");
+    }
+    assert_eq!(s.composer.edit.pills().count(), 1);
+}

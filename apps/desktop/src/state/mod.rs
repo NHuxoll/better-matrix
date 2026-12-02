@@ -6020,6 +6020,12 @@ impl State {
         if composer.replacing_selection_strips_pills() {
             return true;
         }
+        // Nor does a code block go in front of a spoiler, which its last line would take in.
+        if content.html().is_some_and(|html| composer.pasting_code_reveals_spoiler(content.text(), html)) {
+            self.notice = Some(Notice::problem(t!("composer.code_before_spoiler").to_owned()));
+            return true;
+        }
+        let composer = self.composer_mut(target);
         // A code block pastes plain text: a copied spoiler would go there as its words.
         if composer.pastes_into_code() && content.html().is_some_and(holds_spoiler) {
             self.notice = Some(Notice::problem(t!("composer.spoiler_in_code").to_owned()));

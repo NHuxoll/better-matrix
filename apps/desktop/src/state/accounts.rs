@@ -2196,7 +2196,17 @@ mod tests {
     fn dates_in_a_plain_body_should_show_as_written_not_numbered() {
         let markdown = rich_body("**Termine**\n2. Dezember\n7. Dezember", None).and_then(|rich| rich.markdown);
         let blocks = rune_kit::markdown::parse(markdown.as_deref().unwrap_or_default());
-        assert!(!blocks.iter().any(|block| matches!(block, rune_kit::markdown::Block::List { .. })), "{blocks:?}");
+        let [rune_kit::markdown::Block::Para(words)] = blocks.as_slice() else { panic!("{blocks:?}") };
+        let shown = format!("{words:?}");
+        assert!(shown.contains("2. Dezember") && shown.contains("7. Dezember"), "{shown}");
+    }
+
+    #[test]
+    fn a_last_line_of_pipes_in_a_plain_body_should_show_as_written() {
+        let markdown = rich_body("**Status**\n\n| job 1 | pending |", None).and_then(|rich| rich.markdown);
+        let blocks = rune_kit::markdown::parse(markdown.as_deref().unwrap_or_default());
+        let [_, rune_kit::markdown::Block::Para(words)] = blocks.as_slice() else { panic!("{blocks:?}") };
+        assert!(format!("{words:?}").contains("| job 1 | pending |"), "{words:?}");
     }
 
     #[test]

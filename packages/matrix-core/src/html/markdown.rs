@@ -343,6 +343,8 @@ impl Writer {
             "p" | "div" if self.in_cell() => self.text(" "),
             "p" | "div" => self.flush(),
             "br" if self.in_cell() => self.text(" "),
+            // Markdown can't break a line in inline code or a heading.
+            "br" if self.code.is_some() || !self.lead.is_empty() => return None,
             "br" => {
                 self.written.space();
                 let buffer = self.buffer();
@@ -935,6 +937,23 @@ mod tests {
         let html = crate::markdown::to_html("**Termine**\n2. Dezember\n7. Dezember").unwrap_or_default();
         let markdown = md(&html);
         assert!(markdown.contains("2\\. Dezember") && markdown.contains("7\\. Dezember"), "{html} {markdown:?}");
+    }
+
+    #[test]
+    fn a_line_break_markdown_cant_hold_should_keep_the_classic_renderer() {
+        assert_eq!(to_markdown("<p><code>git status<br>git diff</code></p>"), None);
+        assert_eq!(to_markdown("<h2>Morning<br>Afternoon</h2>"), None);
+    }
+
+    #[test]
+    fn a_last_line_of_pipes_should_stay_words() {
+        let markdown = md("<p><strong>Status</strong></p><p>| job 1 | pending |</p>");
+        assert!(rune_kit_safe(&markdown), "{markdown:?}");
+    }
+
+    /// Whether no paragraph line opens with a bare `|`, which rune-kit would draw as a table.
+    fn rune_kit_safe(markdown: &str) -> bool {
+        markdown.lines().all(|line| !line.trim_start().starts_with('|'))
     }
 
     #[test]
