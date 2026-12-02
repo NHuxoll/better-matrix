@@ -518,7 +518,9 @@ impl Writer {
                     let in_cell = self.in_cell();
                     let code = if in_cell { code.replace('|', "\\|") } else { code };
                     let ticks = "`".repeat(longest_run(&code, '`') + 1);
-                    let pad = if code.starts_with('`') || code.ends_with('`') { " " } else { "" };
+                    // Markdown takes a space off each end of code spaced at both: one more keeps it.
+                    let spaced = code.starts_with(' ') && code.ends_with(' ') && !code.trim().is_empty();
+                    let pad = if spaced || code.starts_with('`') || code.ends_with('`') { " " } else { "" };
                     self.buffer().push_str(&format!("{ticks}{pad}{code}{pad}{ticks}"));
                 }
             }
@@ -850,9 +852,12 @@ mod tests {
     }
 
     #[test]
-    fn words_markdown_would_run_together_should_keep_the_classic_renderer() {
-        // Markdown drops the space at the start of a code span spaced on both sides.
-        assert_eq!(to_markdown("a<code> b </code>c"), None);
+    fn inline_code_spaced_at_both_ends_should_keep_its_spaces() {
+        for html in ["a<code> b </code>c", "<p><code> x </code></p>", "<p>a <code> x </code> b</p>"] {
+            let markdown = md(html);
+            let shown = crate::markdown::html(&markdown);
+            assert!(shown.contains("<code> "), "{html} {markdown:?} {shown}");
+        }
     }
 
     #[test]

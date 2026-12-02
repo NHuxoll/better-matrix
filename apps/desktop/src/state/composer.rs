@@ -1028,7 +1028,7 @@ fn with_emoji(edit: &TextEdit, emoticons: Emoticons) -> std::borrow::Cow<'_, Tex
         .chain(
             markdown_styles(edit)
                 .into_iter()
-                .filter(|styled| matches!(styled.style, Style::Code | Style::CodeBlock))
+                .filter(|styled| matches!(styled.style, Style::Code | Style::CodeBlock | Style::Link))
                 .map(|styled| styled.range),
         )
         .collect();
@@ -2145,6 +2145,14 @@ mod tests {
         c.edit.set_selection(5, 7);
         c.format(Format::Code);
         assert_eq!(sent_body(c), "type :) for 🙂");
+    }
+
+    #[test]
+    fn an_emoticon_in_a_typed_links_words_should_be_sent_as_typed() {
+        assert_eq!(
+            sent_body(composer("[vote :) here](https://matrix.org) :)")),
+            "[vote :) here](https://matrix.org) 🙂"
+        );
     }
 
     #[test]
