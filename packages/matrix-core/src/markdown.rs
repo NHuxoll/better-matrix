@@ -204,32 +204,38 @@ pub struct Fence {
 /// assert_eq!(fences("```\n> ```"), [Fence { open: 0, close: None }]);
 /// ```
 pub fn fences(text: &str) -> Vec<Fence> {
+    // Raw HTML reads as typed, as it's sent: a `<div>` line opens no HTML block.
+    let text = &*markup_as_typed(text, false);
     let line_of = |at: usize| text[..at].matches('\n').count();
-    Parser::new_ext(text, OPTIONS)
-        .into_offset_iter()
-        .filter_map(|(event, range)| {
-            let Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_))) = event else { return None };
-            let source = text.get(range.clone())?;
-            let mark = source.chars().next().filter(|c| matches!(c, '`' | '~'))?;
-            let length = source.len() - source.trim_start_matches(mark).len();
-            let block = source.trim_end_matches('\n');
-            let open = line_of(range.start);
-            let last = open + block.matches('\n').count();
-            // The closing line in the quotes the opening one is in.
-            let quotes = text[text[..range.start].rfind('\n').map_or(0, |at| at + 1)..range.start].matches('>').count();
-            let mut closing = block.rsplit('\n').next().unwrap_or_default().trim();
-            for _ in 0..quotes {
-                closing = closing.strip_prefix('>').unwrap_or(closing).trim_start();
+    let mut fences = Vec::new();
+    // The block being read: where it starts and ends, and where its code ends so far.
+    let mut open: Option<(Range<usize>, usize)> = None;
+    for (event, range) in Parser::new_ext(text, OPTIONS).into_offset_iter() {
+        match event {
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_))) => open = Some((range.clone(), range.start)),
+            Event::Text(_) => {
+                if let Some((_, code)) = &mut open {
+                    *code = range.end;
+                }
             }
-            let closed = last > open && closing.len() >= length && closing.chars().all(|c| c == mark);
-            let close = match closed {
-                true => Some(last),
-                false if text[range.end..].trim().is_empty() => None,
-                false => Some(last + 1),
-            };
-            Some(Fence { open, close })
-        })
-        .collect()
+            Event::End(TagEnd::CodeBlock) => {
+                let Some((block, code)) = open.take() else { continue };
+                let source = text[block.clone()].trim_end_matches('\n');
+                let first = line_of(block.start);
+                let last = first + source.matches('\n').count();
+                let last_start = block.start + source.rfind('\n').map_or(0, |at| at + 1);
+                // Its last line closes it unless it's code (a fence indented into the code).
+                let close = match last > first && code <= last_start {
+                    true => Some(last),
+                    false if text[block.end..].trim().is_empty() => None,
+                    false => Some(last + 1),
+                };
+                fences.push(Fence { open: first, close });
+            }
+            _ => {}
+        }
+    }
+    fences
 }
 
 /// A fence's language as renderers read it: its first word, lowercase (`rust,ignore` is `rust`).
@@ -331,9 +337,9 @@ fn closing(text: &str, event: &Event, range: &Range<usize>) -> Option<(Range<usi
 /// `text`'s bare web addresses, without the emphasis that closes on their last characters
 /// (`**see https://x.org**`); `closes` holds each emphasis element and its closing length.
 fn addresses<'a>(text: &'a str, closes: &'a [(Range<usize>, usize)]) -> impl Iterator<Item = Range<usize>> + 'a {
-    // An address may open a word after emphasis (`**https://x.org**`).
+    // An address may open a word after emphasis or other punctuation (`(**https://x.org**)`).
     let links = text.split_whitespace().flat_map(move |word| {
-        let address = word.trim_start_matches(['*', '_', '~']);
+        let address = word.trim_start_matches(|c: char| !c.is_alphanumeric());
         let at = address.as_ptr() as usize - text.as_ptr() as usize;
         crate::links::link_ranges(address).map(move |link| at + link.start..at + link.end)
     });
@@ -362,32 +368,63 @@ fn markup_as_typed(text: &str, images: bool) -> std::borrow::Cow<'_, str> {
     if !text.contains('<') && !(images && text.contains("![")) {
         return std::borrow::Cow::Borrowed(text);
     }
-    let mut starts: Vec<usize> = Parser::new_ext(text, OPTIONS)
-        .into_offset_iter()
-        .flat_map(|(event, range)| match event {
-            Event::Html(_) | Event::InlineHtml(_) => {
-                let from = range.start;
-                text.get(range).unwrap_or_default().match_indices('<').map(move |(at, _)| from + at).collect()
+    let mut text = std::borrow::Cow::Borrowed(text);
+    // Each pass escapes what starts markup: what an HTML block held reads as Markdown once its
+    // opening tag is escaped, and may hold more (its code keeps its `<`).
+    for _ in 0..16 {
+        let edits = markup_edits(&text, images);
+        if edits.is_empty() {
+            break;
+        }
+        let mut out = String::with_capacity(text.len() + edits.len());
+        let mut at = 0;
+        for (range, with) in edits {
+            if range.start < at {
+                continue;
             }
-            // An image shows as the link it's sent as: pictures aren't fetched from anywhere.
-            Event::Start(Tag::Image { .. }) if images => vec![range.start],
-            _ => Vec::new(),
-        })
-        .collect();
-    if starts.is_empty() {
-        return std::borrow::Cow::Borrowed(text);
+            out.push_str(&text[at..range.start]);
+            out.push_str(&with);
+            at = range.end;
+        }
+        out.push_str(&text[at..]);
+        text = std::borrow::Cow::Owned(out);
     }
-    starts.sort_unstable();
-    starts.dedup();
-    let mut out = String::with_capacity(text.len() + starts.len());
-    let mut at = 0;
-    for start in starts {
-        out.push_str(&text[at..start]);
-        out.push('\\');
-        at = start;
+    text
+}
+
+/// One pass of [`markup_as_typed`]: what to write in place of each stretch, in order.
+fn markup_edits(text: &str, images: bool) -> Vec<(Range<usize>, String)> {
+    let mut edits = Vec::new();
+    let escape = |at: usize| (at..at, "\\".to_owned());
+    let mut links = 0usize;
+    // An image in a link being read: its source, and where its words end so far.
+    let mut image: Option<(Range<usize>, usize)> = None;
+    for (event, range) in Parser::new_ext(text, OPTIONS).into_offset_iter() {
+        match event {
+            Event::Start(Tag::HtmlBlock) => {
+                edits.extend(text[range.clone()].find('<').map(|at| escape(range.start + at)))
+            }
+            Event::InlineHtml(_) => edits.push(escape(range.start)),
+            Event::Start(Tag::Link { .. }) => links += 1,
+            Event::End(TagEnd::Link) => links = links.saturating_sub(1),
+            // An image shows as the link it's sent as: pictures aren't fetched from anywhere. In
+            // a link, it's its words, as links don't nest.
+            Event::Start(Tag::Image { .. }) if images && links > 0 => image = Some((range.clone(), range.start + 2)),
+            Event::Start(Tag::Image { .. }) if images => edits.push(escape(range.start)),
+            Event::End(TagEnd::Image) => {
+                if let Some((source, words)) = image.take() {
+                    edits.push((source.clone(), text[source.start + 2..words].to_owned()));
+                }
+            }
+            _ => {
+                if let Some((_, words)) = &mut image {
+                    *words = range.end;
+                }
+            }
+        }
     }
-    out.push_str(&text[at..]);
-    std::borrow::Cow::Owned(out)
+    edits.sort_by_key(|(range, _)| range.start);
+    edits
 }
 
 /// How a stretch of Markdown source looks while it is written ([`styles`]).
@@ -447,7 +484,14 @@ pub fn styles(text: &str) -> Vec<Styled> {
     let mut framed: Vec<Range<usize>> = Vec::new();
     let mut tables = 0usize;
     // Emphasis Markdown reads inside a bare web address isn't: the address is sent as typed.
-    let events: Vec<(Event, Range<usize>)> = Parser::new_ext(text, OPTIONS).into_offset_iter().collect();
+    let mut parser = Parser::new_ext(text, OPTIONS).into_offset_iter();
+    let events: Vec<(Event, Range<usize>)> = parser.by_ref().collect();
+    // A reference's definition (`[ref]: https://x.org`) is syntax: it shows nowhere.
+    for (_, definition) in parser.reference_definitions().iter() {
+        let source = text.get(definition.span.clone()).unwrap_or_default();
+        let end = definition.span.start + source.trim_end().len();
+        styled.push(Styled { range: definition.span.start..end, style: Style::Marker });
+    }
     let closes: Vec<(Range<usize>, usize)> =
         events.iter().filter_map(|(event, range)| closing(text, event, range)).collect();
     let addresses: Vec<Range<usize>> = addresses(text, &closes).collect();
@@ -593,32 +637,23 @@ fn render(text: &str) -> (String, bool) {
     // written starts its code.
     let mut head = false;
     let mut code = None;
-    // How many links are open, and for each image open whether it went as a link: one inside
-    // a link goes as its words, as links don't nest.
-    let mut links = 0usize;
-    let mut images: Vec<bool> = Vec::new();
+    // For each link or image open, whether it went as a link: one inside another goes as its
+    // words, as links don't nest.
+    let mut anchors: Vec<bool> = Vec::new();
     for event in Parser::new_ext(text, OPTIONS) {
         match event {
-            Event::Start(ref tag @ Tag::Image { .. }) => {
+            Event::Start(ref tag @ (Tag::Link { .. } | Tag::Image { .. })) => {
                 formatted = true;
-                images.push(links == 0);
-                if links == 0 {
+                let anchor = !anchors.contains(&true);
+                anchors.push(anchor);
+                if anchor {
                     open(tag, &mut html);
                 }
             }
-            Event::End(TagEnd::Image) => {
-                if images.pop() == Some(true) {
+            Event::End(TagEnd::Link | TagEnd::Image) => {
+                if anchors.pop() == Some(true) {
                     html.push_str("</a>");
                 }
-            }
-            Event::Start(ref tag @ Tag::Link { .. }) => {
-                formatted = true;
-                links += 1;
-                open(tag, &mut html);
-            }
-            Event::End(TagEnd::Link) => {
-                links = links.saturating_sub(1);
-                html.push_str("</a>");
             }
             Event::Start(tag @ Tag::CodeBlock(_)) => {
                 formatted = true;
@@ -815,6 +850,46 @@ mod tests {
     #[test]
     fn code_opening_a_quote_should_open_the_text() {
         assert_eq!(super::opening_code("> ```rust\n> a\n> ```").as_deref(), Some("rust"));
+    }
+
+    #[test]
+    fn code_in_typed_html_should_keep_its_words() {
+        assert_eq!(
+            to_html("<p>Use `Vec<T>` here</p>").as_deref(),
+            Some("<p>&lt;p&gt;Use <code>Vec&lt;T&gt;</code> here&lt;/p&gt;</p>")
+        );
+    }
+
+    #[test]
+    fn a_linked_image_in_a_plain_body_should_show_as_its_link() {
+        assert_eq!(html_as_typed("[![cat](https://img.org/cat)](https://docs.org)"), "[cat](https://docs.org)");
+    }
+
+    #[test]
+    fn a_link_inside_a_link_should_go_as_its_words() {
+        assert_eq!(
+            to_html("[a <https://x.org> b](https://y.org)").as_deref(),
+            Some("<p><a href=\"https://y.org\">a https://x.org b</a></p>")
+        );
+    }
+
+    #[test]
+    fn an_address_after_punctuation_should_stay_as_typed() {
+        assert_eq!(
+            to_html("(**https://x.org/__a__**)").as_deref(),
+            Some("<p>(<strong>https://x.org/__a__</strong>)</p>")
+        );
+    }
+
+    #[test]
+    fn a_fence_indented_into_the_code_should_not_close_it() {
+        assert_eq!(super::fences("```\nx\n    ```"), [super::Fence { open: 0, close: None }]);
+        assert_eq!(super::fences("- ```\n  x\n  ```"), [super::Fence { open: 0, close: Some(2) }]);
+    }
+
+    #[test]
+    fn a_references_definition_should_be_syntax() {
+        assert!(styled("[a][r]\n\n[r]: https://x.org", Style::Marker).contains(&"[r]: https://x.org"));
     }
 
     #[test]

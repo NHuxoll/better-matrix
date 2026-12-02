@@ -8,8 +8,9 @@ use super::{attribute, decode, link_pill, mention_link, tag_name};
 /// `html` (Matrix HTML, as the SDK's sanitiser leaves it) as Markdown, or `None` when it holds
 /// what Markdown can't carry: a spoiler, whose words must stay hidden, maths, underline, a
 /// custom emoji without a short code the renderer draws (or two pictures under one, or words
-/// spelling its short code), or a table too large to fill out. A reply's quoted fallback is left out. Colours, superscripts and the
-/// like keep their words only; images other than custom emoji, their description.
+/// spelling its short code), or a table too large to fill out. A reply's quoted fallback is
+/// left out. Colours, superscripts and the like keep their words only; images other than custom
+/// emoji, their description.
 ///
 /// The Markdown is read back before it is given: when its words or their inline formatting
 /// (bold, italic, strikethrough, code, links) differ from the HTML's, as where Markdown's rules
@@ -21,6 +22,28 @@ use super::{attribute, decode, link_pill, mention_link, tag_name};
 /// assert_eq!(to_markdown("<span data-mx-spoiler>secret</span>"), None);
 /// ```
 pub fn to_markdown(html: &str) -> Option<String> {
+    convert(html, false)
+}
+
+/// `html` as Markdown to edit: as [`to_markdown`] writes it, but each spoiler and formula, which
+/// Markdown can't carry, is a placeholder ([`held`]) for the field to put its pill back in.
+///
+/// ```
+/// use matrix_core::html::{held, to_editable_markdown};
+/// let html = "<p>a __b__ <span data-mx-spoiler>c</span></p>";
+/// assert_eq!(to_editable_markdown(html), Some(format!("a \\_\\_b\\_\\_ {}", held(0))));
+/// ```
+pub fn to_editable_markdown(html: &str) -> Option<String> {
+    convert(html, true)
+}
+
+/// What stands for the `index`th spoiler or formula in [`to_editable_markdown`]'s Markdown:
+/// private-use characters no one types.
+pub fn held(index: usize) -> String {
+    format!("\u{e000}{index}\u{e001}")
+}
+
+fn convert(html: &str, hold: bool) -> Option<String> {
     let mut writer = Writer::default();
     let mut rest = html;
     while !rest.is_empty() {
@@ -43,7 +66,11 @@ pub fn to_markdown(html: &str) -> Option<String> {
             rest = rest.find("</mx-reply>").map_or("", |at| &rest[at + "</mx-reply>".len()..]);
             continue;
         }
-        if closing {
+        let pill = attribute(tag, "data-mx-spoiler").is_some() || attribute(tag, "data-mx-maths").is_some();
+        if hold && pill && !closing {
+            writer.hold();
+            rest = super::element_text(rest, &name).1;
+        } else if closing {
             writer.close(&name);
         } else {
             writer.open(&name, tag)?;
@@ -164,6 +191,8 @@ struct Writer {
     emoji: Vec<(String, String)>,
     /// Why the HTML can't be written: something Markdown can't carry.
     refused: bool,
+    /// How many spoilers and formulas were [`held`].
+    held: usize,
 }
 
 impl Writer {
@@ -198,6 +227,15 @@ impl Writer {
     fn note(&mut self, words: &str, extra: u8) {
         let style = self.style() | extra;
         self.written.push(words, style);
+    }
+
+    /// Writes the next [`held`] placeholder.
+    fn hold(&mut self) {
+        self.words_start();
+        let mark = held(self.held);
+        self.held += 1;
+        self.note(&mark, 0);
+        self.buffer().push_str(&mark);
     }
 
     /// Words, as HTML shows them: runs of white space as one space, none at a line's start.
@@ -590,8 +628,9 @@ impl Writer {
         self.flush();
         let markdown = self.out.trim_end().to_owned();
         // The renderer draws a short code wherever it is written: words spelling one aren't.
+        let read: String = self.written.chars.iter().map(|(c, _)| c).collect();
         let named_alike = self.emoji.iter().any(|(name, _)| {
-            markdown.matches(name.as_str()).count() > self.emoji.iter().filter(|(other, _)| other == name).count()
+            read.matches(name.as_str()).count() > self.emoji.iter().filter(|(other, _)| other == name).count()
         });
         (!self.refused && !named_alike && read_back(&markdown) == self.written).then_some(markdown)
     }
@@ -745,6 +784,7 @@ mod tests {
     #[test]
     fn words_spelling_a_custom_emojis_short_code_should_keep_the_classic_renderer() {
         assert_eq!(to_markdown(":cat: <img data-mx-emoticon src=\"mxc://x/a\" alt=\":cat:\">"), None);
+        assert_eq!(to_markdown(":a_b: <img data-mx-emoticon src=\"mxc://x/a\" alt=\":a_b:\">"), None);
     }
 
     #[test]

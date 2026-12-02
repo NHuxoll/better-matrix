@@ -20,7 +20,7 @@ use crate::permalinks::{LinkTarget, Permalink};
 
 mod markdown;
 
-pub use markdown::to_markdown;
+pub use markdown::{held, to_editable_markdown, to_markdown};
 
 /// The height custom emoji are sent at, in pixels, as other clients send them.
 const EMOTE_HEIGHT: u32 = 32;

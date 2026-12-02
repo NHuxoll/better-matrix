@@ -59,7 +59,8 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     field rebuilt from it gives the same HTML again, as the SDK's sanitiser writes both out
     (`composer::typed_field`, `html::same`; a pill's words inside an address aren't the pill);
     else a message holding what a field can't (a table, a heading) as its Markdown
-    (`html::to_markdown`), its mentions and custom emoji pills again, as is HTML whose words
+    (`html::to_editable_markdown`: spoilers and formulas held as placeholders), every pill put
+    back, as is HTML whose words
     Markdown would read as formatting (a `/plain` message's stars), and otherwise (a message from another
     client, or one sent before Markdown) the HTML in the field as rich text, each
     code block with a language, and each right beside another block, as the fence it came from,
@@ -74,30 +75,31 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     strike, inline code on a tint, links in the accent, headings larger, quotes with a bar,
     fenced and indented code in the monospace face on a tint. Tables stay as typed (no preview).
     Fences of backticks or tildes hold Enter alike, found as Markdown reads them
-    (`markdown::fences`): in a typed quote or list item too.
-  - **The timeline draws messages with rune-kit's Markdown renderer**, the app's own and every
-    other client's: a message's Markdown is its body when it came without HTML but with Markdown
-    in it (its raw HTML escaped to show as typed, `markdown::html_as_typed`), else its HTML read back as Markdown
-    (`matrix_core::html::to_markdown`: mentions as matrix.to links drawn as chips, custom emoji as
-    their short code drawn as the picture, tables as pipe tables, code blocks as fences in their
-    language, the reply fallback dropped, ☑/☐ list items as tasks). HTML Markdown can't hold
-    keeps the classic layout below: spoilers, formulas, underline, a custom emoji without an
-    ASCII short code (or two pictures under one, or words spelling its short code), a table too large to fill out or wider than
-    the renderer's 128 columns, and anything whose Markdown, read back, shows other words, other
-    spacing between them or other inline formatting than the HTML (`<b>Note:</b>text`, which
-    Markdown's emphasis can't hug). Lists in a row alternate their markers (`-`/`*`, `.`/`)`)
-    so Markdown keeps them apart. A body without HTML draws as
-    Markdown only when it uses Markdown, its addresses as typed; plain words with a link keep the
-    classic layout. A link opens only to a web or mail address or a permalink, never the app's
-    own scheme (a spoiler's), which a sender could write to uncover one. Line breaks stay line breaks; links
-    open as the app opens them. Received HTML is also parsed once on arrival with
-    `TextEdit::from_html` (a sanitising parser) for what reads the message's words (previews,
-    notifications, quotes, search, the classic layout). Every bare web address in a message,
-    plain or formatted, becomes a link there too (`links::link_ranges`), except inside code and
-    where the sender already linked the words. Mention links are named in the reader's name
-    format where Markdown reads them as links (`markdown::mentions`), never in code. Pressing a link opens it in the browser
-    (`on_link`, `State::open_link`). Blocks are keyed by where they start in the Markdown, as the
-    classic layout keys its lines.
+    (`markdown::fences`): in a quote or list item, typed or the toolbar's, and after typed HTML
+    too. A reference's definition is syntax, which the toolbar's formatting keeps out of.
+  - **The timeline draws messages with rune-kit's Markdown renderer**, the app's own and every other
+    client's: a message's Markdown is its body when it came without HTML but with Markdown in it
+    (its raw HTML escaped to show as typed, `markdown::html_as_typed`), else its HTML read back as
+    Markdown (`matrix_core::html::to_markdown`: mentions as matrix.to links drawn as chips, custom
+    emoji as their short code drawn as the picture, tables as pipe tables, code blocks as fences in
+    their language, the reply fallback dropped, ☑/☐ list items as tasks). HTML Markdown can't hold
+    keeps the classic layout below: spoilers, formulas, underline, a custom emoji without an ASCII
+    short code (or two pictures under one, or words spelling its short code), a table too large to
+    fill out or wider than the renderer's 128 columns, and anything whose Markdown, read back, shows
+    other words, other spacing between them or other inline formatting than the HTML
+    (`<b>Note:</b>text`, which Markdown's emphasis can't hug). Lists in a row alternate their
+    markers (`-`/`*`, `.`/`)`) so Markdown keeps them apart. A body without HTML draws as Markdown
+    only when it uses Markdown, its addresses as typed; plain words with a link keep the classic
+    layout. A link opens only to a web or mail address or a permalink, never the app's own scheme (a
+    spoiler's), which a sender could write to uncover one. Line breaks stay line breaks; links open
+    as the app opens them. Received HTML is also parsed once on arrival with `TextEdit::from_html`
+    (a sanitising parser) for what reads the message's words (previews, notifications, quotes,
+    search, the classic layout). Every bare web address in a message, plain or formatted, becomes a
+    link there too (`links::link_ranges`), except inside code and where the sender already linked
+    the words. Mention links are named in the reader's name format where Markdown reads them as
+    links (`markdown::mentions`), never in code. Pressing a link opens it in the browser (`on_link`,
+    `State::open_link`). Blocks are keyed by where they start in the Markdown, as the classic layout
+    keys its lines.
   - **A code block** (a diff or patch too, labelled with its own fence's language, read as
     renderers read it: first word, any case, `rust,ignore` is `rust`; a `mermaid` diagram shows
     as its code, in the card too) is a card: a header with its language (or "Code") on the left
