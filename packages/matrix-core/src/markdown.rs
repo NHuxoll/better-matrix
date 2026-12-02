@@ -220,8 +220,16 @@ pub fn fences(text: &str) -> Vec<Fence> {
     let mut fences = Vec::new();
     // The block being read: where it starts and ends, and where its code ends so far.
     let mut open: Option<(Range<usize>, usize)> = None;
+    // The quotes and list items the text is in at this point, innermost last: whether each is a
+    // quote.
+    let mut containers: Vec<bool> = Vec::new();
     for (event, range) in Parser::new_ext(text, OPTIONS).into_offset_iter() {
         match event {
+            Event::Start(Tag::BlockQuote(_)) => containers.push(true),
+            Event::Start(Tag::Item) => containers.push(false),
+            Event::End(TagEnd::BlockQuote(_) | TagEnd::Item) => {
+                containers.pop();
+            }
             Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_))) => open = Some((range.clone(), range.start)),
             Event::Text(_) => {
                 if let Some((_, code)) = &mut open {
@@ -238,9 +246,21 @@ pub fn fences(text: &str) -> Vec<Fence> {
                 // code) nor a blank line it runs out on.
                 let mark = source.trim_start().chars().next().unwrap_or('`');
                 let fenced = text[last_start..block.start + source.len()].contains(mark);
+                // What follows is blank, and in a quote's fence each blank line a quote's: a line
+                // without its `>` is outside the quote, and so the fence.
+                let rest = &text[block.start + source.len()..];
+                let quoted = containers.last().copied().unwrap_or(false);
+                let in_quote = |line: &str| {
+                    line.trim_start().starts_with('>')
+                        && line.trim_matches(|c: char| c == '>' || c.is_whitespace()).is_empty()
+                };
+                let runs_on = match quoted {
+                    true => rest.strip_prefix('\n').unwrap_or(rest).lines().all(in_quote),
+                    false => rest.trim().is_empty(),
+                };
                 let close = match last > first && code <= last_start && fenced {
                     true => Some(last),
-                    false if text[block.end..].trim().is_empty() => None,
+                    false if runs_on => None,
                     false => Some(last + 1),
                 };
                 fences.push(Fence { open: first, close });
@@ -647,11 +667,12 @@ fn typed_styles(text: &str) -> Vec<Styled> {
                 framed.push(range.clone());
                 styled.push(Styled { range, style });
             }
-            Event::Code(code) => {
-                // The code between the backticks shows; the backticks are markers.
-                if let Some(at) = text.get(range.clone()).and_then(|source| source.find(&*code)) {
-                    words.push(range.start + at..range.start + at + code.len());
-                }
+            Event::Code(_) => {
+                // The code between the backticks shows (over a line break too); the backticks
+                // are markers.
+                let source = text.get(range.clone()).unwrap_or_default();
+                let ticks = source.len() - source.trim_start_matches('`').len();
+                words.push(range.start + ticks..range.end.saturating_sub(ticks).max(range.start + ticks));
                 framed.push(range.clone());
                 styled.push(Styled { range, style: Style::Code });
             }
@@ -902,6 +923,17 @@ fn escape(text: &str, html: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::{Style, Styled, html_as_typed, is_formatted, styles, to_html};
+
+    #[test]
+    fn a_blank_line_after_a_quoted_fence_should_be_outside_it() {
+        assert_eq!(super::fences("> ```\n> x\n\n"), [super::Fence { open: 0, close: Some(2) }]);
+    }
+
+    #[test]
+    fn inline_code_over_a_line_break_should_show_its_words() {
+        let marked: Vec<_> = styles("`x\ny`").into_iter().filter(|styled| styled.style == Style::Marker).collect();
+        assert_eq!(marked.iter().map(|styled| styled.range.clone()).collect::<Vec<_>>(), [0..1, 4..5]);
+    }
 
     #[test]
     fn a_table_in_a_quote_should_show_its_cells_as_typed() {

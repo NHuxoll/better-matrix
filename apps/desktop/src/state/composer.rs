@@ -332,7 +332,8 @@ fn lay_out(
         // Its first words start the item.
         let continues = continues && !(listed && wordless);
         wordless = false;
-        if !out.is_empty() {
+        // Each line written goes on a line of its own, a blank first one too.
+        if starts.iter().any(Option::is_some) {
             out.push('\n');
         }
         let in_fence = |index: usize| fenced.get(index).is_some_and(|fenced| *fenced);
@@ -622,26 +623,56 @@ fn line_syntax<'a>(edit: &'a TextEdit, lines: &[rune::ParagraphInfo], source: &S
 }
 
 /// A field's text as its Markdown reads, byte for byte: each pill and each stretch of the
-/// toolbar's inline code as the punctuation-bounded pieces it goes as ([`piece_mark`]), so
-/// nothing in its words counts, and each line of a code block made with the toolbar as letters,
-/// since it goes in a fence of its own.
+/// toolbar's inline code and links as the punctuation-bounded pieces it goes as
+/// ([`piece_mark`]), so nothing in its words counts (the blank space at a stretch's edges stays,
+/// as it goes outside its pieces), and each line of a code block made with the toolbar as
+/// letters, since it goes in a fence of its own.
 fn markdown_source(edit: &TextEdit) -> String {
     let mut masked = edit.text.clone();
     let code = edit.paragraphs().into_iter().filter(|line| line.block == Block::Code).map(|line| (line.range, 'x'));
     let inline = edit.marks().iter().filter(|mark| mark.mark == Mark::Code).map(|mark| (mark.range(), ','));
     let pills = edit.pills().map(|(range, _)| (range, ','));
-    for (range, edge) in code.chain(inline).chain(pills) {
-        // Line by line: a stretch of code may run over a line break, which stays one.
-        let fill: Vec<String> = masked[range.clone()]
-            .split('\n')
-            .map(|part| match part.len() {
-                0 | 1 => edge.to_string().repeat(part.len()),
-                length => format!("{edge}{}{edge}", "x".repeat(length - 2)),
-            })
+    mask(&mut masked, code.chain(inline).chain(pills));
+    let links: Vec<Range<usize>> =
+        edit.marks().iter().filter(|mark| matches!(mark.mark, Mark::Link(_))).map(rune::MarkRange::range).collect();
+    if !links.is_empty() {
+        // A link typed as Markdown under a toolbar link stays one: the toolbar's keeps out of it.
+        let mut typed: Vec<Range<usize>> = matrix_core::markdown::styles(&masked)
+            .into_iter()
+            .filter(|styled| styled.style == matrix_core::markdown::Style::Link)
+            .map(|styled| styled.range)
             .collect();
-        masked.replace_range(range, &fill.join("\n"));
+        typed.sort_unstable_by_key(|range| range.start);
+        let words = links.into_iter().flat_map(|link| without(link, &typed));
+        mask(&mut masked, words.map(|range| (range, ',')));
     }
     masked
+}
+
+/// Writes each of `stretches` over `text` at the same length, line by line (a line break stays
+/// one): a code block's line (`x`) all letters, else its words as a punctuation-bounded piece
+/// (`,`), the blank space at its edges as typed, since it goes outside the piece's tags.
+fn mask(text: &mut String, stretches: impl Iterator<Item = (Range<usize>, char)>) {
+    for (range, edge) in stretches {
+        let fill: Vec<String> = text[range.clone()]
+            .split('\n')
+            .map(|part| {
+                let (lead, words, trail) = match edge {
+                    'x' => ("", part, ""),
+                    _ => {
+                        let (start, words) = (part.len() - part.trim_start().len(), part.trim());
+                        (&part[..start], words, &part[start + words.len()..])
+                    }
+                };
+                let mask = match words.len() {
+                    0 | 1 => edge.to_string().repeat(words.len()),
+                    length => format!("{edge}{}{edge}", "x".repeat(length - 2)),
+                };
+                format!("{lead}{mask}{trail}")
+            })
+            .collect();
+        text.replace_range(range, &fill.join("\n"));
+    }
 }
 
 /// `range` without the stretches in `out` (sorted by start), each part that's left on its own.
@@ -691,25 +722,28 @@ fn covering(mut part: Range<usize>, elements: &[(Range<usize>, Range<usize>)]) -
 /// toolbar keeps out of pills, and Markdown reads nothing in it.
 fn inline_markdown(text: &str, line: Range<usize>, syntax: &LineSyntax<'_>, pieces: &mut Vec<Piece>) -> String {
     let pill_ranges: Vec<Range<usize>> = syntax.pills.iter().map(|(range, _)| range.clone()).collect();
-    // Each stretch of formatting, as (range, opening tag, closing tag, code).
+    // Each stretch of formatting, as (range, opening tag, closing tag, literal: code or a link,
+    // whose words read nothing as Markdown).
     let mut spans: Vec<(Range<usize>, String, &str, bool)> = Vec::new();
     for mark in &syntax.marks {
-        let (open, close, code) = match &mark.mark {
-            Mark::Bold => ("<strong>".to_owned(), "</strong>", false),
-            Mark::Italic => ("<em>".to_owned(), "</em>", false),
-            Mark::Underline => ("<u>".to_owned(), "</u>", false),
-            Mark::Strike => ("<del>".to_owned(), "</del>", false),
-            Mark::Code => ("<code>".to_owned(), "</code>", true),
-            Mark::Link(url) => (format!("<a href=\"{}\">", matrix_core::html::escape(url)), "</a>", false),
+        let (open, close) = match &mark.mark {
+            Mark::Bold => ("<strong>".to_owned(), "</strong>"),
+            Mark::Italic => ("<em>".to_owned(), "</em>"),
+            Mark::Underline => ("<u>".to_owned(), "</u>"),
+            Mark::Strike => ("<del>".to_owned(), "</del>"),
+            Mark::Code => ("<code>".to_owned(), "</code>"),
+            Mark::Link(url) => (format!("<a href=\"{}\">", matrix_core::html::escape(url)), "</a>"),
             _ => continue,
         };
+        // Code and a link's words read nothing as Markdown (a link pasted as `__init__.py`).
+        let literal = matches!(mark.mark, Mark::Code | Mark::Link(_));
         let range = mark.start.max(line.start)..mark.end.min(line.end);
         if range.start >= range.end {
             continue;
         }
         let mut out = syntax.literal.clone();
         // Code shows no pills, and links don't nest: a mention is one.
-        if code || matches!(mark.mark, Mark::Link(_)) {
+        if literal {
             out.extend(pill_ranges.iter().cloned());
         }
         if matches!(mark.mark, Mark::Link(_)) {
@@ -717,8 +751,9 @@ fn inline_markdown(text: &str, line: Range<usize>, syntax: &LineSyntax<'_>, piec
         }
         out.sort_unstable_by_key(|range| range.start);
         for part in without(range, &out) {
-            // Code reads nothing as Markdown: it goes inside the elements it meets.
-            let (part, covered) = if code { (part, Vec::new()) } else { covering(part, &syntax.elements) };
+            // Code and a link's words read nothing as Markdown: they go inside the elements they
+            // meet.
+            let (part, covered) = if literal { (part, Vec::new()) } else { covering(part, &syntax.elements) };
             let inside = |at: &Range<usize>| covered.iter().any(|e| e.start <= at.start && at.end <= e.end);
             let markers: Vec<Range<usize>> = syntax.markers.iter().filter(|m| !inside(m)).cloned().collect();
             for piece in without(part, &markers) {
@@ -736,7 +771,7 @@ fn inline_markdown(text: &str, line: Range<usize>, syntax: &LineSyntax<'_>, piec
                         end - (words.len() - words.trim_end().len()),
                     );
                     if first < last {
-                        spans.push((first..last, open.clone(), close, code));
+                        spans.push((first..last, open.clone(), close, literal));
                     }
                     start = end;
                 }
@@ -754,13 +789,17 @@ fn inline_markdown(text: &str, line: Range<usize>, syntax: &LineSyntax<'_>, piec
     bounds.sort_unstable();
     bounds.dedup();
     let mut out = String::new();
-    // A piece of formatting at `at`, its ends read as what's beside it ([`piece_mark`]); a pill
-    // or code's piece (no `at`) and a pill beside a piece read as punctuation, as they're read
-    // for the preview ([`markdown_source`]).
+    // A piece of formatting at `at`, its ends read as what's beside it ([`piece_mark`]); a pill's
+    // or a literal span's piece (no `at`), and one beside them, read as punctuation, as they're
+    // read for the preview ([`markdown_source`]).
+    let bounded: Vec<Range<usize>> =
+        pill_ranges.iter().cloned().chain(spans.iter().filter(|span| span.3).map(|span| span.0.clone())).collect();
     let put = |out: &mut String, pieces: &mut Vec<Piece>, at: Option<usize>, html: String, words: Option<&str>| {
-        let pill = |at: usize, edge: fn(&Range<usize>) -> usize| pill_ranges.iter().any(|pill| edge(pill) == at);
-        let before = at.and_then(|at| text[line.start..at].chars().next_back().filter(|_| !pill(at, |pill| pill.end)));
-        let after = at.and_then(|at| text[at..line.end].chars().next().filter(|_| !pill(at, |pill| pill.start)));
+        let bounded_at = |at: usize, edge: fn(&Range<usize>) -> usize| bounded.iter().any(|range| edge(range) == at);
+        let before =
+            at.and_then(|at| text[line.start..at].chars().next_back().filter(|_| !bounded_at(at, |range| range.end)));
+        let after =
+            at.and_then(|at| text[at..line.end].chars().next().filter(|_| !bounded_at(at, |range| range.start)));
         out.push_str(&piece_mark(pieces.len(), before, after));
         pieces.push(Piece { html, words: words.map(str::to_owned) });
     };
@@ -809,8 +848,14 @@ fn inline_markdown(text: &str, line: Range<usize>, syntax: &LineSyntax<'_>, piec
 /// Whether the caret is on a paragraph, quote or list line in a Markdown code fence, from its
 /// opening line to before its closing one.
 pub(super) fn in_code_fence(edit: &TextEdit) -> bool {
-    matches!(edit.active_block(), Block::Paragraph | Block::Quote | Block::Bullet(_) | Block::Numbered(_))
-        && caret_fence(edit).is_some()
+    match edit.active_block() {
+        // A toolbar code line in a typed fence goes as a line of it ([`lay_out`]).
+        Block::Code => {
+            let line = edit.line_of_byte(edit.focus);
+            Source::new(edit, &edit.paragraphs(), command_len(edit)).fenced.get(line).is_some_and(|fenced| *fenced)
+        }
+        _ => caret_fence(edit).is_some(),
+    }
 }
 
 /// The Markdown code fence the caret's line is in.
@@ -2436,6 +2481,45 @@ let x = 1;</code></pre><p>done</p>"#;
         c.edit.set_soft_breaks(vec![1]);
         let c = typed_in_fence(c, &["code"]);
         assert_eq!(html_sent(c), "<ul><li><pre><code>code</code></pre></li></ul>");
+    }
+
+    #[test]
+    fn enter_on_toolbar_code_in_a_quoted_typed_fence_should_go_on_in_the_fence() {
+        let mut c = formatted("> ```rust\n> demo\n> ```", &[(10..16, Format::CodeBlock)]);
+        c.edit.set_selection(16, 16);
+        assert!(c.in_code_fence());
+        c.new_code_line();
+        c.edit.insert("more");
+        assert_eq!(html_sent(c), "<blockquote><pre><code class=\"language-rust\">demo\nmore</code></pre></blockquote>");
+    }
+
+    #[test]
+    fn enter_in_a_quoted_fence_after_a_blank_first_line_should_keep_the_quote() {
+        let c = typed_in_fence(composer("\n> ```rust"), &["fn main() {}"]);
+        assert_eq!(
+            html_sent(c),
+            "<blockquote><pre><code class=\"language-rust\">fn main() {}</code></pre></blockquote>"
+        );
+    }
+
+    #[test]
+    fn a_blank_line_after_an_unclosed_quoted_fence_should_be_outside_it() {
+        let c = composer_at_end(composer("> ```\n> x\n\n"));
+        assert!(!c.in_code_fence());
+    }
+
+    #[test]
+    fn toolbar_code_over_an_indented_line_should_go_as_the_code_it_previews() {
+        let c = formatted("    let x = 1;", &[(0..14, Format::Code)]);
+        let previewed = markdown_styles(&c.edit);
+        assert!(previewed.iter().any(|styled| styled.style == matrix_core::markdown::Style::CodeBlock));
+        assert_eq!(html_sent(c), "<pre><code>let x = 1;</code></pre>");
+    }
+
+    #[test]
+    fn toolbar_bold_and_code_on_an_intraword_stretch_should_go_as_previewed() {
+        let c = formatted("a**foo**", &[(3..6, Format::Code), (3..6, Format::Bold)]);
+        assert_eq!(html_sent(c).matches("<strong>").count(), 1);
     }
 
     #[test]

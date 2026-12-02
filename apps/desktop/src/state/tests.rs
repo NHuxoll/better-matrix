@@ -4884,6 +4884,13 @@ fn a_copied_link_named_like_markdown_should_paste_as_a_link() {
     let content = rune::clipboard::ClipboardContent::new("__init__.py")
         .with_html("<a href=\"https://x.org/init\">__init__.py</a>");
     assert!(!s.paste_into_composer(ComposerTarget::Room, &content), "the editor pastes the link");
+    s.composer.edit.paste_html("<a href=\"https://x.org/init\">__init__.py</a>", "__init__.py");
+    let (_, sent) = s.composer.take_outgoing(crate::state::Emoticons::AsEmoji);
+    let html = match sent.as_slice() {
+        [Outgoing::Text { html, .. }] => html.clone().unwrap_or_default(),
+        _ => String::new(),
+    };
+    assert_eq!(html, "<p><a href=\"https://x.org/init\">__init__.py</a></p>");
 }
 
 #[test]
