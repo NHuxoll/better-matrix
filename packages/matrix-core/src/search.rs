@@ -247,11 +247,13 @@ fn fold(c: char, mut emit: impl FnMut(char)) {
 /// (Chinese, Japanese, Thai, Lao, Khmer, Myanmar) have no word edges to find: each of their
 /// characters counts as one, or every match in them would rank as inside a word.
 fn in_word(c: char) -> bool {
-    // Marks (a virama, a vowel sign) belong to the letters they join.
+    // Marks (a virama, a vowel sign) belong to the letters they join; an emoji's (its
+    // presentation selector, a keycap) belong to no word.
     (c.is_alphanumeric() || unicode_normalization::char::is_combining_mark(c))
         && !matches!(
             c as u32,
-            0x0e00..=0x0eff
+            0x20e3 | 0xfe00..=0xfe0f | 0xe0100..=0xe01ef
+                | 0x0e00..=0x0eff
                 | 0x1000..=0x109f
                 | 0x1780..=0x17ff
                 | 0x3040..=0x30ff
@@ -376,19 +378,7 @@ fn search_events(room: &str, events: &[TimelineEvent], term: &str) -> Vec<(Fit, 
             })
             .unwrap_or(&e["content"]);
         let Some(body) = message_body(kind, content) else { continue };
-        // Matched and quoted as it shows: Markdown's marks (`**bot**`) are no part of the words,
-        // and a hidden spoiler's words neither find it nor show.
-        let body = match content["formatted_body"].as_str() {
-            Some(html) if content["format"] == "org.matrix.custom.html" => crate::html::plain_text(html),
-            // Markdown sent without HTML shows as Markdown too (`B**o**t` is "Bot"); only marks
-            // that can split a word are worth the parse.
-            _ if body.contains(['*', '_', '`', '~', '[', '\\', '&', '<']) => {
-                crate::markdown::to_html(body).map_or_else(|| body.to_owned(), |html| crate::html::plain_text(&html))
-            }
-            _ => body.to_owned(),
-        };
-        let body = body.split_whitespace().collect::<Vec<_>>().join(" ");
-        let Some(matched) = word_match(&body, term) else { continue };
+        let Some((body, matched)) = shown_match(kind, content, body, term) else { continue };
         let (body, highlights) = excerpt(&body, &matched.positions);
         found.push((
             matched.fit,
@@ -406,6 +396,40 @@ fn search_events(room: &str, events: &[TimelineEvent], term: &str) -> Vec<(Fit, 
         ));
     }
     found
+}
+
+/// `body` matched as it shows, and the words it was matched in: Markdown's marks (`**bot**`)
+/// are no part of the words, a reply's quoted fallback is not its words, and a hidden spoiler's
+/// words neither find it nor show. Failing that, the body as written (without a reply's
+/// fallback): a link's address, a mention's ID, Markdown as the phones show it.
+fn shown_match(kind: &str, content: &Value, body: &str, term: &str) -> Option<(String, FuzzyMatch)> {
+    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let found = |text: String| word_match(&text, term).map(|matched| (text, matched));
+    let body = match content["m.relates_to"]["m.in_reply_to"].is_object() {
+        true => matrix_sdk::ruma::events::room::message::sanitize::remove_plain_reply_fallback(body),
+        false => body,
+    };
+    if let Some(html) = content["formatted_body"].as_str().filter(|_| content["format"] == "org.matrix.custom.html") {
+        // The body holds what the words don't show (a link's address, a mention's ID), unless
+        // it spells out a hidden spoiler.
+        let shown = found(words(&crate::html::plain_text(html)));
+        return match crate::html::holds_spoiler(html) {
+            true => shown,
+            false => shown.or_else(|| found(words(body))),
+        };
+    }
+    // Only a text message's words are Markdown (a file's name is as named), and only marks that
+    // can split or join words are worth the parse.
+    let text =
+        kind == "m.room.message" && matches!(content["msgtype"].as_str(), Some("m.text" | "m.notice" | "m.emote"));
+    let shown = (text && body.contains(['*', '_', '`', '~', '[', '\\', '&', '<', '>']))
+        .then(|| crate::markdown::to_html(body))
+        .flatten()
+        .map(|html| words(&crate::html::plain_text(&html)));
+    match shown {
+        Some(shown) => found(shown).or_else(|| found(words(body))),
+        None => found(words(body)),
+    }
 }
 
 pub(crate) fn message_body<'a>(kind: &str, content: &'a Value) -> Option<&'a str> {

@@ -28,3 +28,11 @@ it('should match quoted words only together', () => {
 it('should find no message for a lone quote', () => {
   expect(wordMatch('anything', '"')).toBeNull();
 });
+
+it('should split words at every space Rust splits at', () => {
+  expect(wordMatch('art bot', 'art\u0085bot')?.fit).toBe('word');
+});
+
+it('should count a word right after an emoji as a whole word', () => {
+  expect(wordMatch('\u26a0\ufe0fWarning: disk', 'warning')?.fit).toBe('word');
+});

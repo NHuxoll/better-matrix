@@ -403,7 +403,19 @@ pub fn plain_text(html: &str) -> String {
         }
         let block = matches!(
             name.as_str(),
-            "p" | "div" | "li" | "pre" | "blockquote" | "tr" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+            "p" | "div"
+                | "li"
+                | "pre"
+                | "blockquote"
+                | "tr"
+                | "h1"
+                | "h2"
+                | "h3"
+                | "h4"
+                | "h5"
+                | "h6"
+                | "details"
+                | "summary"
         );
         // A block (or a rule) starts on a line of its own, so it can't run into the words
         // before it ("hello<div>bot</div>" is "hello\nbot").

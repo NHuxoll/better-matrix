@@ -120,6 +120,44 @@ fn words_in_separate_blocks_should_stay_separate_words() {
 }
 
 #[test]
+fn quoted_lines_sent_as_markdown_should_read_as_one_quote() {
+    assert_eq!(found(&[message("$quote", "> release\n> notes")], "\"release notes\""), ["$quote"]);
+}
+
+#[test]
+fn a_files_name_should_be_found_as_named() {
+    let mut file = message("$file", "[draft](archive).txt");
+    file["content"]["msgtype"] = json!("m.file");
+    assert_eq!(found(&[file], "archive"), ["$file"]);
+}
+
+#[test]
+fn a_markdown_links_address_should_still_find_the_message() {
+    assert_eq!(found(&[message("$link", "[notes](https://example.org)")], "example.org"), ["$link"]);
+}
+
+#[test]
+fn a_replys_quoted_fallback_should_not_find_the_reply() {
+    let mut reply = message("$reply", "> <@ada:example.org> budget\n\nThanks");
+    reply["content"]["m.relates_to"] = json!({"m.in_reply_to": {"event_id": "$original"}});
+    assert!(found(&[reply.clone()], "budget").is_empty());
+    assert_eq!(found(&[reply], "thanks"), ["$reply"]);
+}
+
+#[test]
+fn a_formatted_links_address_should_still_find_the_message() {
+    let mut link = message("$link", "see [docs](https://example.org/path)");
+    link["content"]["format"] = json!("org.matrix.custom.html");
+    link["content"]["formatted_body"] = json!("see <a href=\"https://example.org/path\">docs</a>");
+    assert_eq!(found(&[link], "example.org"), ["$link"]);
+}
+
+#[test]
+fn a_word_right_after_an_emoji_should_be_a_whole_word() {
+    assert_eq!(word_match("\u{26a0}\u{fe0f}Warning: disk", "warning").unwrap().fit, Fit::Word);
+}
+
+#[test]
 fn a_lone_quote_should_find_no_message() {
     assert!(found(&[message("$any", "anything at all")], "\"").is_empty());
 }

@@ -14,7 +14,7 @@ export interface FuzzyMatch {
 
 /** Each query word as a case- and accent-insensitive subsequence: names. */
 export function fuzzyMatch(text: string, query: string): FuzzyMatch | null {
-  return findTerms(text, query.trim().split(/\s+/).filter(Boolean), false);
+  return findTerms(text, query.split(SPACE).filter(Boolean), false);
 }
 
 /**
@@ -28,13 +28,16 @@ export function wordMatch(text: string, query: string): FuzzyMatch | null {
 /** The query's words, and the words in double quotes as one term; an open quote runs on. */
 function phrases(query: string): string[] {
   return query.split(/["“”„«»]/u).flatMap((part, i) => {
-    const words = part.trim().split(/\s+/).filter(Boolean);
+    const words = part.split(SPACE).filter(Boolean);
 
     if (i % 2 === 0) return words;
 
     return words.length === 0 ? [] : [words.join(' ')];
   });
 }
+
+// Whitespace as Rust's `split_whitespace` reads it: JavaScript's `\s` leaves out U+0085.
+const SPACE = /[\s\u0085]+/u;
 
 function findTerms(text: string, terms: string[], contiguous: boolean): FuzzyMatch | null {
   const folded = Array.from(text).flatMap((c, i) => fold(c).map((c) => ({ c, i })));
@@ -157,7 +160,10 @@ function fold(char: string): string[] {
 // edges to find: each of their characters counts as one.
 const SPACELESS = /[฀-໿က-႟ក-៿぀-ヿㇰ-ㇿ㐀-䶿一-鿿豈-﫿ｦ-ﾟ\u{20000}-\u{3134f}]/u;
 
+const EMOJI_MARK = /[\u20e3\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/u;
+
 function inWord(c: string): boolean {
-  // Marks (a virama, a vowel sign) belong to the letters they join.
-  return /[\p{Alphabetic}\p{N}\p{M}]/u.test(c) && !SPACELESS.test(c);
+  // Marks (a virama, a vowel sign) belong to the letters they join; an emoji's (its
+  // presentation selector, a keycap) belong to no word.
+  return /[\p{Alphabetic}\p{N}\p{M}]/u.test(c) && !SPACELESS.test(c) && !EMOJI_MARK.test(c);
 }

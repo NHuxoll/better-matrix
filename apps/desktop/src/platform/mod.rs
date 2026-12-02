@@ -77,6 +77,17 @@ pub struct Shell {
 /// How long after a try the tray icon is tried again while it isn't up.
 const TRAY_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// Wakes `app` after `wait` for the tray's next try: an idle app may have no other turn then.
+fn wake_for_tray(app: AppHandle<State>, wait: std::time::Duration) {
+    let spawned = std::thread::Builder::new().name("tray-retry".into()).spawn(move || {
+        std::thread::sleep(wait);
+        app.wake();
+    });
+    if let Err(error) = spawned {
+        eprintln!("better-matrix: could not schedule the tray's next try: {error}");
+    }
+}
+
 /// What the tray icon needs at the end of a turn ([`Shell::settle_tray`]).
 #[derive(Debug, PartialEq, Eq)]
 enum TrayStep {
@@ -367,19 +378,14 @@ impl Shell {
             TrayStep::Quit => app.quit(),
             TrayStep::LetGo => {
                 self.tray = None;
-                // An idle app may have no other turn when the next try is due: wake it then.
-                let wait = self.tray_due.map_or(TRAY_RETRY, |due| due.saturating_duration_since(now));
-                let spawned = std::thread::Builder::new().name("tray-retry".into()).spawn(move || {
-                    std::thread::sleep(wait);
-                    app.wake();
-                });
-                if let Err(error) = spawned {
-                    eprintln!("better-matrix: could not schedule the tray's next try: {error}");
-                }
+                wake_for_tray(app, self.tray_due.map_or(TRAY_RETRY, |due| due.saturating_duration_since(now)));
             }
             TrayStep::Show => {
                 self.tray_due = Some(now + TRAY_RETRY);
                 self.show_tray();
+                if self.tray.is_none() {
+                    wake_for_tray(app, TRAY_RETRY);
+                }
             }
         }
     }

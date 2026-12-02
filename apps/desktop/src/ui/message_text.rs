@@ -311,8 +311,17 @@ fn rules_as_code(source: std::borrow::Cow<'_, str>) -> std::borrow::Cow<'_, str>
     let mut marked = source.into_owned();
     for at in rules.into_iter().rev() {
         let line = marked[..at.start].rfind(['\n', '\r']).map_or(0, |end| end + 1);
+        // Tabs as the spaces they stand for (to the next multiple of four columns), so the
+        // markers' columns stay put when a quote marker gains a space below.
+        let mut columns = String::new();
+        for c in marked[line..at.start].chars() {
+            match c {
+                '\t' => columns.extend(std::iter::repeat_n(' ', 4 - columns.chars().count() % 4)),
+                c => columns.push(c),
+            }
+        }
         let mut within = String::new();
-        let mut prefix = marked[line..at.start].chars().peekable();
+        let mut prefix = columns.chars().peekable();
         while let Some(c) = prefix.next() {
             match c {
                 // A quote marker takes one space after it: give it one of its own, so the
@@ -1015,6 +1024,14 @@ mod tests {
         let rewritten = rules_as_code(std::borrow::Cow::Borrowed(">- ***\n> after"));
         assert_eq!(rewritten, ">- ```\u{200b}\n>   ```\n> after");
         assert_eq!(matrix_core::markdown::fence_languages(&rewritten).len(), 1);
+    }
+
+    #[test]
+    fn a_rule_after_a_tab_in_a_quote_should_leave_the_quote_as_words() {
+        for source in [">-\t***\n> after", ">> \t***\n>> after"] {
+            let rewritten = rules_as_code(std::borrow::Cow::Borrowed(source));
+            assert_eq!(matrix_core::markdown::fence_languages(&rewritten).len(), 1, "{rewritten:?}");
+        }
     }
 
     #[test]

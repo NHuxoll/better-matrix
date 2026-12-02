@@ -181,9 +181,12 @@ Date: 2026-11-22
     Cyrillic accents (`cafe` finds "Café", `Über` finds "uber"); other scripts' marks change the
     letter and stay. Hits order by how well their worst word fits: whole words, then a word's
     start, then inside a word (`Fit`); then usage, then the newest. Where in a message its
-    words stand says nothing about the hit, so it doesn't rank. A formatted message is searched
-    by the words it shows (`html::plain_text`), so Markdown's marks (`**bot**`) don't split a
-    phrase and a hidden spoiler's words find nothing.
+    words stand says nothing about the hit, so it doesn't rank. Both apps list hits in the
+    engine's order. A message is searched by the words it shows (`html::plain_text` of its HTML,
+    or of the Markdown a text message sent without HTML), so Markdown's marks (`**bot**`) don't
+    split a phrase; a reply's quoted fallback is left out. Failing that, its body as written is
+    searched (a link's address, a mention's ID), except when its HTML hides a spoiler, whose
+    words the body may spell out.
   - Local message searches share the field's 300 ms pause but run independently of the user
     directory; a slow or failed directory doesn't delay local results. Changing text cancels
     the previous message request and clears its hits; an obsolete answer or an answer for an

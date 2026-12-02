@@ -219,7 +219,7 @@ describe('search interaction ranking', () => {
     ).toBe('@alan:example.org');
   });
 
-  it('should prefer messages from frequently used rooms or frequently contacted senders', () => {
+  it('should keep message hits in the engine order, which already weighs usage after fit', () => {
     const account = accountWith([roomSummary('!new'), roomSummary('!used')]);
     account.searchUsage = { rooms: { '!used': 10 }, people: { [GRACE]: 20 } };
 
@@ -233,6 +233,7 @@ describe('search interaction ranking', () => {
       highlights: [0],
     };
 
+    // The engine put the whole word from a new room before frequent senders' partial matches.
     const hits = [
       hit,
       { ...hit, room_id: '!used', event_id: '$room' },
@@ -241,7 +242,7 @@ describe('search interaction ranking', () => {
 
     expect(
       searchResults(account, 'release', [], NOW, hits).messages.map((h) => h.event_id),
-    ).toEqual(['$person', '$room', '$new']);
+    ).toEqual(['$new', '$room', '$person']);
   });
 
   it('should leave out message hits from people the user ignores', () => {
