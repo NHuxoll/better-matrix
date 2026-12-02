@@ -4785,6 +4785,29 @@ fn sending_an_edit_should_change_the_message_instead_of_sending_a_new_one() {
 }
 
 #[test]
+fn an_edit_should_take_back_a_spoiler_stripped_into_code_before_it_goes() {
+    let (mut s, mut commands) = state();
+    with_own_message(&mut s);
+    s.edit_last(ComposerTarget::Room, &mut Tx::default());
+    s.composer.format(crate::state::Format::CodeBlock);
+    s.composer.edit.set_selection(4, 4);
+    s.composer.edit.insert("\n");
+    s.composer.edit.toggle_block(rune::Block::Code);
+    s.composer.edit.insert_pill("spoiler", "secret");
+    s.composer.keep_pills();
+    s.composer.edit.set_selection(4, 5);
+    s.composer.edit.insert("");
+    drain(&mut commands);
+    s.send_message(ComposerTarget::Room, &mut Tx::default());
+    let sent = all_commands(&mut commands);
+    let html = sent.iter().find_map(|c| match c {
+        Command::Edit { html, .. } => Some(html.clone().unwrap_or_default()),
+        _ => None,
+    });
+    assert!(html.as_deref().is_some_and(|html| html.contains("data-mx-spoiler")), "{html:?}");
+}
+
+#[test]
 fn deleting_a_message_should_ask_first_then_delete_it() {
     let (mut s, mut commands) = state();
     with_own_message(&mut s);
@@ -4851,6 +4874,59 @@ fn an_edit_should_take_no_attachments() {
     s.edit_last(ComposerTarget::Room, &mut Tx::default());
     s.attach_files_to(ComposerTarget::Room, &[PathBuf::from("/a.png")]);
     assert!(s.composer.attachments.is_empty());
+}
+
+#[test]
+fn pasted_markdown_should_go_in_as_written() {
+    let (mut s, _) = state();
+    let table = "| Name | Score |\n|---|---|\n| Ada | 9 |";
+    let content = rune::clipboard::ClipboardContent::new(table)
+        .with_html("<table><tr><td>Name</td><td>Score</td></tr><tr><td>Ada</td><td>9</td></tr></table>");
+    assert!(s.paste_into_composer(ComposerTarget::Room, &content));
+    assert_eq!(s.composer.edit.text, table);
+}
+
+#[test]
+fn copied_inline_code_should_paste_as_code() {
+    let (mut s, _) = state();
+    let html = "<code>__init__</code>";
+    let content = rune::clipboard::ClipboardContent::new("__init__").with_html(html);
+    if !s.paste_into_composer(ComposerTarget::Room, &content) {
+        s.composer.edit.paste_html(html, "__init__");
+    }
+    let (_, sent) = s.composer.take_outgoing(crate::state::Emoticons::AsEmoji);
+    let html = match sent.as_slice() {
+        [Outgoing::Text { html, .. }] => html.clone().unwrap_or_default(),
+        _ => String::new(),
+    };
+    assert_eq!(html, "<p><code>__init__</code></p>");
+}
+
+#[test]
+fn a_copied_link_named_like_markdown_should_paste_as_a_link() {
+    let (mut s, _) = state();
+    let content = rune::clipboard::ClipboardContent::new("__init__.py")
+        .with_html("<a href=\"https://x.org/init\">__init__.py</a>");
+    if !s.paste_into_composer(ComposerTarget::Room, &content) {
+        s.composer.edit.paste_html("<a href=\"https://x.org/init\">__init__.py</a>", "__init__.py");
+    }
+    let (_, sent) = s.composer.take_outgoing(crate::state::Emoticons::AsEmoji);
+    let html = match sent.as_slice() {
+        [Outgoing::Text { html, .. }] => html.clone().unwrap_or_default(),
+        _ => String::new(),
+    };
+    assert_eq!(html, "<p><a href=\"https://x.org/init\">__init__.py</a></p>");
+}
+
+#[test]
+fn a_copied_address_in_code_should_paste_as_code() {
+    let (mut s, _) = state();
+    s.composer.edit.insert("see this");
+    s.composer.edit.set_selection(4, 8);
+    let content =
+        rune::clipboard::ClipboardContent::new("https://x.org/api").with_html("<code>https://x.org/api</code>");
+    assert!(!s.paste_into_composer(ComposerTarget::Room, &content), "the editor pastes the code");
+    assert!(s.composer.link.is_none() && s.composer.edit.text == "see this");
 }
 
 #[test]
@@ -6525,9 +6601,24 @@ fn plain_should_send_code_fences_as_typed() {
     s.send_message(ComposerTarget::Room, &mut Tx::default());
     let messages = sent(&mut commands);
     assert!(
-        matches!(messages.as_slice(), [Outgoing::Text { body, html: None, .. }] if body == "```\ncode\n```"),
+        matches!(
+            messages.as_slice(),
+            [Outgoing::Text { body, html: Some(html), .. }] if body == "```\ncode\n```" && html == "```<br>code<br>```"
+        ),
         "{messages:?}"
     );
+}
+
+#[test]
+fn plain_markdown_should_show_as_typed() {
+    let (mut s, mut commands) = state();
+    writing(&mut s, &mut commands);
+    s.composer.edit.insert("/plain **a** <b>");
+    s.send_message(ComposerTarget::Room, &mut Tx::default());
+    let messages = sent(&mut commands);
+    let [Outgoing::Text { body, html, .. }] = messages.as_slice() else { panic!("{messages:?}") };
+    let shown = super::accounts::rich_body(body, html.as_deref()).and_then(|rich| rich.markdown);
+    assert_eq!(shown.as_deref(), Some("\\*\\*a\\*\\* \\<b\\>"));
 }
 
 #[test]
@@ -9106,4 +9197,335 @@ fn every_partner_of_a_group_direct_chat_should_be_offered() {
     for partner in ["@u1:example.org", "@u2:example.org"] {
         assert!(offered.iter().any(|offer| matches!(offer, Suggestion::Person { user_id, .. } if user_id == partner)));
     }
+}
+
+#[test]
+fn a_markdown_paste_should_drop_carriage_returns() {
+    let (mut s, _) = state();
+    let content = rune::clipboard::ClipboardContent::new("**a**\r\n- b\r\n");
+    assert!(s.paste_into_composer(ComposerTarget::Room, &content));
+    assert_eq!(s.composer.edit.text, "**a**\n- b\n");
+}
+
+#[test]
+fn a_copied_draft_with_toolbar_formatting_should_paste_with_it() {
+    let (mut s, _) = state();
+    s.composer.edit.insert("hello **world**");
+    s.composer.edit.set_selection(0, 5);
+    s.composer.format(crate::state::Format::Bold);
+    let html = s.composer.edit.to_html();
+    let sent = |s: &mut State| match s.composer.take_outgoing(crate::state::Emoticons::AsEmoji).1.as_slice() {
+        [Outgoing::Text { html, .. }] => html.clone().unwrap_or_default(),
+        _ => String::new(),
+    };
+    let before = sent(&mut s);
+    let content = rune::clipboard::ClipboardContent::new("hello **world**").with_html(&html);
+    if !s.paste_into_composer(ComposerTarget::Room, &content) {
+        s.composer.edit.paste_html(&html, "hello **world**");
+    }
+    assert_eq!(sent(&mut s), before);
+}
+
+#[test]
+fn a_copied_draft_with_indented_markdown_should_keep_its_toolbar_formatting() {
+    let (mut s, _) = state();
+    let text = "Notes\n\n- parent\n  - child\n```rust\n    call();\n```";
+    s.composer.edit.insert(text);
+    s.composer.edit.set_selection(0, 5);
+    s.composer.format(crate::state::Format::Bold);
+    s.composer.edit.set_selection(0, text.len());
+    let html = s.composer.edit.selected_html();
+    let sent = |s: &mut State| match s.composer.take_outgoing(crate::state::Emoticons::AsEmoji).1.as_slice() {
+        [Outgoing::Text { html, .. }] => html.clone().unwrap_or_default(),
+        _ => String::new(),
+    };
+    let before = sent(&mut s);
+    let content = rune::clipboard::ClipboardContent::new(text).with_html(&html);
+    if !s.paste_into_composer(ComposerTarget::Room, &content) {
+        s.composer.edit.paste_html(&html, text);
+    }
+    assert_eq!(s.composer.edit.text, text);
+    assert_eq!(sent(&mut s), before);
+}
+
+/// A draft's sent HTML before it's copied and after it's pasted into an empty composer.
+fn sent_before_and_after_a_copy(s: &mut State) -> (String, String) {
+    let sent = |s: &mut State| match s.composer.take_outgoing(crate::state::Emoticons::AsEmoji).1.as_slice() {
+        [Outgoing::Text { html, .. }] => html.clone().unwrap_or_else(|| "<plain>".to_owned()),
+        _ => String::new(),
+    };
+    let text = s.composer.edit.text.clone();
+    s.composer.edit.set_selection(0, text.len());
+    let html = s.composer.edit.selected_html();
+    let before = sent(s);
+    let content = rune::clipboard::ClipboardContent::new(text.clone()).with_html(&html);
+    if !s.paste_into_composer(ComposerTarget::Room, &content) {
+        s.composer.edit.paste_html(&html, &text);
+    }
+    assert_eq!(s.composer.edit.text, text);
+    (before, sent(s))
+}
+
+#[test]
+fn a_copied_draft_with_a_link_and_indented_markdown_should_keep_both() {
+    let (mut s, _) = state();
+    s.composer.edit.insert("Notes\n\n- parent\n  - child");
+    s.composer.edit.set_selection(0, 5);
+    s.composer.edit.set_link(Some("https://x.org"));
+    let (before, after) = sent_before_and_after_a_copy(&mut s);
+    assert_eq!(after, before);
+}
+
+#[test]
+fn a_copied_draft_with_a_blank_line_before_a_toolbar_list_should_keep_the_list() {
+    let (mut s, _) = state();
+    s.composer.edit.insert("intro `x`\n\nitem\nitem2");
+    s.composer.edit.set_blocks(vec![
+        rune::Block::Paragraph,
+        rune::Block::Paragraph,
+        rune::Block::Bullet(0),
+        rune::Block::Bullet(0),
+    ]);
+    s.composer.edit.set_soft_breaks(vec![1]);
+    let (before, after) = sent_before_and_after_a_copy(&mut s);
+    assert!(before.contains("<ul>"), "{before}");
+    assert_eq!(after, before);
+}
+
+#[test]
+fn a_copied_draft_mentioning_style_should_keep_its_toolbar_formatting() {
+    let (mut s, _) = state();
+    s.composer.edit.insert("use `style=x`");
+    s.composer.edit.set_selection(0, 3);
+    s.composer.format(crate::state::Format::Bold);
+    let (before, after) = sent_before_and_after_a_copy(&mut s);
+    assert_eq!(after, before);
+}
+
+#[test]
+fn a_snippet_from_a_toolbar_list_should_paste_into_a_line_as_words() {
+    let (mut s, _) = state();
+    s.composer.edit.insert("hello world");
+    s.composer.edit.set_selection(6, 6);
+    let content = rune::clipboard::ClipboardContent::new("`cargo test`").with_html("<ul><li>`cargo test`</li></ul>");
+    if !s.paste_into_composer(ComposerTarget::Room, &content) {
+        s.composer.edit.paste_html("<ul><li>`cargo test`</li></ul>", "`cargo test`");
+    }
+    assert_eq!(s.composer.edit.blocks(), [rune::Block::Paragraph]);
+}
+
+#[test]
+fn a_toolbar_list_pasted_after_words_should_leave_their_line_a_paragraph() {
+    let (mut s, _) = state();
+    s.composer.edit.insert("see ");
+    let html = "<ul><li>a **b**</li><li>c</li></ul>";
+    let content = rune::clipboard::ClipboardContent::new("a **b**\nc").with_html(html);
+    assert!(s.paste_into_composer(ComposerTarget::Room, &content));
+    assert_eq!(s.composer.edit.text, "see a **b**\nc");
+    assert_eq!(s.composer.edit.blocks(), [rune::Block::Paragraph, rune::Block::Bullet(0)]);
+}
+
+#[test]
+fn a_copied_draft_linking_an_address_with_style_in_it_should_keep_its_markdown() {
+    let (mut s, _) = state();
+    s.composer.edit.insert("Notes\n\n- parent\n  - child");
+    s.composer.edit.set_selection(0, 5);
+    s.composer.edit.set_link(Some("https://example.com/?style=dark"));
+    let (before, after) = sent_before_and_after_a_copy(&mut s);
+    assert_eq!(after, before);
+}
+
+#[test]
+fn a_copied_draft_with_two_toolbar_quotes_parted_by_blank_lines_should_keep_them_apart() {
+    let (mut s, _) = state();
+    s.composer.edit.insert("one **a**\n\n\nq1\n\n\nq2");
+    s.composer.edit.set_blocks(vec![
+        rune::Block::Paragraph,
+        rune::Block::Paragraph,
+        rune::Block::Paragraph,
+        rune::Block::Quote,
+        rune::Block::Paragraph,
+        rune::Block::Paragraph,
+        rune::Block::Quote,
+    ]);
+    s.composer.edit.set_soft_breaks(vec![1, 2, 4, 5]);
+    let (before, after) = sent_before_and_after_a_copy(&mut s);
+    assert_eq!(before.matches("<blockquote>").count(), 2, "{before}");
+    assert_eq!(after, before);
+}
+
+#[test]
+fn a_copied_draft_pasted_over_a_link_should_not_take_on_its_address() {
+    let mut copied = Composer::default();
+    copied.edit.insert("guide **today**");
+    copied.edit.set_selection(0, 5);
+    copied.edit.set_link(Some("https://new.org"));
+    copied.edit.set_selection(0, copied.edit.text.len());
+    let html = copied.edit.selected_html();
+    let (mut s, _) = state();
+    s.composer.edit.insert("see link");
+    s.composer.edit.set_selection(4, 8);
+    s.composer.edit.set_link(Some("https://old.org"));
+    s.composer.edit.set_selection(4, 8);
+    let content = rune::clipboard::ClipboardContent::new("guide **today**").with_html(&html);
+    if !s.paste_into_composer(ComposerTarget::Room, &content) {
+        s.composer.edit.paste_html(&html, "guide **today**");
+    }
+    let (_, sent) = s.composer.take_outgoing(crate::state::Emoticons::AsEmoji);
+    let html = match sent.as_slice() {
+        [Outgoing::Text { html, .. }] => html.clone().unwrap_or_default(),
+        _ => String::new(),
+    };
+    assert!(!html.contains("old.org"), "{html}");
+    assert!(html.contains("<strong>today</strong>"), "{html}");
+}
+
+#[test]
+fn markdown_pasted_over_a_link_should_not_take_on_its_address() {
+    let (mut s, _) = state();
+    s.composer.edit.insert("see guide");
+    s.composer.edit.set_selection(4, 9);
+    s.composer.edit.set_link(Some("https://old.org"));
+    s.composer.edit.set_selection(4, 9);
+    let content = rune::clipboard::ClipboardContent::new("**today**");
+    assert!(s.paste_into_composer(ComposerTarget::Room, &content));
+    let (_, sent) = s.composer.take_outgoing(crate::state::Emoticons::AsEmoji);
+    let html = match sent.as_slice() {
+        [Outgoing::Text { html, .. }] => html.clone().unwrap_or_default(),
+        _ => String::new(),
+    };
+    assert_eq!(html, "<p>see <strong>today</strong></p>");
+}
+
+#[test]
+fn markdown_pasted_into_toolbar_code_should_stay_code() {
+    let (mut s, _) = state();
+    s.composer.edit.insert("foo()");
+    s.composer.edit.set_selection(0, 5);
+    s.composer.format(crate::state::Format::Code);
+    s.composer.edit.set_selection(3, 3);
+    let content = rune::clipboard::ClipboardContent::new("__init__");
+    assert!(s.paste_into_composer(ComposerTarget::Room, &content));
+    let (_, sent) = s.composer.take_outgoing(crate::state::Emoticons::AsEmoji);
+    let html = match sent.as_slice() {
+        [Outgoing::Text { html, .. }] => html.clone().unwrap_or_default(),
+        _ => String::new(),
+    };
+    assert_eq!(html, "<p><code>foo__init__()</code></p>");
+}
+
+/// A field holding a spoiler, then words, with the caret at its start.
+fn spoiler_line(s: &mut State) {
+    s.composer.edit.insert_pill("spoiler", "the butler did it");
+    s.composer.edit.insert(" in the end");
+    s.composer.edit.set_selection(0, 0);
+}
+
+#[test]
+fn a_copied_code_line_pasted_before_a_spoiler_should_keep_it_hidden() {
+    let mut copied = Composer::default();
+    copied.edit.insert("setup:\nself.__init__()");
+    copied.edit.set_blocks(vec![rune::Block::Paragraph, rune::Block::Code]);
+    let end = copied.edit.text.len();
+    copied.edit.set_selection(6, end);
+    let (text, html) = (copied.edit.text[6..].to_owned(), copied.edit.selected_html());
+    let (mut s, _) = state();
+    spoiler_line(&mut s);
+    let content = rune::clipboard::ClipboardContent::new(text).with_html(&html);
+    assert!(s.paste_into_composer(ComposerTarget::Room, &content));
+    assert_eq!(s.composer.edit.pills().count(), 1);
+    assert!(s.notice.is_some());
+}
+
+#[test]
+fn a_code_block_pasted_before_a_spoiler_should_keep_it_hidden() {
+    let (mut s, _) = state();
+    spoiler_line(&mut s);
+    let content = rune::clipboard::ClipboardContent::new("print(1)\nprint(2)")
+        .with_html("<pre><code>print(1)\nprint(2)</code></pre>");
+    assert!(s.paste_into_composer(ComposerTarget::Room, &content));
+    assert_eq!(s.composer.edit.pills().count(), 1);
+    assert!(s.notice.is_some());
+}
+
+#[test]
+fn a_code_block_then_words_pasted_before_a_spoiler_should_paste() {
+    let (mut s, _) = state();
+    spoiler_line(&mut s);
+    let html = "<pre><code>setup</code></pre><p>result</p>";
+    let content = rune::clipboard::ClipboardContent::new("setup\nresult").with_html(html);
+    if !s.paste_into_composer(ComposerTarget::Room, &content) {
+        s.composer.edit.paste_html(html, "setup\nresult");
+    }
+    assert!(s.notice.is_none());
+    assert!(s.composer.edit.text.starts_with("setup\nresult"), "{:?}", s.composer.edit.text);
+    assert_eq!(s.composer.edit.pills().count(), 1);
+}
+
+#[test]
+fn a_code_block_held_only_as_html_pasted_before_a_spoiler_should_keep_it_hidden() {
+    let (mut s, _) = state();
+    spoiler_line(&mut s);
+    let html = "<pre><code>git status\ngit diff</code></pre>";
+    let content = rune::clipboard::ClipboardContent::new("").with_html(html);
+    if !s.paste_into_composer(ComposerTarget::Room, &content) {
+        s.composer.edit.paste_html(html, "");
+    }
+    assert_eq!(s.composer.edit.pills().count(), 1);
+}
+
+#[test]
+fn a_code_block_copied_with_a_last_line_break_pasted_before_a_spoiler_should_keep_it_hidden() {
+    for (text, html) in [
+        ("git status\ngit diff\n", "<pre><code>git status\ngit diff</code></pre>"),
+        ("git status\ngit diff\n", "<pre><code>git status\ngit diff\n</code></pre>"),
+        ("a\r\nb\r\n", "<pre><code>a\nb\n</code></pre>"),
+        ("a\nb\n", "<pre>a\nb\n</pre>"),
+        ("Run:\n\nnpm i\nnpm t\n", "<p>Run:</p><pre><code>npm i\nnpm t\n</code></pre>"),
+        ("x\ny\n", "<b>x</b><pre><code>y\n</code></pre>"),
+    ] {
+        let (mut s, _) = state();
+        spoiler_line(&mut s);
+        let content = rune::clipboard::ClipboardContent::new(text).with_html(html);
+        assert!(s.paste_into_composer(ComposerTarget::Room, &content), "{html}");
+        assert_eq!(s.composer.edit.pills().count(), 1, "{html}");
+        assert!(s.notice.is_some(), "{html}");
+    }
+}
+
+#[test]
+fn markdown_pasted_as_written_before_a_spoiler_should_paste() {
+    let (mut s, _) = state();
+    spoiler_line(&mut s);
+    let content = rune::clipboard::ClipboardContent::new("# T\ncode").with_html("<h1>T</h1><pre>code</pre>");
+    assert!(s.paste_into_composer(ComposerTarget::Room, &content));
+    assert!(s.notice.is_none());
+    assert!(s.composer.edit.text.starts_with("# T\ncode"), "{:?}", s.composer.edit.text);
+    assert_eq!(s.composer.edit.pills().count(), 1);
+}
+
+#[test]
+fn a_copied_draft_with_code_pasted_up_to_a_spoiler_should_keep_it_hidden() {
+    let mut copied = Composer::default();
+    copied.edit.insert("Commands:\ncargo build\ncargo test\nafter");
+    copied.edit.set_blocks(vec![rune::Block::Paragraph, rune::Block::Code, rune::Block::Code, rune::Block::Paragraph]);
+    // Up to the line after the code block: its line break comes along, its words don't.
+    let end = copied.edit.text.len() - "after".len();
+    copied.edit.set_selection(0, end);
+    let (text, html) = (copied.edit.text[..end].to_owned(), copied.edit.selected_html());
+    let (mut s, _) = state();
+    s.composer.edit.insert("intro\nfinal answer\n");
+    s.composer.edit.set_blocks(vec![rune::Block::Paragraph, rune::Block::Code, rune::Block::Paragraph]);
+    let pill = s.composer.edit.text.len();
+    s.composer.edit.set_selection(pill, pill);
+    s.composer.edit.insert_pill("spoiler", "final answer");
+    s.composer.edit.insert(" end");
+    s.composer.keep_pills();
+    s.composer.edit.set_selection(0, pill);
+    let content = rune::clipboard::ClipboardContent::new(text.clone()).with_html(&html);
+    if !s.paste_into_composer(ComposerTarget::Room, &content) {
+        s.composer.edit.paste_html(&html, &text);
+    }
+    assert_eq!(s.composer.edit.pills().count(), 1);
+    assert!(s.notice.is_some());
 }

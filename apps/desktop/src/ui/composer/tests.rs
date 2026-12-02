@@ -199,6 +199,24 @@ fn enter_should_write_a_code_fence_line_by_line_and_send_once_it_closes() {
 }
 
 #[test]
+fn shift_enter_in_a_quoted_code_fence_should_go_on_in_the_quote() {
+    let mut state = State::detached();
+    demo::seed(&mut state);
+    state.select_room(demo::DEMO_THREAD.0);
+    let mut rt = Runtime::new(state, ui::view, (1200.0, 760.0), Env { system_dark: true, scale: 1.0 });
+    rt.frame(0.0);
+    rt.update(|_, tx| tx.focus(composer_field(ComposerTarget::Room), false));
+    rt.frame(1.0 / 60.0);
+    rt.paste("> ```");
+    rt.frame(1.0 / 60.0);
+    rt.key(KeyEvent { key: rune::Key::Enter, mods: Mods { shift: true, ..Mods::default() } });
+    rt.frame(1.0 / 60.0);
+    rt.paste("a");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.composer(ComposerTarget::Room).edit.text, "> ```\n> a");
+}
+
+#[test]
 fn a_code_block_pasted_into_a_code_fence_should_go_as_its_text() {
     let mut state = State::detached();
     demo::seed(&mut state);
@@ -274,4 +292,48 @@ fn a_touchpad_gesture_should_scroll_a_long_draft() {
         rt.settle_all();
         assert!(field(&rt, target).scrolled[1] < before, "two fingers reach earlier draft lines");
     }
+}
+
+fn preview_of(text: &str) -> Preview {
+    let mut edit = rune::TextEdit::default();
+    edit.insert(text);
+    markdown_preview(&edit, &ui::theme::palette(true))
+}
+
+#[test]
+fn strong_markdown_should_preview_bold_with_its_markers_dimmed() {
+    let p = ui::theme::palette(true);
+    let preview = preview_of("say **hi**");
+    assert!(preview.spans.contains(&rune::Span::new(4, 10).bold()), "{:?}", preview.spans);
+    for marker in [(4, 6), (8, 10)] {
+        assert!(preview.spans.contains(&rune::Span::new(marker.0, marker.1).color(p.text_muted)), "{marker:?}");
+    }
+}
+
+#[test]
+fn struck_markdown_should_preview_struck_through() {
+    assert_eq!(preview_of("~~gone~~").strikes, [(0, 8, None)]);
+}
+
+#[test]
+fn a_quote_should_preview_beside_a_bar() {
+    let p = ui::theme::palette(true);
+    assert_eq!(preview_of("> quoted").lines, [rune::LineFill::new(0, 8).left_bar(3.0, p.divider)]);
+}
+
+#[test]
+fn a_table_should_preview_as_typed() {
+    let preview = preview_of("| a | b |\n|---|---|\n| 1 | 2 |");
+    assert!(preview.spans.is_empty() && preview.strikes.is_empty() && preview.lines.is_empty());
+}
+
+#[test]
+fn plain_words_should_preview_unstyled() {
+    let preview = preview_of("just words");
+    assert!(preview.spans.is_empty() && preview.strikes.is_empty() && preview.lines.is_empty());
+}
+
+#[test]
+fn indented_code_should_preview_on_a_band() {
+    assert!(!preview_of("    let x = 1;").lines.is_empty());
 }

@@ -626,18 +626,25 @@ pub struct Body {
 
 /// Formatted text as views show it: Rune's rich text, and its HTML's code blocks (each one's
 /// language and lines), which Rune's code blocks don't carry, so code shows in its language's
-/// colours.
+/// colours. Text that Markdown can carry also keeps it as Markdown ([`RichText::markdown`]),
+/// which views draw instead with rune-kit's renderer (ADR 0007); the rich text stays for what
+/// reads its words (its custom emoji, say) and draws spoilers and maths.
 #[derive(Clone, Debug, Default)]
 pub struct RichText {
     pub edit: TextEdit,
     pub code: Vec<matrix_core::html::CodeBlock>,
+    /// The text as Markdown: a plain body as written (its raw HTML as typed), the sender's HTML
+    /// read back as Markdown ([`matrix_core::html::to_markdown`]). `None` where Markdown can't
+    /// carry it (spoilers, maths).
+    pub markdown: Option<String>,
 }
 
 impl RichText {
     /// Matrix HTML as it shows: its mentions, spoilers, maths and custom emoji as pills.
     pub fn from_html(html: &str) -> Self {
         let edit = TextEdit::from_html(&matrix_core::html::to_pills(html, matrix_core::html::Pills::Display));
-        Self { edit, code: matrix_core::html::code_blocks(html) }
+        let markdown = matrix_core::html::to_markdown(html);
+        Self { edit, code: matrix_core::html::code_blocks(html), markdown }
     }
 }
 
@@ -721,17 +728,34 @@ impl TimelineItem {
 
 /// A text body as the timeline shows it: the sender's formatting (or, without any, the
 /// Markdown in its plain text), with every bare web address made a link (but not inside code).
-/// `None` for plain text without Markdown or links, which shows as plain selectable text.
+/// Each also comes as Markdown where Markdown can carry it ([`RichText::markdown`]). `None` for
+/// plain text without Markdown or links, which shows as plain selectable text.
 pub fn rich_body(plain: &str, html: Option<&str>) -> Option<RichText> {
     use rune::{Mark, MarkRange};
-    let markdown = html.is_none().then(|| matrix_core::markdown::to_html(plain)).flatten();
-    let RichText { mut edit, code } = match html.or(markdown.as_deref()) {
+    let typed = html.is_none().then(|| matrix_core::markdown::to_html(plain)).flatten();
+    let RichText { mut edit, code, markdown: from_html } = match html.or(typed.as_deref()) {
         // Mentions, spoilers, maths and custom emoji become pills the view draws.
         Some(html) => RichText::from_html(html),
-        None if matrix_core::links::link_ranges(plain).next().is_some() => {
-            RichText { edit: TextEdit::from_parts(plain, Vec::new(), Vec::new()), code: Vec::new() }
+        None if matrix_core::links::link_ranges(plain).next().is_some()
+            || matrix_core::markdown::is_formatted(plain) =>
+        {
+            RichText { edit: TextEdit::from_parts(plain, Vec::new(), Vec::new()), ..RichText::default() }
         }
         None => return None,
+    };
+    // A body without HTML draws as Markdown when it is written in it; plain words with a link
+    // show as they are.
+    let markdown = match html {
+        // A table's alignment is in Markdown alone (Matrix HTML holds none): a body that makes
+        // the HTML it came with, as this client sends, shows as its own Markdown.
+        Some(html)
+            if from_html.as_deref().is_some_and(|markdown| markdown.contains(" --- |"))
+                && matrix_core::markdown::to_html(plain).is_some_and(|own| matrix_core::html::same(&own, html)) =>
+        {
+            Some(matrix_core::markdown::html_as_typed(plain).into_owned())
+        }
+        Some(_) => from_html,
+        None => typed.is_some().then(|| matrix_core::markdown::html_as_typed(plain).into_owned()),
     };
     let taken = |range: &std::ops::Range<usize>| {
         edit.marks().iter().any(|mark| {
@@ -748,7 +772,7 @@ pub fn rich_body(plain: &str, html: Option<&str>) -> Option<RichText> {
         let marks = edit.marks().iter().cloned().chain(links).collect();
         edit.set_marks(marks);
     }
-    Some(RichText { edit, code })
+    Some(RichText { edit, code, markdown })
 }
 
 /// How many timelines off screen keep their entries, per account.
@@ -2169,8 +2193,32 @@ mod tests {
     }
 
     #[test]
+    fn dates_in_a_plain_body_should_show_as_written_not_numbered() {
+        let markdown = rich_body("**Termine**\n2. Dezember\n7. Dezember", None).and_then(|rich| rich.markdown);
+        let blocks = rune_kit::markdown::parse(markdown.as_deref().unwrap_or_default());
+        let [rune_kit::markdown::Block::Para(words)] = blocks.as_slice() else { panic!("{blocks:?}") };
+        let shown = format!("{words:?}");
+        assert!(shown.contains("2. Dezember") && shown.contains("7. Dezember"), "{shown}");
+    }
+
+    #[test]
+    fn a_last_line_of_pipes_in_a_plain_body_should_show_as_written() {
+        let markdown = rich_body("**Status**\n\n| job 1 | pending |", None).and_then(|rich| rich.markdown);
+        let blocks = rune_kit::markdown::parse(markdown.as_deref().unwrap_or_default());
+        let [_, rune_kit::markdown::Block::Para(words)] = blocks.as_slice() else { panic!("{blocks:?}") };
+        assert!(format!("{words:?}").contains("| job 1 | pending |"), "{words:?}");
+    }
+
+    #[test]
     fn plain_text_without_links_should_stay_plain() {
         assert!(rich_body("hello there", None).is_none());
+    }
+
+    #[test]
+    fn a_plain_body_with_only_a_link_should_show_as_written() {
+        let rich = rich_body("\\\\server\\share AT&amp;T https://x.org/a_b_", None).unwrap_or_default();
+        assert_eq!(rich.markdown, None);
+        assert_eq!(rich.edit.text, "\\\\server\\share AT&amp;T https://x.org/a_b_");
     }
 
     #[test]
@@ -2180,6 +2228,21 @@ mod tests {
         assert_eq!(edit.text, "the build is green");
         assert!(edit.marks().iter().any(|mark| mark.mark == rune::Mark::Bold && &edit.text[mark.range()] == "build"));
         assert_eq!(links(&edit), [("green", "https://ci.example".to_owned())]);
+    }
+
+    #[test]
+    fn a_table_sent_as_markdown_should_keep_its_alignment() {
+        let body = "| a | b |\n| :-- | --: |\n| 1 | 2 |";
+        let html = matrix_core::markdown::to_html(body).unwrap_or_default();
+        let rich = rich_body(body, Some(&html)).unwrap_or_default();
+        assert_eq!(rich.markdown.as_deref(), Some(body));
+    }
+
+    #[test]
+    fn a_table_whose_body_says_otherwise_should_show_its_html() {
+        let html = matrix_core::markdown::to_html("| a | b |\n| --- | --- |\n| 1 | 2 |").unwrap_or_default();
+        let rich = rich_body("| a | b |\n| :-- | --: |\n| 1 | 3 |", Some(&html)).unwrap_or_default();
+        assert!(rich.markdown.is_some_and(|markdown| markdown.contains("| 1 | 2 |")));
     }
 
     #[test]

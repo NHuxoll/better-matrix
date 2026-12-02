@@ -50,8 +50,12 @@ pub fn formatted(key: &str, rich: &RichText, look: Look<'_>, p: &Palette) -> El 
     formatted_in(key, rich, look, p.text, p)
 }
 
-/// [`formatted`] text whose plain words take `color`.
+/// [`formatted`] text whose plain words take `color`. Words written in Markdown
+/// ([`RichText::markdown`]) are drawn from it, by rune-kit's renderer.
 pub fn formatted_in(key: &str, rich: &RichText, look: Look<'_>, color: Color, p: &Palette) -> El {
+    if let Some(source) = &rich.markdown {
+        return markdown(key, source, &rich.edit, look, color, p);
+    }
     let edit = &rich.edit;
     let fit = Fit::Wrap(color);
     let mut body = col().key(key.to_owned()).w_full().selection_group(true);
@@ -61,7 +65,10 @@ pub fn formatted_in(key: &str, rich: &RichText, look: Look<'_>, color: Color, p:
     // placed on), where it starts, its lines' elements and its code.
     let mut code: Option<(Option<usize>, usize, Vec<El>, String)> = None;
     let finish = |code: Option<(Option<usize>, usize, Vec<El>, String)>| {
-        code.map(|(_, start, lines, words)| code_block(key, start, lines, words, p))
+        code.map(|(place, start, lines, words)| {
+            let language = place.and_then(|place| placed.get(place)).and_then(|code| code.language);
+            code_block(key, start, language, lines, words, p)
+        })
     };
     let mut paragraphs = edit.paragraphs().into_iter().peekable();
     let mut numbers = [0usize; 4];
@@ -126,30 +133,249 @@ pub fn formatted_in(key: &str, rich: &RichText, look: Look<'_>, color: Color, p:
     body.children(finish(code))
 }
 
-/// A code block: its lines, and a button floating at its top right while it's hovered that
-/// copies its code. Its lines keep clear of the button, so it never covers code to select.
-/// Room at a code block's right for its copy button: the button and its margin. A block is at
-/// least as tall, so the button never hangs below a one-line block.
-const COPY_ROOM: f32 = 32.0;
+/// A code block: a header naming its language with a button copying its code, then its lines.
+fn code_block(key: &str, start: usize, language: Option<&str>, lines: Vec<El>, code: String, p: &Palette) -> El {
+    let key = format!("{key}-code-{start}");
+    code_card(&key, language, code, col().w_full().py(6.0).children(lines), start == 0, p)
+}
 
-fn code_block(key: &str, start: usize, lines: Vec<El>, code: String, p: &Palette) -> El {
-    let copy = super::components::icon_button(&super::icons::COPY, t!("actions.copy_code"), false, p.text_muted, p)
-        .key(format!("{key}-copy-code-{start}"))
+/// A code block's card: its header ([`code_header`]) over `lines`, outlined. One that `opens` the
+/// message starts below the reach of the message's hover toolbar
+/// ([`super::timeline::TOOLBAR_OVERLAP`]), which would cover its header's copy button.
+fn code_card(key: &str, language: Option<&str>, code: String, lines: El, opens: bool, p: &Palette) -> El {
+    col()
+        .key(key.to_owned())
+        .w_full()
+        .mt(if opens { super::timeline::TOOLBAR_OVERLAP } else { 0.0 })
         .fill(p.surface)
         .border(1.0, p.divider)
-        .pin(None, Some(4.0), Some(4.0), None)
-        .group_opacity(0.0, 1.0)
+        .radius(6.0)
+        .clip_rounded(6.0)
+        .child(code_header(key, language, code, p))
+        .child(lines)
+}
+
+/// A code block's header: its language (or "Code") on the left, a button that copies its code on
+/// the right.
+fn code_header(key: &str, language: Option<&str>, code: String, p: &Palette) -> El {
+    let copy = super::components::icon_button(&super::icons::COPY, t!("actions.copy_code"), false, p.text_muted, p)
+        .key(format!("{key}-copy"))
         .on_press_tx(move |_: &mut State, tx| tx.copy(code.clone()));
-    col()
-        .key(format!("{key}-code-{start}"))
+    let language = language.filter(|language| !language.is_empty()).unwrap_or(t!("message.code"));
+    row()
+        .key(format!("{key}-header"))
         .w_full()
-        .pr(COPY_ROOM)
-        .min_h(COPY_ROOM + 4.0)
-        .fill(p.surface)
-        .radius(4.0)
-        .hover_group()
-        .children(lines)
+        .h(30.0)
+        .pl(10.0)
+        .pr(4.0)
+        .gap(2.0)
+        .center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], p.divider)
+        .child(text(language.to_owned()).font(font::META).color(p.text_muted).min_w(0.0).truncate().grow(1.0))
         .child(copy)
+}
+
+/// Words written in Markdown, drawn by rune-kit's renderer: headings, lists, quotes, tables,
+/// task lists and code blocks in their language, each block with its header ([`code_header`]).
+/// Line breaks stay line breaks, as typed in chat. Links open as the app opens them; mentions
+/// (matrix.to links to a person or room) draw as chips, the reader's own filled, as pills do;
+/// custom emoji (`edit`'s pills) show their pictures.
+fn markdown(key: &str, source: &str, edit: &TextEdit, look: Look<'_>, color: Color, p: &Palette) -> El {
+    let style = markdown_style(color, p);
+    let (me, palette, frame_key) = (look.me.to_owned(), *p, key.to_owned());
+    let source = diagrams_as_code(named_mentions(source, look.names));
+    // Blocks keyed by where they start, as the classic layout keys its lines.
+    let blocks: Vec<_> =
+        matrix_core::markdown::block_starts(&source).into_iter().map(|at| (at, format!("{key}-{at}"))).collect();
+    // A block opening the message, a diff or other code, keeps clear of the hover toolbar.
+    let is_diff = |language: &str| matches!(language, "diff" | "patch");
+    let opening = matrix_core::markdown::opening_code(&source);
+    let opens_with_diff = opening.as_deref().is_some_and(is_diff);
+    let opens_with_code = opening.is_some() && !opens_with_diff;
+    let diff_key = key.to_owned();
+    // The renderer counts diffs apart from other code: each is labelled with its own language.
+    let diffs: Vec<String> = matrix_core::markdown::fence_languages(&source)
+        .into_iter()
+        .map(|(_, language)| language)
+        .filter(|language| is_diff(language))
+        .collect();
+    let mut document = rune_kit::Markdown::new(source)
+        .block_keys(blocks)
+        .selectable(true)
+        .hard_breaks(true)
+        .wrap_anywhere(true)
+        // Only addresses a link may lead to: never the app's own (a spoiler's), which a sender
+        // could otherwise write to uncover a spoiler for the reader.
+        .on_link_tx(|s: &mut State, url, tx| {
+            if let Some(url) = link_target(url) {
+                s.open_link(&url, tx);
+            }
+        })
+        .link_style(move |url| mention_look(url, &me, &palette))
+        .code_frame(move |card, frame| {
+            let key = format!("{frame_key}-code-{}", frame.index);
+            // The renderer keys the frame as its block: the card inside keeps its own key.
+            let opens = opens_with_code && frame.index == 0;
+            let language = frame.language.map(|language| language.trim_end_matches(DIAGRAM));
+            col().w_full().child(code_card(&key, language, frame.source.to_owned(), card, opens, &palette))
+        })
+        .diff_frame(move |card, frame| {
+            let key = format!("{diff_key}-diff-{}", frame.index);
+            let opens = opens_with_diff && frame.index == 0;
+            let language = diffs.get(frame.index).map_or("diff", String::as_str);
+            col().w_full().child(code_card(&key, Some(language), frame.source.to_owned(), card, opens, &palette))
+        });
+    let pictures = custom_emoji(edit, look);
+    if !pictures.is_empty() {
+        document = document.emoji(move |name| pictures.get(name).cloned());
+    }
+    reach(
+        col()
+            .key(key.to_owned())
+            .w_full()
+            .cursor(Cursor::Text)
+            .on_press(|_: &mut State| {})
+            .child(document.render(&style)),
+    )
+}
+
+/// `source` with each mention of a person (a matrix.to link, as [`matrix_core::html::to_markdown`]
+/// writes it: `[words](https://matrix.to/#/@id)`) named as the reader's name format names people
+/// ([`mention_name`]), as mention pills are.
+fn named_mentions<'a>(source: &'a str, names: &NameFormat) -> std::borrow::Cow<'a, str> {
+    if *names == NameFormat::AsSet {
+        return std::borrow::Cow::Borrowed(source);
+    }
+    let mut out = String::new();
+    let mut at = 0;
+    for (words, id) in matrix_core::markdown::mentions(source) {
+        let std::borrow::Cow::Owned(name) = mention_name(&unescaped(&source[words.clone()]), &id, names) else {
+            continue;
+        };
+        out.push_str(&source[at..words.start]);
+        for c in name.chars() {
+            if c.is_ascii_punctuation() {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+        at = words.end;
+    }
+    if at == 0 {
+        return std::borrow::Cow::Borrowed(source);
+    }
+    out.push_str(&source[at..]);
+    std::borrow::Cow::Owned(out)
+}
+
+/// What marks a diagram's language ([`diagrams_as_code`]): a zero-width space.
+const DIAGRAM: char = '\u{200b}';
+
+/// `source` with each diagram (a `mermaid` fence) as code: the renderer draws diagrams past the
+/// code card, header and copy button, so the diagram's language gets a mark it doesn't know.
+fn diagrams_as_code(source: std::borrow::Cow<'_, str>) -> std::borrow::Cow<'_, str> {
+    let diagrams: Vec<usize> = matrix_core::markdown::fence_languages(&source)
+        .into_iter()
+        .filter(|(_, language)| language == "mermaid")
+        .map(|(range, _)| range.end)
+        .collect();
+    if diagrams.is_empty() {
+        return source;
+    }
+    let mut marked = source.into_owned();
+    for at in diagrams.into_iter().rev() {
+        marked.insert(at, DIAGRAM);
+    }
+    std::borrow::Cow::Owned(marked)
+}
+
+/// Markdown words without their backslash escapes.
+fn unescaped(words: &str) -> String {
+    let mut out = String::with_capacity(words.len());
+    let mut chars = words.chars().peekable();
+    while let Some(c) = chars.next() {
+        match chars.peek() {
+            Some(next) if c == '\\' && next.is_ascii_punctuation() => {}
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// How Markdown looks in a message: the body's font and `color`, the palette's links, code and
+/// rules, headings a step up from the body, and paragraphs close together, as chat is.
+fn markdown_style(color: Color, p: &Palette) -> rune_kit::MarkdownStyle {
+    let heading = |size: f32, line_height: f32| TextStyle::new(size, 700.0).lh(line_height);
+    rune_kit::MarkdownStyle::neutral(p.dark)
+        .text(color)
+        .muted(p.text_muted)
+        .link(p.accent)
+        .link_underline(p.accent.alpha(0.65))
+        .inline_code_bg(p.surface)
+        // The card around each block draws its outline and corners.
+        .code_block(p.surface, Color::TRANSPARENT)
+        .code_block_radius(0.0)
+        .quote_rule(p.divider)
+        .rule(p.divider)
+        .body_font(font::BODY)
+        .heading_font(1, heading(22.0, 30.0))
+        .heading_font(2, heading(19.0, 26.0))
+        .heading_font(3, heading(16.0, 24.0))
+        .syntax_theme(p.syntax)
+        .paragraph_margin(0.0, 8.0)
+        .heading_margin(1, 8.0, 6.0)
+        .heading_margin(2, 8.0, 6.0)
+        .heading_margin(3, 6.0, 4.0)
+        .code_margin(4.0, 8.0)
+}
+
+/// A mention's look in Markdown, as a mention pill's ([`pill`]): a link to a person or room on
+/// matrix.to draws as a chip, filled when it names the reader. Other links keep the link look.
+fn mention_look(url: &str, me: &str, p: &Palette) -> Option<(Span, rune::LinkPaint)> {
+    use matrix_core::LinkTarget;
+    let own = match matrix_core::Permalink::parse(url)?.target {
+        LinkTarget::User(id) => id == me,
+        LinkTarget::Room { event: None, .. } => false,
+        // A link to a message is a link, not a mention.
+        LinkTarget::Room { .. } => return None,
+    };
+    let (bg, fg) = if own { (p.accent, p.on_accent) } else { (p.accent.alpha(0.14), p.accent) };
+    Some((Span::new(0, 0).bg(bg, 2.0).color(fg), rune::LinkPaint::new().bg(bg.alpha(bg.a * 0.8))))
+}
+
+/// Where a link leads, if it may lead anywhere ([`openable`]): an email address in angle
+/// brackets (`<ada@x.org>`) reaches the link as the bare mailbox.
+fn link_target(url: &str) -> Option<std::borrow::Cow<'_, str>> {
+    let mailbox = url
+        .split_once('@')
+        .is_some_and(|(name, domain)| !name.is_empty() && !domain.is_empty() && !domain.contains('@'))
+        && !url.contains(|c: char| matches!(c, ':' | '/' | '?' | '#') || c.is_whitespace());
+    if mailbox {
+        return Some(format!("mailto:{url}").into());
+    }
+    openable(url).then_some(url.into())
+}
+
+/// Whether a link in a message may be opened: a web or mail address, or a permalink.
+fn openable(url: &str) -> bool {
+    let scheme = url.split_once(':').map(|(scheme, _)| scheme.to_ascii_lowercase());
+    matches!(scheme.as_deref(), Some("http" | "https" | "mailto")) || matrix_core::Permalink::is_permalink(url)
+}
+
+/// The pictures of `edit`'s custom emoji, by their short code without its colons, as Markdown
+/// names them: those already fetched, none while the account keeps the message's media back.
+fn custom_emoji(edit: &TextEdit, look: Look<'_>) -> HashMap<String, rune::Pixels> {
+    if !look.pictures {
+        return HashMap::new();
+    }
+    edit.pills()
+        .filter_map(|(range, id)| {
+            let media = matrix_core::MediaRef::from_mxc(id.strip_prefix("emote:")?)?;
+            let pixels = look.media.image(&media)?.pixels().clone();
+            let name = edit.text.get(range)?.trim_matches(':').to_owned();
+            Some((name, pixels))
+        })
+        .collect()
 }
 
 /// Formatted text on one line in `style` and `color`, cut short with "…": its blocks (list
@@ -463,7 +689,12 @@ mod tests {
 
     fn view(s: &State, _: &mut rune::Cx<State>) -> El {
         let edit = TextEdit::from_html("Text <b>before <a href='https://matrix.org'>a link</a></b> after");
-        formatted("message", &RichText { edit, code: Vec::new() }, test_look(s), &super::super::theme::palette(true))
+        formatted(
+            "message",
+            &RichText { edit, ..RichText::default() },
+            test_look(s),
+            &super::super::theme::palette(true),
+        )
     }
 
     #[test]
@@ -495,7 +726,7 @@ mod tests {
                 );
                 formatted(
                     "mention",
-                    &RichText { edit, code: Vec::new() },
+                    &RichText { edit, ..RichText::default() },
                     test_look(s),
                     &super::super::theme::palette(true),
                 )
@@ -518,7 +749,12 @@ mod tests {
 
     fn hidden_spoiler(s: &State, _: &mut rune::Cx<State>) -> El {
         let edit = TextEdit::from_html("<p>the end: <span data-pill=\"spoiler\">the butler did it</span></p>");
-        formatted("message", &RichText { edit, code: Vec::new() }, test_look(s), &super::super::theme::palette(true))
+        formatted(
+            "message",
+            &RichText { edit, ..RichText::default() },
+            test_look(s),
+            &super::super::theme::palette(true),
+        )
     }
 
     #[test]
@@ -534,7 +770,12 @@ mod tests {
         let edit = TextEdit::from_html(
             "<ul><li>first<br>continuation<br>last line</li><li>second</li></ul><ol><li>numbered<br>continued</li><li>next</li></ol>",
         );
-        formatted("message", &RichText { edit, code: Vec::new() }, test_look(s), &super::super::theme::palette(true))
+        formatted(
+            "message",
+            &RichText { edit, ..RichText::default() },
+            test_look(s),
+            &super::super::theme::palette(true),
+        )
     }
 
     #[test]
@@ -556,7 +797,12 @@ mod tests {
         let edit = TextEdit::from_html(&format!(
             "<ul><li>{words}</li></ul><ol><li>{words}</li></ol><blockquote>{words}</blockquote><pre><code>{words}</code></pre>"
         ));
-        formatted("message", &RichText { edit, code: Vec::new() }, test_look(s), &super::super::theme::palette(true))
+        formatted(
+            "message",
+            &RichText { edit, ..RichText::default() },
+            test_look(s),
+            &super::super::theme::palette(true),
+        )
     }
 
     #[test]
@@ -595,34 +841,175 @@ mod tests {
         assert!(!colors.contains_key(&lines[1]), "the second block has no language");
     }
 
+    #[test]
+    fn a_link_in_a_message_should_open_only_web_mail_and_matrix_addresses() {
+        assert!(openable("https://x.org") && openable("mailto:a@x.org") && openable("matrix:u/bob:x.org"));
+        assert!(!openable("better-matrix:spoiler/$e/0") && !openable("file:///etc/passwd"));
+    }
+
+    #[test]
+    fn an_email_address_in_angle_brackets_should_open_as_mail() {
+        assert_eq!(link_target("ada@x.org").as_deref(), Some("mailto:ada@x.org"));
+        assert_eq!(link_target("https://x.org/@ada").as_deref(), Some("https://x.org/@ada"));
+        assert_eq!(link_target("better-matrix:spoiler/$e/0"), None);
+        assert_eq!(link_target("//example.org/@ada"), None);
+        assert_eq!(link_target("/team/@ada"), None);
+    }
+
+    #[test]
+    fn a_mention_link_written_in_code_should_stay_as_written() {
+        let source = "`[Doe, Jane](https://matrix.to/#/@jane:x.org)`";
+        assert_eq!(named_mentions(source, &NameFormat::CommaToSpace), source);
+    }
+
+    #[test]
+    fn the_readers_own_mention_should_stand_out_however_its_link_is_spelled() {
+        let p = super::super::theme::palette(true);
+        let own = |url: &str| mention_look(url, "@a=b:x.org", &p).map(|(span, _)| span);
+        assert_eq!(own("https://matrix.to/#/%40a%3Db%3Ax.org"), own("https://matrix.to/#/@a=b:x.org"));
+        assert_ne!(own("https://matrix.to/#/@a=b:x.org"), own("https://matrix.to/#/@c:x.org"));
+        assert!(mention_look("https://matrix.to/#/!r:x.org/$e", "@a=b:x.org", &p).is_none());
+    }
+
+    fn diff_block(s: &State, _: &mut rune::Cx<State>) -> El {
+        let rich = crate::state::rich_body("```diff\n-a\n+b\n```", None).unwrap_or_default();
+        formatted("message", &rich, test_look(s), &super::super::theme::palette(true))
+    }
+
+    #[test]
+    fn a_diff_should_get_a_code_header_too() {
+        let mut rt = Runtime::new(State::detached(), diff_block, (500.0, 300.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("message-diff-0-copy").is_some());
+    }
+
+    fn diagram(s: &State, _: &mut rune::Cx<State>) -> El {
+        let rich = crate::state::rich_body("```mermaid\ngraph TD\n```", None).unwrap_or_default();
+        formatted("message", &rich, test_look(s), &super::super::theme::palette(true))
+    }
+
+    #[test]
+    fn a_diagram_should_get_a_code_header_with_its_language() {
+        let mut rt = Runtime::new(State::detached(), diagram, (500.0, 300.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("message-code-0-copy").is_some());
+        assert!(rt.elements().into_iter().any(|e| e.text.as_deref() == Some("mermaid")));
+    }
+
+    fn patch_after_diff(s: &State, _: &mut rune::Cx<State>) -> El {
+        let rich = crate::state::rich_body("```diff\n-a\n```\n\n```Patch,x\n+b\n```", None).unwrap_or_default();
+        formatted("message", &rich, test_look(s), &super::super::theme::palette(true))
+    }
+
+    #[test]
+    fn each_diff_should_be_labelled_with_its_own_language() {
+        let mut rt = Runtime::new(State::detached(), patch_after_diff, (500.0, 300.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let labels: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter_map(|e| e.text.filter(|text| matches!(text.as_str(), "diff" | "patch")))
+            .collect();
+        assert_eq!(labels, ["diff", "patch"]);
+    }
+
+    #[test]
+    fn a_mention_in_markdown_should_show_in_the_readers_name_format() {
+        let source = "hi [Doe, Jane](https://matrix.to/#/@jane:x.org) and [Ops](https://matrix.to/#/#ops:x.org)";
+        assert_eq!(
+            named_mentions(source, &NameFormat::CommaToSpace),
+            "hi [Jane Doe](https://matrix.to/#/@jane:x.org) and [Ops](https://matrix.to/#/#ops:x.org)"
+        );
+        assert_eq!(named_mentions(source, &NameFormat::AsSet), source);
+    }
+
+    #[test]
+    fn a_mention_link_written_in_a_tables_code_should_stay_as_written() {
+        let source = "| a |\n| --- |\n| `[Doe, Jane](https://matrix.to/#/@jane:x.org)` |";
+        assert_eq!(named_mentions(source, &NameFormat::CommaToSpace), source);
+    }
+
     fn two_blocks(s: &State, _: &mut rune::Cx<State>) -> El {
         let rich = RichText::from_html("<pre><code>a\n</code></pre>\n<pre><code>b\n</code></pre>");
         formatted("message", &rich, test_look(s), &super::super::theme::palette(true))
     }
 
+    fn copy_buttons(rt: &Runtime<State>) -> Vec<String> {
+        rt.elements()
+            .into_iter()
+            .filter_map(|e| e.key)
+            .filter(|key| key.contains("-code-") && key.ends_with("-copy"))
+            .collect()
+    }
+
     #[test]
-    fn a_blank_line_between_code_blocks_should_get_no_copy_button() {
+    fn code_blocks_that_follow_each_other_should_each_get_a_copy_button() {
         let mut rt = Runtime::new(State::detached(), two_blocks, (500.0, 300.0), Env::new(true, 1.0));
         rt.frame(0.0);
-        let buttons = rt.elements().into_iter().filter_map(|e| e.key).filter(|key| key.contains("-copy-code-")).count();
-        assert_eq!(buttons, 2);
+        assert_eq!(copy_buttons(&rt).len(), 2);
     }
 
     fn one_line_block(s: &State, _: &mut rune::Cx<State>) -> El {
-        let rich = RichText::from_html("<pre><code>ls</code></pre><p>after</p>");
+        let rich = RichText::from_html("<pre><code class=\"language-sh\">ls</code></pre><p>after</p>");
         formatted("message", &rich, test_look(s), &super::super::theme::palette(true))
+    }
+
+    fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+        rt.presented(key).unwrap_or_else(|| panic!("no {key}")).0
     }
 
     #[test]
     fn a_one_line_code_blocks_copy_button_should_stay_within_it() {
         let mut rt = Runtime::new(State::detached(), one_line_block, (500.0, 300.0), Env::new(true, 1.0));
         rt.frame(0.0);
-        let rect = |rt: &Runtime<State>, part: &str| {
-            let key = rt.elements().into_iter().filter_map(|e| e.key).find(|key| key.contains(part)).expect(part);
-            rt.presented(&key).expect(part).0
-        };
-        let (block, button) = (rect(&rt, "-code-0"), rect(&rt, "-copy-code-"));
+        let (block, button) = (rect(&rt, "message-code-0"), rect(&rt, "message-code-0-copy"));
         assert!(button[1] + button[3] <= block[1] + block[3], "button {button:?}, block {block:?}");
+    }
+
+    #[test]
+    fn a_code_blocks_copy_button_should_sit_at_its_right() {
+        let mut rt = Runtime::new(State::detached(), one_line_block, (500.0, 300.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let (block, button) = (rect(&rt, "message-code-0"), rect(&rt, "message-code-0-copy"));
+        assert!(button[0] > block[0] + block[2] / 2.0, "button {button:?}, block {block:?}");
+    }
+
+    #[test]
+    fn a_code_blocks_header_should_name_its_language() {
+        let mut rt = Runtime::new(State::detached(), one_line_block, (500.0, 300.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let header = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("message-code-0-header"));
+        let texts: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+        assert!(header.is_some());
+        assert!(texts.iter().any(|text| text == "sh"), "{texts:?}");
+    }
+
+    fn table(s: &State, _: &mut rune::Cx<State>) -> El {
+        let rich = crate::state::rich_body("| Name | Score |\n|---|---|\n| Ada | 9 |", None).unwrap_or_default();
+        formatted("message", &rich, test_look(s), &super::super::theme::palette(true))
+    }
+
+    #[test]
+    fn a_markdown_table_should_show_its_cells() {
+        let mut rt = Runtime::new(State::detached(), table, (500.0, 300.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let texts: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+        for cell in ["Name", "Score", "Ada", "9"] {
+            assert!(texts.iter().any(|text| text.contains(cell)), "{cell} in {texts:?}");
+        }
+        assert!(!texts.iter().any(|text| text.contains('|')), "{texts:?}");
+    }
+
+    fn spoiler_code(s: &State, _: &mut rune::Cx<State>) -> El {
+        let html = "<span data-mx-spoiler>x</span><pre><code class=\"language-rust\">fn a() {}</code></pre>";
+        formatted("message", &RichText::from_html(html), test_look(s), &super::super::theme::palette(true))
+    }
+
+    #[test]
+    fn code_beside_a_spoiler_should_keep_its_header_without_markdown() {
+        let mut rt = Runtime::new(State::detached(), spoiler_code, (500.0, 300.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert_eq!(copy_buttons(&rt).len(), 1);
     }
 
     #[test]

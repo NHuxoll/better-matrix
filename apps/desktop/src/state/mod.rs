@@ -83,7 +83,7 @@ pub use admin::{
 pub use attachments::{AttachmentAction, can_open_attachment};
 pub use call::Call;
 pub use call_layout::{CallLayout, CallTile, Corner, SelfView};
-pub use composer::{Composer, EditTarget, Format, ReplyTarget, VoiceMemo};
+pub use composer::{Composer, EditTarget, Format, ReplyTarget, VoiceMemo, markdown_styles};
 pub use edit_history::EditHistory;
 pub use gifs::GifCache;
 pub use link_previews::LinkPreviews;
@@ -5801,6 +5801,8 @@ impl State {
 
     pub fn send_message(&mut self, target: ComposerTarget, tx: &mut Tx) {
         if self.composer(target).editing.is_some() {
+            // A pill stripped into a code block since the last frame comes back, as for a send.
+            self.composer_mut(target).keep_pills();
             // Unchanged, nothing is sent; either way the draft comes back.
             let emoticons = self.settings.emoticons;
             if let Some(edit) = self.composer_mut(target).take_edit(emoticons) {
@@ -6040,14 +6042,50 @@ impl State {
         // In a Markdown code fence everything pastes as plain text, as in a code block: a copied
         // code block or formatting would carry on past the fence's closing line.
         if composer.in_code_fence() {
-            composer.edit.insert(content.text());
+            composer.paste_in_fence(content.text());
             return true;
         }
         // In a code block links can't be, so the address pastes as text; nor is a copied pill
         // (a spoiler holding only an address) made a link: the field restores it as it was.
         let pills = content.html().is_some_and(|html| html.contains("data-pill"));
-        if matrix_core::links::is_link(content.text()) && !pills && composer.edit.active_block() != rune::Block::Code {
+        // Inline code and links copied as such (the composer's own `<code>__init__</code>`, a
+        // link named `__init__.py`) keep them: their words as Markdown would read as formatting,
+        // and an address in code isn't a link. Unless the HTML holds what a field can't.
+        let html = content.html().map(str::to_ascii_lowercase);
+        let rich =
+            |tag: &str| html.as_deref().is_some_and(|html| html.contains(tag) && !composer::holds_markdown_only(html));
+        let (code, linked) = (rich("<code"), rich("<a "));
+        let markdown = !pills
+            && composer.edit.active_block() != rune::Block::Code
+            && matrix_core::markdown::is_formatted(content.text());
+        // A draft copied from a composer keeps its toolbar formatting (links and code too)
+        // beside its Markdown. A paste taking a spoiler out of its pill (a code block's last line
+        // taking it in) does nothing, here and as the editor's below.
+        if markdown && let Some(field) = content.html().and_then(|html| composer.formatted_paste(content.text(), html))
+        {
+            if composer.paste_loses_spoiler(&field) {
+                self.notice = Some(Notice::problem(t!("composer.code_before_spoiler").to_owned()));
+            } else {
+                composer.edit = field;
+            }
+            return true;
+        }
+        // Markdown pastes as it is written, as the composer writes Markdown (ADR 0007): the HTML
+        // an editor or page puts beside it would lose what a field can't hold (a table, say).
+        if markdown && !code && !linked {
+            composer.paste_markdown(content.text());
+            return true;
+        }
+        if matrix_core::links::is_link(content.text())
+            && !pills
+            && !code
+            && composer.edit.active_block() != rune::Block::Code
+        {
             composer.paste_link(content.text().trim());
+            return true;
+        }
+        if composer.editor_paste_loses_spoiler(content) {
+            self.notice = Some(Notice::problem(t!("composer.code_before_spoiler").to_owned()));
             return true;
         }
         false

@@ -225,8 +225,10 @@ impl State {
                     Outgoing::Text { body, html, mentions } if command == SlashCommand::Me => {
                         Outgoing::Emote { body, html, mentions }
                     }
+                    // Its HTML is the words escaped, so no client reads Markdown in them.
                     Outgoing::Text { mentions, .. } if command == SlashCommand::Plain => {
-                        Outgoing::Text { body: typed.clone(), html: None, mentions }
+                        let html = matrix_core::html::escape(&typed).replace('\n', "<br>");
+                        Outgoing::Text { body: typed.clone(), html: Some(html), mentions }
                     }
                     other => other,
                 });
