@@ -177,9 +177,10 @@ Date: 2026-11-22
     any word's letters turn up in order, so `bot` found "about". A message matches when it holds
     every typed word as typed, in any order (`search::word_match`); a word still being typed
     finds the words it starts, and words in double quotes (straight or typographic, an open one
-    running to the end) must stand together as a phrase. Both ignore case and Latin, Greek and
-    Cyrillic accents (`cafe` finds "Café", `Über` finds "uber"); other scripts' marks change the
-    letter and stay. Hits order by how well their worst word fits: whole words, then a word's
+    running to the end) must stand together as a phrase. Both ignore case, Latin, Greek and
+    Cyrillic accents (`cafe` finds "Café", `Über` finds "uber"), Hebrew points and Arabic vowel
+    and hamza marks (`احمد` finds "أحمد", as Arabic search usually wants, at the cost of
+    `سيل` finding "سئل"); other scripts' marks (an Indic vowel sign) change the letter and stay. Hits order by how well their worst word fits: whole words, then a word's
     start, then inside a word (`Fit`); then usage, then the newest. Where in a message its
     words stand says nothing about the hit, so it doesn't rank. Both apps list hits in the
     engine's order. A message is searched by the words it shows (`html::plain_text` of its HTML,

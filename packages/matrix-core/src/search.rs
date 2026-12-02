@@ -218,8 +218,8 @@ fn contiguous(folded: &[(char, usize)], needle: &[char], start: usize) -> Option
 }
 
 /// `c` as search compares it, to `emit`: lowercase, without accents (`é` is `e`), `ß` as `ss`,
-/// and a final sigma as any other. Only Latin, Greek and Cyrillic accents go (U+0300–U+036F): other
-/// scripts' marks change the letter.
+/// and a final sigma as any other. The marks [`is_accent`] names go; other scripts' marks (an
+/// Indic vowel sign, a virama) change the letter and stay.
 fn fold(c: char, mut emit: impl FnMut(char)) {
     if c.is_ascii() {
         return emit(c.to_ascii_lowercase());
@@ -269,8 +269,9 @@ fn in_word(c: char) -> bool {
         )
 }
 
-/// Marks search reads past: Latin, Greek and Cyrillic accents, Hebrew points and Arabic vowel
-/// marks, which most text leaves out.
+/// Marks search reads past: Latin, Greek and Cyrillic accents, Hebrew points, and Arabic vowel
+/// and hamza marks (so `احمد` finds "أحمد", as Arabic search usually wants), which most text
+/// leaves out.
 fn is_accent(c: char) -> bool {
     matches!(c,
         '\u{300}'..='\u{36f}'

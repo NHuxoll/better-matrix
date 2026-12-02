@@ -258,9 +258,12 @@ impl PeopleSearch {
     fn word(&self, query: &Query) -> Range<usize> {
         let field = &self.field;
         let pill = field.pills().map(|(range, _)| range.start).filter(|start| *start >= query.range.end).min();
-        let word = field.text[query.range.end..].find(char::is_whitespace).map(|at| query.range.end + at);
+        // A quote closing a phrase (`"deploy to #general", rollback`) ends the word too.
+        let word = field.text[query.range.end..]
+            .find(|c: char| c.is_whitespace() || QUOTES.contains(&c))
+            .map(|at| query.range.end + at);
         let end = word.into_iter().chain(pill).min().unwrap_or(field.text.len());
-        // A quote closing a phrase (`"deploy to #general"`) is not the word's.
+        // With the caret past it, the quote is still not the word's.
         let sigil = query.range.start + 1;
         let word = field.text.get(sigil..end).unwrap_or_default().trim_end_matches(QUOTES);
         query.range.start..sigil + word.len()
