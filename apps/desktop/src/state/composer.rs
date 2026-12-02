@@ -445,11 +445,15 @@ pub fn markdown_source(edit: &TextEdit) -> String {
     let inline = edit.marks().iter().filter(|mark| mark.mark == Mark::Code).map(|mark| (mark.range(), ','));
     let pills = edit.pills().map(|(range, _)| (range, ','));
     for (range, edge) in code.chain(inline).chain(pills) {
-        let fill = match range.len() {
-            0 | 1 => edge.to_string().repeat(range.len()),
-            length => format!("{edge}{}{edge}", "x".repeat(length - 2)),
-        };
-        masked.replace_range(range, &fill);
+        // Line by line: a stretch of code may run over a line break, which stays one.
+        let fill: Vec<String> = masked[range.clone()]
+            .split('\n')
+            .map(|part| match part.len() {
+                0 | 1 => edge.to_string().repeat(part.len()),
+                length => format!("{edge}{}{edge}", "x".repeat(length - 2)),
+            })
+            .collect();
+        masked.replace_range(range, &fill.join("\n"));
     }
     masked
 }
@@ -610,24 +614,30 @@ fn inline_markdown(text: &str, line: Range<usize>, syntax: &LineSyntax<'_>, piec
     out
 }
 
-/// Whether the caret is on a paragraph or quote line in a Markdown code fence, from its opening
-/// line to before its closing one.
+/// Whether the caret is on a paragraph, quote or list line in a Markdown code fence, from its
+/// opening line to before its closing one.
 pub(super) fn in_code_fence(edit: &TextEdit) -> bool {
+    matches!(edit.active_block(), Block::Paragraph | Block::Quote | Block::Bullet(_) | Block::Numbered(_))
+        && caret_fence(edit).is_some()
+}
+
+/// The Markdown code fence the caret's line is in.
+fn caret_fence(edit: &TextEdit) -> Option<matrix_core::markdown::Fence> {
     let line = edit.line_of_byte(edit.focus);
-    matches!(edit.active_block(), Block::Paragraph | Block::Quote)
-        && code_fences(edit).iter().any(|fence| fence.open <= line && fence.close.is_none_or(|close| line < close))
+    code_fences(edit).into_iter().find(|fence| fence.open <= line && fence.close.is_none_or(|close| line < close))
 }
 
 /// The fences in a field, as Markdown reads its lines: in a quote or list item too, typed or
 /// made with the toolbar (code blocks made with it hold none). A slash command's name isn't
-/// part of its line: `/plain ```` opens one too.
+/// part of its line: `/plain ```` opens one too. The toolbar's inline code and pills hold none.
 fn code_fences(edit: &TextEdit) -> Vec<matrix_core::markdown::Fence> {
     let command = command_len(edit);
+    let source = markdown_source(edit);
     let lines: Vec<String> = edit
         .paragraphs()
         .into_iter()
         .map(|line| {
-            let text = line_text(edit, &line, command);
+            let text = line_text(&source, &line, command);
             match line.block {
                 Block::Quote => format!("> {text}"),
                 // Deep enough under any parent's marker; a line after a soft break continues
@@ -646,24 +656,18 @@ fn code_fences(edit: &TextEdit) -> Vec<matrix_core::markdown::Fence> {
 
 /// What starts each line of the fence the caret is in, as typed on its opening line: its quote
 /// markers and its list item's indent (`> - ```` goes on with `>   `).
-fn fence_prefix(edit: &TextEdit) -> String {
-    let line = edit.line_of_byte(edit.focus);
-    let fences = code_fences(edit);
-    let Some(fence) = fences.iter().find(|fence| fence.open <= line && fence.close.is_none_or(|close| line < close))
-    else {
-        return String::new();
-    };
+fn fence_prefix(edit: &TextEdit, fence: matrix_core::markdown::Fence) -> String {
     let Some(open) = edit.paragraphs().into_iter().nth(fence.open) else { return String::new() };
-    let typed = line_text(edit, &open, command_len(edit));
+    let typed = line_text(&edit.text, &open, command_len(edit));
     let before = typed.find(['`', '~']).map_or("", |at| &typed[..at]);
     before.chars().map(|c| if c == '>' || c.is_whitespace() { c } else { ' ' }).collect()
 }
 
-/// A line's text as Markdown reads it: without the slash command's name (`command` bytes).
-fn line_text<'a>(edit: &'a TextEdit, line: &rune::ParagraphInfo, command: usize) -> &'a str {
+/// A line of `text` as Markdown reads it: without the slash command's name (`command` bytes).
+fn line_text<'a>(text: &'a str, line: &rune::ParagraphInfo, command: usize) -> &'a str {
     match command > line.range.start {
-        true => edit.text[command.min(line.range.end)..line.range.end].trim_start(),
-        false => &edit.text[line.range.clone()],
+        true => text[command.min(line.range.end)..line.range.end].trim_start(),
+        false => &text[line.range.clone()],
     }
 }
 
@@ -878,11 +882,11 @@ fn with_pills(
     Some(field)
 }
 
-/// Whether `html` holds what a field can't (a table, a heading), which editing keeps as
-/// Markdown.
+/// Whether `html` holds what a field can't (a table, a heading, a rule), which editing keeps
+/// as Markdown.
 fn holds_markdown_only(html: &str) -> bool {
     let html = html.to_ascii_lowercase();
-    ["<table", "<h1", "<h2", "<h3", "<h4", "<h5", "<h6"].into_iter().any(|tag| html.contains(tag))
+    ["<table", "<h1", "<h2", "<h3", "<h4", "<h5", "<h6", "<hr"].into_iter().any(|tag| html.contains(tag))
 }
 
 /// Whether sending `field` unchanged keeps `html`'s words, rather than reading Markdown in them.
@@ -1478,14 +1482,38 @@ impl Composer {
     }
 
     /// Enter inside a Markdown code fence: the next line of code, in the quote or list item its
-    /// fence is in, typed or the toolbar's; one step to undo.
+    /// fence is in, typed or the toolbar's; one step to undo. Before a line's own `>`s or
+    /// indent, the line it makes takes them too; before the opening fence, it's a line of its own.
     pub fn new_code_line(&mut self) {
-        let prefix = fence_prefix(&self.edit);
+        let Some(fence) = caret_fence(&self.edit) else { return self.edit.insert("\n") };
+        let prefix = fence_prefix(&self.edit, fence);
+        let at = self.edit.anchor.min(self.edit.focus);
+        let line = self.edit.line_of_byte(at);
+        let start = self.edit.paragraphs().get(line).map_or(at, |paragraph| paragraph.range.start);
+        let before = &self.edit.text[start..at];
+        let inserted = match before {
+            "" if line == fence.open => return self.edit.insert("\n"),
+            "" => format!("{prefix}\n"),
+            _ if before.len() <= prefix.len() && before.chars().all(|c| c == '>' || c.is_whitespace()) => {
+                format!("\n{before}")
+            }
+            _ => format!("\n{prefix}"),
+        };
         let block = self.edit.active_block();
         self.edit.undo_group(|edit| {
-            edit.insert(&format!("\n{prefix}"));
-            if block == Block::Quote {
-                edit.set_block(Block::Quote);
+            edit.insert(&inserted);
+            match block {
+                Block::Quote => edit.set_block(Block::Quote),
+                // A toolbar list's code goes on in its item, as Shift+Enter would.
+                Block::Bullet(_) | Block::Numbered(_) => {
+                    edit.set_block(block);
+                    let mut soft = edit.soft_breaks().to_vec();
+                    soft.push(edit.line_of_byte(edit.focus) as u32);
+                    soft.sort_unstable();
+                    soft.dedup();
+                    edit.set_soft_breaks(soft);
+                }
+                _ => {}
             }
         });
     }
@@ -1978,9 +2006,8 @@ let x = 1;</code></pre><p>done</p>"#;
     }
 
     /// Types `lines` into a fence opened by `c`, Enter going on in the fence, and closes it.
-    fn typed_in_fence(mut c: Composer, lines: &[&str]) -> Composer {
-        let end = c.edit.text.len();
-        c.edit.set_selection(end, end);
+    fn typed_in_fence(c: Composer, lines: &[&str]) -> Composer {
+        let mut c = composer_at_end(c);
         for line in lines {
             assert!(c.in_code_fence(), "{:?}", c.edit.text);
             c.new_code_line();
@@ -1989,7 +2016,7 @@ let x = 1;</code></pre><p>done</p>"#;
         assert!(c.in_code_fence(), "{:?}", c.edit.text);
         c.new_code_line();
         c.edit.insert("```");
-        assert!(c.enter_sends(), "{:?}", c.edit.text);
+        assert!(!c.in_code_fence(), "{:?}", c.edit.text);
         c
     }
 
@@ -2005,6 +2032,68 @@ let x = 1;</code></pre><p>done</p>"#;
         let c = typed_in_fence(composer("> 1. ```"), &["let a = 1;"]);
         assert_eq!(c.edit.text, "> 1. ```\n>    let a = 1;\n>    ```");
         assert_eq!(html_sent(c), "<blockquote><ol><li><pre><code>let a = 1;</code></pre></li></ol></blockquote>");
+    }
+
+    #[test]
+    fn enter_in_a_fence_in_a_toolbar_list_should_keep_the_code_in_the_item() {
+        for format in [Format::BulletList, Format::NumberedList] {
+            let c = typed_in_fence(formatted("```rust", &[(0..0, format)]), &["let n = 1;", "let m = 2;"]);
+            let html = html_sent(c);
+            assert_eq!(html.matches("<li>").count(), 1, "{html}");
+            assert!(html.contains("<pre><code class=\"language-rust\">let n = 1;\nlet m = 2;</code></pre>"), "{html}");
+        }
+    }
+
+    #[test]
+    fn enter_before_a_quoted_fence_lines_markers_should_keep_the_block() {
+        let mut c = composer("text\n> ```\n> code\n> ```");
+        let at = c.edit.text.find("> code").unwrap_or_default();
+        c.edit.set_selection(at, at);
+        c.new_code_line();
+        assert_eq!(c.edit.text, "text\n> ```\n> \n> code\n> ```");
+        let at = c.edit.text.find("```").unwrap_or_default();
+        c.edit.set_selection(at, at);
+        c.new_code_line();
+        assert_eq!(c.edit.text, "text\n> \n> ```\n> \n> code\n> ```");
+        assert!(composer_at_end(c).enter_sends());
+    }
+
+    #[test]
+    fn enter_at_the_start_of_a_listed_fence_should_keep_the_code_in_the_item() {
+        let mut c = composer("- ```\n  code\n  ```");
+        c.edit.set_selection(0, 0);
+        c.new_code_line();
+        assert_eq!(c.edit.text, "\n- ```\n  code\n  ```");
+        let at = c.edit.text.find("  code").unwrap_or_default();
+        c.edit.set_selection(at + 1, at + 1);
+        c.new_code_line();
+        assert_eq!(c.edit.text, "\n- ```\n \n  code\n  ```");
+        assert_eq!(html_sent(c), "<ul><li><pre><code>code</code></pre></li></ul>");
+    }
+
+    fn composer_at_end(mut c: Composer) -> Composer {
+        let end = c.edit.text.len();
+        c.edit.set_selection(end, end);
+        c
+    }
+
+    #[test]
+    fn toolbar_code_should_not_open_a_fence() {
+        let c = composer_at_end(formatted("```", &[(0..3, Format::Code)]));
+        assert!(!c.in_code_fence());
+    }
+
+    #[test]
+    fn toolbar_code_over_a_line_break_should_leave_the_next_line_markdown() {
+        let c = formatted("ab\n# head", &[(0..3, Format::Code)]);
+        assert_eq!(markdown_source(&c.edit).split('\n').nth(1), Some("# head"));
+    }
+
+    #[test]
+    fn toolbar_bold_over_an_address_below_typed_html_should_keep_its_words() {
+        let text = "<div>\nhttps://x.org/src/__tests__/file";
+        let html = html_sent(formatted(text, &[(6..text.len(), Format::Bold)]));
+        assert!(html.contains("https://x.org/src/__tests__/file"), "{html}");
     }
 
     #[test]
@@ -2498,6 +2587,21 @@ let x = 1;</code></pre><p>done</p>"#;
         let html = c.take_edit(Emoticons::AsEmoji).and_then(|edit| edit.html).unwrap_or_default();
         assert!(html.contains("data-mx-spoiler"), "{html}");
         assert!(html.contains("secret"), "{html}");
+    }
+
+    #[test]
+    fn editing_a_message_with_a_rule_should_keep_it() {
+        let mut c = formatted("Hello\n\n---\n\nbye", &[(0..5, Format::Bold)]);
+        let Outgoing::Text { body, html, .. } = sent(c) else { panic!("expected text") };
+        let html = html.unwrap_or_default();
+        assert!(html.contains("<hr"), "{html}");
+        c = Composer::default();
+        c.start_edit(target(), &body, Some(&html));
+        let end = c.edit.text.len();
+        c.edit.set_selection(end, end);
+        c.edit.insert(" now");
+        let html = c.take_edit(Emoticons::AsEmoji).and_then(|edit| edit.html).unwrap_or_default();
+        assert!(html.contains("<hr"), "{html}");
     }
 
     #[test]

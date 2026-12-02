@@ -57,13 +57,14 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
   - Between an opening fence and its closing one Enter starts a new line instead of sending,
     nothing is suggested, and a paste goes as plain text (a copied code block would carry on past
     the closing fence), so a block is typed as in other chat apps; the caret stays in view as the
-    composer adds lines; the new line stays in the fence's quote or list item (a typed one's
-    `>` and indent go on, a toolbar quote's line stays a quote), one step to undo. A slash command's
+    composer adds lines; Shift+Enter does the same. The new line stays in the fence's quote or
+    list item (a typed one's `>` and indent go on, before a line's own `>`s too; a toolbar
+    quote's line stays a quote, a toolbar list's goes on in its item), one step to undo. A slash command's
     name isn't part of its line, so `/plain ```` opens a fence for Enter like any other.
   - **Editing** a message puts back what was typed: its body, with the HTML's pills, when the
     field rebuilt from it gives the same HTML again, as the SDK's sanitiser writes both out
     (`composer::typed_field`, `html::same`; a pill's words inside an address aren't the pill);
-    else a message holding what a field can't (a table, a heading) as its Markdown
+    else a message holding what a field can't (a table, a heading, a rule) as its Markdown
     (`html::to_editable_markdown`: spoilers and formulas held as placeholders, none in a link or
     code, where Markdown keeps only words), every pill put back, as is HTML whose words
     Markdown would read as formatting (a `/plain` message's stars), and otherwise (a message from another
@@ -81,8 +82,9 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     fenced and indented code in the monospace face on a tint. Tables stay as typed (no preview).
     Fences of backticks or tildes hold Enter alike, found as Markdown reads them
     (`markdown::fences`): in a quote or list item, typed or the toolbar's, and after typed HTML
-    too. The preview reads the text as it's sent (`markdown::styles`: typed HTML escaped), so
-    what follows a `<div>` line previews, and the toolbar keeps out of code, as it's sent. A
+    too, never in the toolbar's inline code. The preview reads the text as it's sent
+    (`markdown::styles`, `markdown::address_escapes`: typed HTML escaped), so what follows a
+    `<div>` line previews, an address there keeps its words under toolbar formatting, and the toolbar keeps out of code, as it's sent. A
     reference's definition is syntax, which the toolbar's formatting keeps out of.
   - **The timeline draws messages with rune-kit's Markdown renderer**, the app's own and every other
     client's: a message's Markdown is its body when it came without HTML but with Markdown in it

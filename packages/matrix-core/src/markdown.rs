@@ -30,7 +30,7 @@ pub(crate) const OPTIONS: Options =
 /// assert!(!is_formatted("see https://matrix.org, 5 * 3 = 15"));
 /// ```
 pub fn is_formatted(text: &str) -> bool {
-    Parser::new_ext(&addresses_as_typed(text), OPTIONS).any(|event| match event {
+    Parser::new_ext(&as_typed(text, false), OPTIONS).any(|event| match event {
         Event::Start(tag) => !matches!(tag, Tag::Paragraph | Tag::HtmlBlock),
         Event::Code(_) | Event::Rule | Event::TaskListMarker(_) => true,
         _ => false,
@@ -298,11 +298,41 @@ pub fn addresses_as_typed(text: &str) -> std::borrow::Cow<'_, str> {
 }
 
 /// Where [`addresses_as_typed`] puts a backslash in `text`, in order: before each `*`, `_`, `~`
-/// and `&` of a bare web address that isn't escaped already.
+/// and `&` of a bare web address that isn't escaped already, its raw HTML read as typed (an
+/// address below a `<div>` line is one).
 pub fn address_escapes(text: &str) -> Vec<usize> {
     if !text.contains("http") || !text.contains(['*', '_', '~', '&']) {
         return Vec::new();
     }
+    let (typed, put) = as_sent(text);
+    typed_address_escapes(&typed).into_iter().map(|at| back(&put, at)).collect()
+}
+
+/// `text` as the send path reads it, its raw HTML escaped ([`markup_as_typed`]), and where in
+/// it the backslashes before markup went, in order, for [`back`].
+fn as_sent(text: &str) -> (std::borrow::Cow<'_, str>, Vec<usize>) {
+    let typed = markup_as_typed(text, false);
+    let mut put = Vec::new();
+    if let std::borrow::Cow::Owned(typed) = &typed {
+        let mut written = text.chars().peekable();
+        for (at, c) in typed.char_indices() {
+            if written.peek() == Some(&c) {
+                written.next();
+            } else {
+                put.push(at);
+            }
+        }
+    }
+    (typed, put)
+}
+
+/// An offset in text read [`as_sent`] as an offset in the text as written.
+fn back(put: &[usize], offset: usize) -> usize {
+    offset - put.partition_point(|backslash| *backslash < offset)
+}
+
+/// [`address_escapes`] of text whose raw HTML is escaped already.
+fn typed_address_escapes(text: &str) -> Vec<usize> {
     let mut kept: Vec<Range<usize>> = Vec::new();
     let mut closes: Vec<(Range<usize>, usize)> = Vec::new();
     for (event, range) in Parser::new_ext(text, OPTIONS).into_offset_iter() {
@@ -539,20 +569,16 @@ pub struct Styled {
 pub fn styles(text: &str) -> Vec<Styled> {
     // Raw HTML reads as typed, as it's sent: what follows a `<div>` line is Markdown. Read as
     // the send path reads it, and map back past the backslashes it puts before markup.
-    let std::borrow::Cow::Owned(typed) = markup_as_typed(text, false) else { return typed_styles(text) };
-    let mut put = Vec::new();
-    let mut written = text.chars().peekable();
-    for (at, c) in typed.char_indices() {
-        if written.peek() == Some(&c) {
-            written.next();
-        } else {
-            put.push(at);
-        }
+    let (typed, put) = as_sent(text);
+    if put.is_empty() {
+        return typed_styles(text);
     }
-    let at = |offset: usize| offset - put.partition_point(|backslash| *backslash < offset);
     typed_styles(&typed)
         .into_iter()
-        .map(|styled| Styled { range: at(styled.range.start)..at(styled.range.end), style: styled.style })
+        .map(|styled| Styled {
+            range: back(&put, styled.range.start)..back(&put, styled.range.end),
+            style: styled.style,
+        })
         .filter(|styled| !styled.range.is_empty())
         .collect()
 }
@@ -970,6 +996,18 @@ mod tests {
             html_as_typed("[![overview\nchart](https://x.org/i)](https://x.org/)"),
             "[overview\nchart](https://x.org/)"
         );
+    }
+
+    #[test]
+    fn an_address_below_a_typed_html_line_should_need_its_escapes() {
+        let text = "<div>\nhttps://x.org/__a__";
+        let at = text.find("__").unwrap_or_default();
+        assert_eq!(super::address_escapes(text), [at, at + 1, at + 3, at + 4]);
+    }
+
+    #[test]
+    fn markdown_after_a_typed_html_line_should_count_as_formatting() {
+        assert!(is_formatted("<div>\n**done**"));
     }
 
     #[test]
