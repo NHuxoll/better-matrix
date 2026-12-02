@@ -41,10 +41,11 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     wrapped by hand the way Markdown files are. Text without formatting goes plain.
     Code fences are Markdown's: the lines inside go as typed (toolbar marks there don't apply),
     blank lines at a fence's edges go (HTML readers drop a code block's first line break), a toolbar
-    list item's marker goes on its first line with words (an item blank throughout goes nowhere), a
-    toolbar list or quote line's indent doesn't make it code where Markdown nests nothing by it
-    (`composer::indent_lost`), a fence still open runs to the end (a blank last line doesn't close
-    it), and `/plain` sends everything as typed, with its words escaped as HTML so no client, this
+    list item's marker goes on its first line with words (an item blank throughout goes nowhere),
+    indents go as typed after the toolbar's `> ` and list markers, so Markdown reads them as it
+    would anywhere (four spaces past an item's marker are code, as the preview shows), a fence
+    still open runs to the end (a blank last line doesn't close it), and `/plain` sends everything
+    as typed, with its words escaped as HTML so no client, this
     one included, reads Markdown in them. Typed HTML is escaped before addresses, so an address
     below a `<div>` line still goes as typed. Toolbar inline code reads nothing as Markdown
     (`__init__` keeps its underscores). Typed HTML's tags are escaped a pass at a time, so code an
@@ -75,8 +76,9 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     language, and each right beside another block, as the fence it came from, longer than any line
     of backticks in its code. An edit counts as unchanged when its field is as it opened (text and
     formatting), so opening a message and sending it as it was sends no edit.
-  - **Pasting** text that is Markdown (`markdown::is_formatted`) puts it in as written, not the
-    HTML an editor or page puts beside it: that would lose what a field can't hold (a table).
+  - **Pasting** text that is Markdown (`markdown::is_formatted`) puts it in as written (line
+    breaks folded to `\n`), not the HTML an editor or page puts beside it: that would lose what a
+    field can't hold (a table).
     A paste holding the app's own pills, or into a code block, pastes as before, as does one
     whose HTML holds inline code or a link (the composer's own `<code>__init__</code>`, a link
     named `__init__.py`), whose words as Markdown would read as formatting, unless it holds what
@@ -90,7 +92,12 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     inline code. The preview reads the text as it's sent (`markdown::styles`,
     `markdown::address_escapes`: typed HTML escaped), so what follows a `<div>` line previews, an
     address there keeps its words under toolbar formatting, and the toolbar keeps out of code, as
-    it's sent. A reference's definition is syntax, which the toolbar's formatting keeps out of.
+    it's sent. One layout writes the field's lines as Markdown (`composer::lay_out`: the toolbar's
+    quote and list prefixes, its code blocks fenced): the send path writes it, and fence
+    detection, the toolbar's exclusions and the preview all parse it, each finding mapped back to
+    the field's bytes (`composer::Source`), so none reads the field otherwise than it's sent. What
+    the layout's own syntax starts (a toolbar quote's `>`) is the field's to draw. A reference's
+    definition is syntax, which the toolbar's formatting keeps out of.
   - **The timeline draws messages with rune-kit's Markdown renderer**, the app's own and every other
     client's: a message's Markdown is its body when it came without HTML but with Markdown in it
     (its raw HTML escaped to show as typed, `markdown::html_as_typed`), else its HTML read back as
@@ -104,7 +111,9 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     (`<b>Note:</b>text`, which Markdown's emphasis can't hug). Lists in a row alternate their
     markers (`-`/`*`, `.`/`)`) so Markdown keeps them apart. A body without HTML draws as Markdown
     only when it uses Markdown, its addresses as typed; plain words with a link keep the classic
-    layout. A link opens only to a web or mail address (`<ada@x.org>` too, a bare mailbox only) or a
+    layout. A table's alignment is in Markdown alone (Matrix HTML holds none), so a body that
+    makes the HTML it came with (`html::same`), as this client sends, shows as its own Markdown.
+    A link opens only to a web or mail address (`<ada@x.org>` too, a bare mailbox only) or a
     permalink, never the app's own scheme (a spoiler's), which a sender could write to uncover one.
     Line breaks stay line breaks; links open as the app opens them. Received HTML is also parsed
     once on arrival with `TextEdit::from_html` (a sanitising parser) for what reads the message's

@@ -83,7 +83,7 @@ pub use admin::{
 pub use attachments::{AttachmentAction, can_open_attachment};
 pub use call::Call;
 pub use call_layout::{CallLayout, CallTile, Corner, SelfView};
-pub use composer::{Composer, EditTarget, Format, ReplyTarget, VoiceMemo, markdown_source};
+pub use composer::{Composer, EditTarget, Format, ReplyTarget, VoiceMemo, markdown_styles};
 pub use edit_history::EditHistory;
 pub use gifs::GifCache;
 pub use link_previews::LinkPreviews;
@@ -6061,7 +6061,7 @@ impl State {
             && composer.edit.active_block() != rune::Block::Code
             && matrix_core::markdown::is_formatted(content.text())
         {
-            composer.edit.insert(content.text());
+            composer.edit.paste(content.text());
             return true;
         }
         if matrix_core::links::is_link(content.text())

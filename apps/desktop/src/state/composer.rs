@@ -250,15 +250,43 @@ fn put_back(html: &str, pieces: &[Piece]) -> String {
 }
 
 /// A field as Markdown, and the pieces of HTML its [`piece_mark`]s stand for: the words as
-/// typed, the toolbar's lists, quotes and code blocks written as Markdown, its inline formatting
-/// and pills as pieces ([`inline_markdown`]). A list item is indented under its parents'
-/// markers; a list or quote is parted from a paragraph beside it by a blank line.
+/// typed, laid out as the toolbar's blocks put them ([`lay_out`]), its inline formatting and
+/// pills as pieces ([`inline_markdown`]).
 fn markdown_of(edit: &TextEdit) -> (String, Vec<Piece>) {
-    let mut out = String::with_capacity(edit.text.len());
-    let mut pieces = Vec::new();
     let lines = edit.paragraphs();
-    let lost = indent_lost(edit, &lines);
-    let syntax = line_syntax(edit, &lines, &lost);
+    let syntax = line_syntax(edit, &lines);
+    let mut pieces = Vec::new();
+    let laid = lay_out(
+        edit,
+        &lines,
+        |index| inline_markdown(&edit.text, lines[index].range.clone(), &syntax[index], &mut pieces),
+        // The characters marking a piece are never code either.
+        |index| edit.text[lines[index].range.clone()].replace(['\u{e000}', '\u{e001}'], "\u{fffd}"),
+    );
+    (laid.text, pieces)
+}
+
+/// A field's lines written as Markdown ([`lay_out`]).
+struct Laid {
+    text: String,
+    /// Where each line's words start in `text`; `None` for a line that goes nowhere.
+    starts: Vec<Option<usize>>,
+}
+
+/// Writes a field's `lines` as Markdown, each line's `words` after what its toolbar block puts
+/// before them: a list item's marker on its first line with words, under its parents' markers,
+/// and its later lines indented under its marker; `> ` on a quote's lines; a code block's lines
+/// (each its `code`) in a fence of its own. A list or quote and a paragraph beside it are parted
+/// by a blank line. Indents are written as typed: what Markdown reads in them is what's sent,
+/// and what the field previews ([`Source`]).
+fn lay_out(
+    edit: &TextEdit,
+    lines: &[rune::ParagraphInfo],
+    mut words: impl FnMut(usize) -> String,
+    code: impl Fn(usize) -> String,
+) -> Laid {
+    let mut out = String::with_capacity(edit.text.len() + 8 * lines.len());
+    let mut starts = vec![None; lines.len()];
     let mut previous: Option<Block> = None;
     // The width of the marker of the last item at each list level.
     let mut widths = [0usize; 8];
@@ -291,19 +319,21 @@ fn markdown_of(edit: &TextEdit) -> (String, Vec<Piece>) {
         }
         if line.block == Block::Code {
             let end = lines[index..].iter().position(|l| l.block != Block::Code).map_or(lines.len(), |n| index + n);
-            // The characters marking a piece are never code either.
-            let code: Vec<String> = lines[index..end]
-                .iter()
-                .map(|l| edit.text[l.range.clone()].replace(['\u{e000}', '\u{e001}'], "\u{fffd}"))
-                .collect();
+            let code: Vec<String> = (index..end).map(&code).collect();
             let longest = code.iter().flat_map(|l| l.split(|c| c != '`')).map(str::len).max().unwrap_or(0);
             let fence = "`".repeat(longest.max(2) + 1);
-            out.push_str(&format!("{fence}\n{}\n{fence}", code.join("\n")));
+            out.push_str(&fence);
+            for (at, line) in code.iter().enumerate() {
+                out.push('\n');
+                starts[index + at] = Some(out.len());
+                out.push_str(line);
+            }
+            out.push('\n');
+            out.push_str(&fence);
             previous = Some(Block::Code);
             index = end;
             continue;
         }
-        let words = inline_markdown(&edit.text, line.range.clone(), &syntax[index], &mut pieces);
         // A list or quote and a paragraph beside it are parted by a blank line: a paragraph
         // after one would join it, and `- ` alone under words would underline them as a heading.
         let framed = |block: Block| matches!(block, Block::Bullet(_) | Block::Numbered(_) | Block::Quote);
@@ -328,44 +358,88 @@ fn markdown_of(edit: &TextEdit) -> (String, Vec<Piece>) {
             Block::Quote => out.push_str("> "),
             _ => {}
         }
-        let words = match lost[index] {
-            true => words.trim_start(),
-            false => &words,
-        };
-        out.push_str(words);
+        let words = words(index);
+        starts[index] = Some(out.len());
+        out.push_str(&words);
         previous = Some(line.block);
         index += 1;
     }
-    (out, pieces)
+    Laid { text: out, starts }
 }
 
-/// For each of a field's `lines`, whether it goes without its indent, which would make it code
-/// where Markdown nests nothing by it: a toolbar list item's first line, and a toolbar quote or
-/// list line indented as code where it starts its quote or item or follows a blank line. Code in
-/// a Markdown fence keeps its indent, as does what Markdown nests (a typed list in a quote).
-fn indent_lost(edit: &TextEdit, lines: &[rune::ParagraphInfo]) -> Vec<bool> {
-    let fences = code_fences(edit);
-    let in_fence = |index: usize| fences.iter().any(|f| f.open < index && f.close.is_none_or(|close| index < close));
-    let blank = |line: &rune::ParagraphInfo| edit.text[line.range.clone()].trim().is_empty();
-    lines
-        .iter()
-        .enumerate()
-        .map(|(index, line)| {
-            let listed = matches!(line.block, Block::Bullet(_) | Block::Numbered(_));
-            if !(listed || line.block == Block::Quote) || in_fence(index) {
-                return false;
-            }
-            let previous = index.checked_sub(1).and_then(|before| lines.get(before));
-            let same = previous.is_some_and(|previous| previous.block == line.block);
-            let starts = !same || (listed && !line.soft_break);
-            let columns: usize = edit.text[line.range.clone()]
-                .chars()
-                .take_while(|c| c.is_whitespace())
-                .map(|c| if c == '\t' { 4 } else { 1 })
-                .sum();
-            (listed && starts) || (columns >= 4 && (starts || previous.is_some_and(blank)))
-        })
-        .collect()
+/// A field's Markdown as Markdown reads it: laid out as it's sent ([`lay_out`]), each line's
+/// words as [`markdown_source`] masks them, so what Markdown finds in it maps back to the field.
+struct Source {
+    text: String,
+    /// Each line written: where its words start in `text`, and the field's bytes they are.
+    words: Vec<(usize, Range<usize>)>,
+    /// Each field line's line in `text`, `None` for a line that goes nowhere.
+    rows: Vec<Option<usize>>,
+}
+
+impl Source {
+    /// The field's Markdown, without the slash command's name (`command` bytes) on its first
+    /// line.
+    fn new(edit: &TextEdit, lines: &[rune::ParagraphInfo], command: usize) -> Self {
+        let masked = markdown_source(edit);
+        let ranges: Vec<Range<usize>> = lines.iter().map(|line| line_range(&edit.text, line, command)).collect();
+        let line = |index: usize| masked[ranges[index].clone()].to_owned();
+        let laid = lay_out(edit, lines, &line, line);
+        let mut words = Vec::with_capacity(lines.len());
+        let mut rows = Vec::with_capacity(lines.len());
+        let (mut row, mut counted) = (0, 0);
+        for (start, range) in laid.starts.iter().zip(ranges) {
+            rows.push(start.map(|start| {
+                row += laid.text[counted..start].matches('\n').count();
+                counted = start;
+                words.push((start, range));
+                row
+            }));
+        }
+        Self { text: laid.text, words, rows }
+    }
+
+    /// `at` in the field, `None` in the layout's own syntax.
+    fn field(&self, at: usize) -> Option<usize> {
+        let line = self.words.partition_point(|(start, range)| start + range.len() <= at);
+        self.words.get(line).filter(|(start, _)| *start <= at).map(|(start, range)| range.start + at - start)
+    }
+
+    /// `at` in the field, as a range's end: a place in the layout's own syntax goes to the words
+    /// before it.
+    fn end(&self, at: usize) -> usize {
+        let line = self.words.partition_point(|(start, _)| *start < at);
+        line.checked_sub(1)
+            .and_then(|line| self.words.get(line))
+            .map_or(0, |(start, range)| range.start + (at - start).min(range.len()))
+    }
+
+    /// What Markdown finds in the field's words, in the field's bytes: what the layout's own
+    /// syntax starts (the toolbar's quotes and code blocks) is the field's to show.
+    fn styles(&self) -> Vec<matrix_core::markdown::Styled> {
+        matrix_core::markdown::styles(&self.text)
+            .into_iter()
+            .filter_map(|styled| {
+                let start = self.field(styled.range.start)?;
+                Some(matrix_core::markdown::Styled { range: start..self.end(styled.range.end).max(start), ..styled })
+            })
+            .collect()
+    }
+
+    /// The Markdown fences in the field, by its lines.
+    fn fences(&self) -> Vec<matrix_core::markdown::Fence> {
+        // The field line on a line of `text`, or the first after it.
+        let at_or_after =
+            |row: usize| self.rows.iter().position(|r| r.is_some_and(|r| r >= row)).unwrap_or(self.rows.len());
+        matrix_core::markdown::fences(&self.text)
+            .into_iter()
+            .filter_map(|fence| {
+                // A fence the layout writes (around a toolbar code block) is on no field line.
+                let open = self.rows.iter().position(|row| *row == Some(fence.open))?;
+                Some(matrix_core::markdown::Fence { open, close: fence.close.map(at_or_after) })
+            })
+            .collect()
+    }
 }
 
 /// The Markdown typed on one line of a field, as the toolbar's formatting must keep out of it
@@ -394,10 +468,9 @@ struct LineSyntax<'a> {
     marks: Vec<&'a rune::MarkRange>,
 }
 
-/// Each of `lines`' Markdown ([`LineSyntax`]). The Markdown is read with each pill as the
-/// punctuation-bounded piece it goes as ([`piece_mark`]), so nothing in a pill's words counts;
-/// a line that's `lost` its indent ([`indent_lost`]) isn't indented code.
-fn line_syntax<'a>(edit: &'a TextEdit, lines: &[rune::ParagraphInfo], lost: &[bool]) -> Vec<LineSyntax<'a>> {
+/// Each of `lines`' Markdown ([`LineSyntax`]), read as it's sent ([`Source`]): with each pill as
+/// the punctuation-bounded piece it goes as ([`piece_mark`]), so nothing in a pill's words counts.
+fn line_syntax<'a>(edit: &'a TextEdit, lines: &[rune::ParagraphInfo]) -> Vec<LineSyntax<'a>> {
     use matrix_core::markdown::Style;
     let mut syntax: Vec<LineSyntax<'a>> = lines.iter().map(|_| LineSyntax::default()).collect();
     // The lines a stretch touches, its ends included.
@@ -411,7 +484,7 @@ fn line_syntax<'a>(edit: &'a TextEdit, lines: &[rune::ParagraphInfo], lost: &[bo
         range.start.max(line.start)..range.end.min(line.end)
     };
     let pills: Vec<(Range<usize>, &str)> = edit.pills().collect();
-    let source = markdown_source(edit);
+    let source = Source::new(edit, lines, 0);
     for (range, id) in &pills {
         for line in touched(range) {
             syntax[line].pills.push((range.clone(), id));
@@ -425,7 +498,7 @@ fn line_syntax<'a>(edit: &'a TextEdit, lines: &[rune::ParagraphInfo], lost: &[bo
             }
         }
     }
-    let styles = matrix_core::markdown::styles(&source);
+    let styles = source.styles();
     let mut markers: Vec<Range<usize>> =
         styles.iter().filter(|styled| styled.style == Style::Marker).map(|styled| styled.range.clone()).collect();
     markers.sort_unstable_by_key(|range| range.start);
@@ -433,7 +506,8 @@ fn line_syntax<'a>(edit: &'a TextEdit, lines: &[rune::ParagraphInfo], lost: &[bo
     ends.sort_unstable_by_key(|range| range.end);
     let holds_pill =
         |range: &Range<usize>| pills.iter().any(|(pill, _)| range.start < pill.end && pill.start < range.end);
-    let mut escaped = matrix_core::markdown::address_escapes(&source);
+    let mut escaped: Vec<usize> =
+        matrix_core::markdown::address_escapes(&source.text).into_iter().filter_map(|at| source.field(at)).collect();
     for styled in &styles {
         let range = styled.range.clone();
         for line in touched(&range) {
@@ -448,14 +522,10 @@ fn line_syntax<'a>(edit: &'a TextEdit, lines: &[rune::ParagraphInfo], lost: &[bo
             Style::Code | Style::CodeBlock if holds_pill(&range) => {
                 let from = markers.partition_point(|marker| marker.start < range.start);
                 for marker in markers[from..].iter().take_while(|marker| marker.start < range.end) {
-                    let typed = source[marker.clone()].char_indices();
+                    let typed = edit.text[marker.clone()].char_indices();
                     escaped.extend(typed.filter(|(_, c)| matches!(c, '`' | '~')).map(|(at, _)| marker.start + at));
                 }
             }
-            // Indented code whose first line goes without its indent isn't code once sent.
-            Style::CodeBlock
-                if !source[range.clone()].trim_start().starts_with(['`', '~'])
-                    && touched(&range).next().is_some_and(|line| lost[line]) => {}
             Style::Code | Style::CodeBlock | Style::Table => {
                 for line in touched(&range) {
                     syntax[line].literal.push(clip(&range, line));
@@ -499,7 +569,7 @@ fn line_syntax<'a>(edit: &'a TextEdit, lines: &[rune::ParagraphInfo], lost: &[bo
 /// toolbar's inline code as the punctuation-bounded pieces it goes as ([`piece_mark`]), so
 /// nothing in its words counts, and each line of a code block made with the toolbar as letters,
 /// since it goes in a fence of its own.
-pub fn markdown_source(edit: &TextEdit) -> String {
+fn markdown_source(edit: &TextEdit) -> String {
     let mut masked = edit.text.clone();
     let code = edit.paragraphs().into_iter().filter(|line| line.block == Block::Code).map(|line| (line.range, 'x'));
     let inline = edit.marks().iter().filter(|mark| mark.mark == Mark::Code).map(|mark| (mark.range(), ','));
@@ -687,31 +757,18 @@ fn caret_fence(edit: &TextEdit) -> Option<matrix_core::markdown::Fence> {
     code_fences(edit).into_iter().find(|fence| fence.open <= line && fence.close.is_none_or(|close| line < close))
 }
 
-/// The fences in a field, as Markdown reads its lines: in a quote or list item too, typed or
-/// made with the toolbar (code blocks made with it hold none). A slash command's name isn't
-/// part of its line: `/plain ```` opens one too. The toolbar's inline code and pills hold none.
+/// The fences in a field, as Markdown reads it once sent ([`Source`]): in a quote or list item
+/// too, typed or made with the toolbar (code blocks made with it hold none). A slash command's
+/// name isn't part of its line: `/plain ```` opens one too. The toolbar's inline code and pills
+/// hold none.
 fn code_fences(edit: &TextEdit) -> Vec<matrix_core::markdown::Fence> {
-    let command = command_len(edit);
-    let source = markdown_source(edit);
-    let lines: Vec<String> = edit
-        .paragraphs()
-        .into_iter()
-        .map(|line| {
-            let text = line_text(&source, &line, command);
-            match line.block {
-                Block::Quote => format!("> {text}"),
-                // Deep enough under any parent's marker; a line after a soft break continues
-                // its item.
-                Block::Bullet(level) | Block::Numbered(level) => {
-                    let marker = if line.soft_break { "   " } else { "-  " };
-                    format!("{}{marker}{text}", "   ".repeat(usize::from(level)))
-                }
-                Block::Code => String::new(),
-                _ => text.to_owned(),
-            }
-        })
-        .collect();
-    matrix_core::markdown::fences(&lines.join("\n"))
+    Source::new(edit, &edit.paragraphs(), command_len(edit)).fences()
+}
+
+/// What Markdown finds in a field, by its bytes, as it reads once sent ([`Source`]): what the
+/// field's preview styles.
+pub fn markdown_styles(edit: &TextEdit) -> Vec<matrix_core::markdown::Styled> {
+    Source::new(edit, &edit.paragraphs(), command_len(edit)).styles()
 }
 
 /// What starts each line of the fence the caret is in, as typed on its opening line: its quote
@@ -745,10 +802,17 @@ fn keep_in_block(edit: &mut TextEdit, block: Block, lines: Range<usize>) {
 
 /// A line of `text` as Markdown reads it: without the slash command's name (`command` bytes).
 fn line_text<'a>(text: &'a str, line: &rune::ParagraphInfo, command: usize) -> &'a str {
-    match command > line.range.start {
-        true => text[command.min(line.range.end)..line.range.end].trim_start(),
-        false => &text[line.range.clone()],
+    &text[line_range(text, line, command)]
+}
+
+/// Where a line of `text` is as Markdown reads it ([`line_text`]).
+fn line_range(text: &str, line: &rune::ParagraphInfo, command: usize) -> Range<usize> {
+    if command <= line.range.start {
+        return line.range.clone();
     }
+    let start = command.min(line.range.end);
+    let typed = &text[start..line.range.end];
+    start + typed.len() - typed.trim_start().len()..line.range.end
 }
 
 /// How many bytes a slash command's name takes at the start of the field; 0 for a message.
@@ -2214,15 +2278,6 @@ let x = 1;</code></pre><p>done</p>"#;
     }
 
     #[test]
-    fn an_indented_toolbar_list_item_should_not_be_code() {
-        let mut c = composer("a\n    indented");
-        c.edit.set_blocks(vec![Block::Bullet(0), Block::Bullet(0)]);
-        c.edit.set_selection(6, 14);
-        c.format(Format::Bold);
-        assert_eq!(html_sent(c), "<ul><li>a</li><li><strong>indented</strong></li></ul>");
-    }
-
-    #[test]
     fn a_typed_list_in_a_toolbar_quote_should_keep_its_nesting() {
         let c = formatted("- a\n  - b", &[(0..9, Format::Quote)]);
         assert_eq!(html_sent(c), "<blockquote><ul><li>a<ul><li>b</li></ul></li></ul></blockquote>");
@@ -2237,14 +2292,46 @@ let x = 1;</code></pre><p>done</p>"#;
     }
 
     #[test]
-    fn an_indented_first_toolbar_item_should_keep_its_formatting() {
+    fn an_indented_toolbar_item_should_go_as_the_code_it_previews() {
         for (format, sent) in [
-            (Format::BulletList, "<ul><li><strong>indented</strong></li></ul>"),
-            (Format::Quote, "<blockquote><p><strong>indented</strong></p></blockquote>"),
+            (Format::BulletList, "<ul><li><pre><code>indented</code></pre></li></ul>"),
+            (Format::Quote, "<blockquote><pre><code>indented</code></pre></blockquote>"),
         ] {
             let c = formatted("    indented", &[(0..0, format), (4..12, Format::Bold)]);
+            let previewed = markdown_styles(&c.edit);
+            assert!(previewed.iter().any(|styled| styled.style == matrix_core::markdown::Style::CodeBlock));
             assert_eq!(html_sent(c), sent);
         }
+    }
+
+    #[test]
+    fn a_typed_list_nested_after_a_blank_line_in_a_toolbar_quote_should_keep_its_nesting() {
+        let text = "- parent\n\n    - child";
+        let html = html_sent(formatted(text, &[(0..text.len(), Format::Quote)]));
+        assert!(!html.contains("<pre>"), "{html}");
+        assert!(html.contains("<ul>\n<li>child</li>\n</ul>") || html.contains("<ul><li>child</li></ul>"), "{html}");
+    }
+
+    #[test]
+    fn an_indented_fence_in_a_toolbar_quote_should_be_code_as_sent() {
+        let text = "    ```rust\n    demo();\n    ```\nafter";
+        let c = formatted(text, &[(0..text.len(), Format::Quote)]);
+        let mut inside = c.edit.clone();
+        inside.set_selection(16, 16);
+        assert!(!in_code_fence(&inside));
+        let html = html_sent(c);
+        assert!(html.contains("</code></pre>") && html.ends_with("<p>after</p></blockquote>"), "{html}");
+    }
+
+    #[test]
+    fn a_toolbar_quote_should_preview_only_the_quotes_typed_in_it() {
+        let c = formatted("> nested\n\nplain", &[(0..15, Format::Quote)]);
+        let quotes: Vec<_> = markdown_styles(&c.edit)
+            .into_iter()
+            .filter(|styled| styled.style == matrix_core::markdown::Style::Quote)
+            .map(|styled| styled.range)
+            .collect();
+        assert_eq!(quotes, vec![std::ops::Range { start: 0, end: 8 }]);
     }
 
     #[test]

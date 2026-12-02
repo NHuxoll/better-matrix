@@ -355,7 +355,7 @@ fn markdown_preview(edit: &rune::TextEdit, p: &Palette) -> Preview {
     let code: Vec<_> =
         edit.paragraphs().into_iter().filter(|line| line.block == rune::Block::Code).map(|line| line.range).collect();
     let mut markers = Vec::new();
-    for styled in matrix_core::markdown::styles(&crate::state::markdown_source(edit)) {
+    for styled in crate::state::markdown_styles(edit) {
         let range = styled.range;
         if code.iter().any(|line| line.start < range.end && range.start < line.end) {
             continue;

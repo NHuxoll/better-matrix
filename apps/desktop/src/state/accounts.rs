@@ -746,6 +746,14 @@ pub fn rich_body(plain: &str, html: Option<&str>) -> Option<RichText> {
     // A body without HTML draws as Markdown when it is written in it; plain words with a link
     // show as they are.
     let markdown = match html {
+        // A table's alignment is in Markdown alone (Matrix HTML holds none): a body that makes
+        // the HTML it came with, as this client sends, shows as its own Markdown.
+        Some(html)
+            if from_html.as_deref().is_some_and(|markdown| markdown.contains(" --- |"))
+                && matrix_core::markdown::to_html(plain).is_some_and(|own| matrix_core::html::same(&own, html)) =>
+        {
+            Some(matrix_core::markdown::html_as_typed(plain).into_owned())
+        }
         Some(_) => from_html,
         None => typed.is_some().then(|| matrix_core::markdown::html_as_typed(plain).into_owned()),
     };
@@ -2203,6 +2211,21 @@ mod tests {
         assert_eq!(edit.text, "the build is green");
         assert!(edit.marks().iter().any(|mark| mark.mark == rune::Mark::Bold && &edit.text[mark.range()] == "build"));
         assert_eq!(links(&edit), [("green", "https://ci.example".to_owned())]);
+    }
+
+    #[test]
+    fn a_table_sent_as_markdown_should_keep_its_alignment() {
+        let body = "| a | b |\n| :-- | --: |\n| 1 | 2 |";
+        let html = matrix_core::markdown::to_html(body).unwrap_or_default();
+        let rich = rich_body(body, Some(&html)).unwrap_or_default();
+        assert_eq!(rich.markdown.as_deref(), Some(body));
+    }
+
+    #[test]
+    fn a_table_whose_body_says_otherwise_should_show_its_html() {
+        let html = matrix_core::markdown::to_html("| a | b |\n| --- | --- |\n| 1 | 2 |").unwrap_or_default();
+        let rich = rich_body("| a | b |\n| :-- | --: |\n| 1 | 3 |", Some(&html)).unwrap_or_default();
+        assert!(rich.markdown.is_some_and(|markdown| markdown.contains("| 1 | 2 |")));
     }
 
     #[test]

@@ -9166,3 +9166,11 @@ fn every_partner_of_a_group_direct_chat_should_be_offered() {
         assert!(offered.iter().any(|offer| matches!(offer, Suggestion::Person { user_id, .. } if user_id == partner)));
     }
 }
+
+#[test]
+fn a_markdown_paste_should_drop_carriage_returns() {
+    let (mut s, _) = state();
+    let content = rune::clipboard::ClipboardContent::new("**a**\r\n- b\r\n");
+    assert!(s.paste_into_composer(ComposerTarget::Room, &content));
+    assert_eq!(s.composer.edit.text, "**a**\n- b\n");
+}
