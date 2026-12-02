@@ -79,6 +79,7 @@ fn spec() -> AppSpec<State> {
                 s.toggle_saved_filters();
             }),
             ("demo-messages", demo::message_features),
+            ("demo-markdown", demo::markdown),
             ("demo-mentions", |s| demo::typing(s, "Thanks @gr")),
             ("demo-commands", |s| demo::typing(s, "/")),
             ("demo-emoji-suggestions", |s| demo::typing(s, "Great :pa")),

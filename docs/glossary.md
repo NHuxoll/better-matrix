@@ -429,11 +429,25 @@ and custom emoji after `:` and two letters, slash commands at the start (`state:
 : A message that says what its sender does ("* Ada waves"), sent with `/me`
 (`MessageContent::Emote`, `Outgoing::Emote`).
 
+**Markdown**
+: How the app writes and shows messages: CommonMark with strikethrough, tables and task lists
+(`matrix_core::markdown`). A message's body is its Markdown as typed; its HTML is made from it
+for other clients, and the timeline draws Markdown with rune-kit's renderer, reading other
+clients' HTML back as Markdown (`html::to_markdown`).
+
+**Markdown preview**
+: The composer showing Markdown formatted as it is typed, its syntax kept visible and dimmed
+(`ui::composer::markdown_preview`). Tables get none.
+
 **Code fence**
 : A Markdown code block typed in the composer: a line of three backticks, the code, and another
-line of backticks, the first naming the code's language (` ```rust `). Sending turns it into
-a code block in that language (`composer::with_code_fences`), whose code shows in the
-language's colours.
+line of backticks, the first naming the code's language (` ```rust `). It goes as typed in the
+body and as a code block in that language in the HTML, whose code shows in the language's
+colours.
+
+**Code header**
+: The strip on top of a code block in a message: its language (or "Code") and a button that
+copies its code.
 
 **Emoticon**
 : A face typed as text (`:)`, `:D`, `<3`). The composer keeps it as typed; sending turns each

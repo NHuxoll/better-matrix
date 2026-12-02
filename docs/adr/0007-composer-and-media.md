@@ -15,7 +15,19 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
 - **Rich text through Rune's `TextEdit`:**
   - The composer edits a rich `TextEdit` limited to what Matrix HTML carries: bold, italic,
     strike, code, links, lists, quotes, code blocks.
-  - Formatted text is sent as `to_html()` with the plain body; unformatted text goes plain.
+  - **Markdown is how the app writes and shows messages** (`matrix_core::markdown`, CommonMark
+    with strikethrough, tables and task lists, as rune-kit reads it). The field holds Markdown as
+    typed beside the toolbar's formatting; sending writes the field out as Markdown
+    (`composer::markdown_of`: toolbar marks and blocks become their Markdown, pills stand in as
+    placeholders) and sends it as the plain body, as typed, so clients without HTML read
+    Markdown. The HTML beside it is made from that Markdown (`markdown::to_html`, the pills put
+    back as Matrix HTML) for every other client, so they see the same formatting: tables, task
+    lists (as ☑/☐), headings and code blocks in their language each as its own `<pre>`. Raw HTML
+    typed in the field shows as typed, never as markup, and every line break stays one: chat
+    text isn't wrapped by hand the way Markdown files are. Text without formatting goes plain.
+    Code fences are Markdown's: the lines inside go as typed (toolbar marks there don't apply),
+    blank lines at a fence's edges go (HTML readers drop a code block's first line break), a
+    fence still open runs to the end, and `/plain` sends everything as typed.
   - What one send carries goes in order: the words, then each attachment. Each is its own
     `Command::Send`, so the engine runs a room's sends one after another in the order they came
     (`Running::sends`). The SDK sends an attachment straight to the server, past the room's send
@@ -23,32 +35,43 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     would wedge the queue and hold every later message in the room), so an attachment first
     waits for that queue to send the words before it (`queue_sent`): not when the queue is
     stopped or held by a message it couldn't send, which no wait would get out.
-  - Markdown code fences typed in the field (a line of three or more backticks, optionally a
-    language, and a closing line of as many) go as the code block they stand for
-    (`composer::with_code_fences`, on the copy that is sent; the field keeps what was typed): the
-    lines between become code-block lines without their marks, the fence lines go, from the body
-    too, as for a code block made with the toolbar. The opening fence's language goes as the
-    block's `language-…` class, each fence its own `<pre>` even when fences follow each other
-    (`html::with_code_blocks`; Rune's code blocks carry no language and join, so
-    `composer::Sent` keeps each block's language and lines beside the field). Editing a message
-    puts each block with a language, and each right beside another block, back into the field
-    as the fence it came from, longer than any line of backticks in its code, so an edit keeps the
-    blocks and their languages. Blank lines at a fence's edges go: HTML readers drop a code
-    block's first line break, which would shift the blocks' lines. A fence
-    still open, around blank lines or around a pill goes as typed, and
-    `/plain` sends fences as typed. Between an opening fence and its closing one Enter starts a
-    new line instead of sending, nothing is suggested, and a paste goes as plain text (a copied
-    code block would carry on past the closing fence), so a block is typed as in other chat
-    apps; the caret stays in view as the composer adds lines. An edit counts as unchanged when its
-    field is as it opened (text and formatting), so opening a message holding literal fences and
-    sending it as it was sends no edit. A slash command's name isn't part of its line, so
-    `/plain ```` opens a fence for Enter like any other. Other Markdown in the field goes as
-    typed: the field formats with the toolbar and shortcuts.
-  - Received HTML is parsed once on arrival with `TextEdit::from_html` (a sanitising parser)
-    and shown as selectable read-only text. Every bare web address in a message, plain or
-    formatted, becomes a link mark there too (`links::link_ranges`), except inside code and
-    where the sender already linked the words; plain text without links stays plain selectable
-    text. Pressing a link opens it in the browser (`on_link`, `State::open_link`).
+  - Between an opening fence and its closing one Enter starts a new line instead of sending,
+    nothing is suggested, and a paste goes as plain text (a copied code block would carry on past
+    the closing fence), so a block is typed as in other chat apps; the caret stays in view as the
+    composer adds lines. A slash command's name isn't part of its line, so `/plain ```` opens a
+    fence for Enter like any other.
+  - **Editing** a message puts back what was typed: its body, with the HTML's pills, when the
+    field rebuilt from it gives the same HTML again (`composer::typed_field`); else (a message
+    from another client, or one sent before Markdown) the HTML in the field as rich text, each
+    code block with a language, and each right beside another block, as the fence it came from,
+    longer than any line of backticks in its code. An edit counts as unchanged when its field is
+    as it opened (text and formatting), so opening a message and sending it as it was sends no
+    edit.
+  - **Pasting** text that is Markdown (`markdown::is_formatted`) puts it in as written, not the
+    HTML an editor or page puts beside it: that would lose what a field can't hold (a table).
+    A paste holding the app's own pills, or into a code block, pastes as before.
+  - **The composer previews Markdown in place** (`ui::composer::markdown_preview`): the syntax
+    stays visible and editable, dimmed, while what it formats shows formatted: bold, italic,
+    strike, inline code on a tint, links in the accent, headings larger, quotes with a bar,
+    fenced code in the monospace face on a tint. Tables stay as typed (no preview).
+  - **The timeline draws messages with rune-kit's Markdown renderer**, the app's own and every
+    other client's: a message's Markdown is its body when it came without HTML but with Markdown
+    in it (its raw HTML escaped to show as typed, `markdown::html_as_typed`), else its HTML read back as Markdown
+    (`matrix_core::html::to_markdown`: mentions as matrix.to links drawn as chips, custom emoji as
+    their short code drawn as the picture, tables as pipe tables, code blocks as fences in their
+    language, the reply fallback dropped, ☑/☐ list items as tasks). HTML Markdown can't hold
+    (spoilers, formulas) keeps the classic layout below. Line breaks stay line breaks; links
+    open as the app opens them. Received HTML is also parsed once on arrival with
+    `TextEdit::from_html` (a sanitising parser) for what reads the message's words (previews,
+    notifications, quotes, search, the classic layout). Every bare web address in a message,
+    plain or formatted, becomes a link there too (`links::link_ranges`), except inside code and
+    where the sender already linked the words. Pressing a link opens it in the browser
+    (`on_link`, `State::open_link`). Blocks are keyed by where they start in the Markdown, as the
+    classic layout keys its lines.
+  - **A code block** is a card: a header with its language (or "Code") on the left and a button
+    copying its code on the right, over its lines in the language's colours. A block opening a
+    message starts below the reach of the message's hover toolbar (`TOOLBAR_OVERLAP`), which
+    would otherwise cover that button.
   - A pasted lone web address goes into the draft as a link, and pasted over a selection links
     the selection (`Composer::paste_link`, one undo step); text typed after it is plain.
   - `Format` lists every toolbar action; the toolbar renders the list. Spoiler and Formula
@@ -673,8 +696,10 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
 
 ## Consequences
 
-- What you type is what others see, through one model. Tags outside Rune's subset and the pills
-  (tables, colours) render as plain text.
+- What you type is what others see: Markdown in the body for plain clients, the same as HTML
+  for the rest, and rune-kit's renderer here for both. HTML Markdown can't hold beyond the pills
+  (colours, say) renders as its words; a spoiler or formula keeps its message in the classic
+  layout (no tables there).
 - Formulas read as Unicode, not typeset: fractions and roots stay on one line.
 - Scheduled messages depend on the server enabling MSC4140 (Synapse's
   `max_event_delay_duration`, which also caps how far ahead); a server without it refuses with a

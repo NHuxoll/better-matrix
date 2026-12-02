@@ -275,3 +275,42 @@ fn a_touchpad_gesture_should_scroll_a_long_draft() {
         assert!(field(&rt, target).scrolled[1] < before, "two fingers reach earlier draft lines");
     }
 }
+
+fn preview_of(text: &str) -> Preview {
+    let mut edit = rune::TextEdit::default();
+    edit.insert(text);
+    markdown_preview(&edit, &ui::theme::palette(true))
+}
+
+#[test]
+fn strong_markdown_should_preview_bold_with_its_markers_dimmed() {
+    let p = ui::theme::palette(true);
+    let preview = preview_of("say **hi**");
+    assert!(preview.spans.contains(&rune::Span::new(4, 10).bold()), "{:?}", preview.spans);
+    for marker in [(4, 6), (8, 10)] {
+        assert!(preview.spans.contains(&rune::Span::new(marker.0, marker.1).color(p.text_muted)), "{marker:?}");
+    }
+}
+
+#[test]
+fn struck_markdown_should_preview_struck_through() {
+    assert_eq!(preview_of("~~gone~~").strikes, [(0, 8, None)]);
+}
+
+#[test]
+fn a_quote_should_preview_beside_a_bar() {
+    let p = ui::theme::palette(true);
+    assert_eq!(preview_of("> quoted").lines, [rune::LineFill::new(0, 8).left_bar(3.0, p.divider)]);
+}
+
+#[test]
+fn a_table_should_preview_as_typed() {
+    let preview = preview_of("| a | b |\n|---|---|\n| 1 | 2 |");
+    assert!(preview.spans.is_empty() && preview.strikes.is_empty() && preview.lines.is_empty());
+}
+
+#[test]
+fn plain_words_should_preview_unstyled() {
+    let preview = preview_of("just words");
+    assert!(preview.spans.is_empty() && preview.strikes.is_empty() && preview.lines.is_empty());
+}

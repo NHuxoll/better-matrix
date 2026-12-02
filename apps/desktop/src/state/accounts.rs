@@ -626,18 +626,25 @@ pub struct Body {
 
 /// Formatted text as views show it: Rune's rich text, and its HTML's code blocks (each one's
 /// language and lines), which Rune's code blocks don't carry, so code shows in its language's
-/// colours.
+/// colours. Text that Markdown can carry also keeps it as Markdown ([`RichText::markdown`]),
+/// which views draw instead with rune-kit's renderer (ADR 0007); the rich text stays for what
+/// reads its words (its custom emoji, say) and draws spoilers and maths.
 #[derive(Clone, Debug, Default)]
 pub struct RichText {
     pub edit: TextEdit,
     pub code: Vec<matrix_core::html::CodeBlock>,
+    /// The text as Markdown: a plain body as written (its raw HTML as typed), the sender's HTML
+    /// read back as Markdown ([`matrix_core::html::to_markdown`]). `None` where Markdown can't
+    /// carry it (spoilers, maths).
+    pub markdown: Option<String>,
 }
 
 impl RichText {
     /// Matrix HTML as it shows: its mentions, spoilers, maths and custom emoji as pills.
     pub fn from_html(html: &str) -> Self {
         let edit = TextEdit::from_html(&matrix_core::html::to_pills(html, matrix_core::html::Pills::Display));
-        Self { edit, code: matrix_core::html::code_blocks(html) }
+        let markdown = matrix_core::html::to_markdown(html);
+        Self { edit, code: matrix_core::html::code_blocks(html), markdown }
     }
 }
 
@@ -721,17 +728,24 @@ impl TimelineItem {
 
 /// A text body as the timeline shows it: the sender's formatting (or, without any, the
 /// Markdown in its plain text), with every bare web address made a link (but not inside code).
-/// `None` for plain text without Markdown or links, which shows as plain selectable text.
+/// Each also comes as Markdown where Markdown can carry it ([`RichText::markdown`]). `None` for
+/// plain text without Markdown or links, which shows as plain selectable text.
 pub fn rich_body(plain: &str, html: Option<&str>) -> Option<RichText> {
     use rune::{Mark, MarkRange};
     let markdown = html.is_none().then(|| matrix_core::markdown::to_html(plain)).flatten();
-    let RichText { mut edit, code } = match html.or(markdown.as_deref()) {
+    let RichText { mut edit, code, markdown: from_html } = match html.or(markdown.as_deref()) {
         // Mentions, spoilers, maths and custom emoji become pills the view draws.
         Some(html) => RichText::from_html(html),
-        None if matrix_core::links::link_ranges(plain).next().is_some() => {
-            RichText { edit: TextEdit::from_parts(plain, Vec::new(), Vec::new()), code: Vec::new() }
+        None if matrix_core::links::link_ranges(plain).next().is_some()
+            || matrix_core::markdown::is_formatted(plain) =>
+        {
+            RichText { edit: TextEdit::from_parts(plain, Vec::new(), Vec::new()), ..RichText::default() }
         }
         None => return None,
+    };
+    let markdown = match html {
+        Some(_) => from_html,
+        None => Some(matrix_core::markdown::html_as_typed(plain).into_owned()),
     };
     let taken = |range: &std::ops::Range<usize>| {
         edit.marks().iter().any(|mark| {
@@ -748,7 +762,7 @@ pub fn rich_body(plain: &str, html: Option<&str>) -> Option<RichText> {
         let marks = edit.marks().iter().cloned().chain(links).collect();
         edit.set_marks(marks);
     }
-    Some(RichText { edit, code })
+    Some(RichText { edit, code, markdown })
 }
 
 /// How many timelines off screen keep their entries, per account.

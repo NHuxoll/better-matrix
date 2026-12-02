@@ -41,8 +41,10 @@ pub fn composer(s: &State, target: ComposerTarget, placeholder: &str, p: &Palett
         .on_submit(move |s: &mut State, tx| s.send_message(target, tx))
         // A pasted image or file joins the draft as an attachment; text pastes as usual.
         .on_input_paste(move |s: &mut State, content, _| s.paste_into_composer(target, content))
-        .pill_style(move |id| pill_look(id, &pill_palette))
-        .on_input_key(move |s: &mut State, key, tx| {
+        .pill_style(move |id| pill_look(id, &pill_palette));
+    let preview = markdown_preview(&c.edit, p);
+    let input = input.spans(preview.spans).strikes(preview.strikes).line_fills(preview.lines).on_input_key(
+        move |s: &mut State, key, tx| {
             // A list of suggestions takes the keys that move through it, pick or dismiss it.
             if s.suggestion_key(target, key) {
                 return true;
@@ -75,7 +77,8 @@ pub fn composer(s: &State, target: ComposerTarget, placeholder: &str, p: &Palett
                 }
                 _ => false,
             }
-        });
+        },
+    );
     let input = col()
         .key(key(target, "composer-editor"))
         .w_full()
@@ -326,6 +329,68 @@ fn format_look(format: Format) -> (&'static rune::Icon, &'static str) {
 
 /// How a pill looks in the field: a mention in the accent, `@room` in the warning colour, a
 /// spoiler dark, a formula and a custom emoji on the surface.
+/// How the field previews the Markdown in it ([`markdown_preview`]).
+#[derive(Debug, Default)]
+struct Preview {
+    spans: Vec<rune::Span>,
+    strikes: Vec<(usize, usize, Option<Color>)>,
+    lines: Vec<rune::LineFill>,
+}
+
+/// The Markdown typed in a field, styled where it stands (ADR 0007): strong words bold, emphasis
+/// italic, code in mono on a chip, links in the accent colour, headings larger, code blocks
+/// on a tinted band, quotes muted beside a bar. The syntax stays in the text, dimmed, so what is
+/// sent is what shows. Tables show as typed, and nothing in a code block made with the toolbar
+/// reads as Markdown.
+fn markdown_preview(edit: &rune::TextEdit, p: &Palette) -> Preview {
+    use matrix_core::markdown::Style;
+    use rune::{LineFill, Span};
+    let mut preview = Preview::default();
+    if !edit.text.contains(['*', '_', '~', '`', '[', '#', '>', '-', '+', '|']) && !edit.text.contains(". ") {
+        return preview;
+    }
+    let code: Vec<_> =
+        edit.paragraphs().into_iter().filter(|line| line.block == rune::Block::Code).map(|line| line.range).collect();
+    let mut markers = Vec::new();
+    for styled in matrix_core::markdown::styles(&edit.text) {
+        let range = styled.range;
+        if code.iter().any(|line| line.start < range.end && range.start < line.end) {
+            continue;
+        }
+        let span = Span::new(range.start, range.end);
+        match styled.style {
+            Style::Strong => preview.spans.push(span.bold()),
+            Style::Emphasis => preview.spans.push(span.italic()),
+            Style::Strike => preview.strikes.push((range.start, range.end, None)),
+            Style::Code => preview.spans.push(span.mono().bg(p.hover, 2.0)),
+            Style::Link => preview.spans.push(span.color(p.accent)),
+            Style::Heading(level) => preview.spans.push(span.weight(700.0).size(heading_size(level))),
+            Style::Quote => {
+                preview.spans.push(span.color(p.text_muted));
+                preview.lines.push(LineFill::new(range.start, range.end).left_bar(3.0, p.divider));
+            }
+            Style::CodeBlock => {
+                preview.spans.push(span.mono());
+                preview.lines.push(LineFill::new(range.start, range.end).bg(p.hover).radius(4.0));
+            }
+            Style::Marker => markers.push(span.color(p.text_muted)),
+        }
+    }
+    // Markers last: their colour wins over the styles they frame.
+    preview.spans.extend(markers);
+    preview
+}
+
+/// A Markdown heading's size in the field, a step up from the body per level.
+fn heading_size(level: u8) -> f32 {
+    match level {
+        1 => 22.0,
+        2 => 19.0,
+        3 => 16.5,
+        _ => font::BODY.size,
+    }
+}
+
 fn pill_look(id: &str, p: &Palette) -> rune::PillStyle {
     let style = rune::PillStyle::new();
     match id {

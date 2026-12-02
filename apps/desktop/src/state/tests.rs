@@ -4854,6 +4854,16 @@ fn an_edit_should_take_no_attachments() {
 }
 
 #[test]
+fn pasted_markdown_should_go_in_as_written() {
+    let (mut s, _) = state();
+    let table = "| Name | Score |\n|---|---|\n| Ada | 9 |";
+    let content = rune::clipboard::ClipboardContent::new(table)
+        .with_html("<table><tr><td>Name</td><td>Score</td></tr><tr><td>Ada</td><td>9</td></tr></table>");
+    assert!(s.paste_into_composer(ComposerTarget::Room, &content));
+    assert_eq!(s.composer.edit.text, table);
+}
+
+#[test]
 fn an_address_pasted_in_a_code_block_should_paste_as_text() {
     let (mut s, _) = state();
     s.composer.format(crate::state::Format::CodeBlock);

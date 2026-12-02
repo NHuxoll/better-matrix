@@ -1,11 +1,246 @@
-//! Markdown in plain text, as Matrix HTML: room topics, and message bodies their sender sent
-//! without formatting (bots and bridges often write Markdown there).
+//! Markdown: what the app reads as Markdown, how the composer previews it, and the Matrix HTML
+//! sent beside it.
 //!
-//! CommonMark with strikethrough. Raw HTML in the text shows as typed, never as markup, and
-//! every line break stays one: chat text isn't wrapped by hand the way Markdown files are. Text
-//! without Markdown formatting gives `None`, so callers keep it exactly as written.
+//! Markdown is how the app writes and shows messages (ADR 0007): the composer styles it in place
+//! ([`styles`]), a message's body keeps it as typed and its HTML is made from it ([`to_html`]) for
+//! every other client, and the timeline draws it with rune-kit's renderer (other clients' HTML
+//! read back as Markdown, [`crate::html::to_markdown`]). All of them read CommonMark with
+//! strikethrough, tables and task lists, as rune-kit reads it.
+//!
+//! [`to_html`] turns Markdown into Matrix HTML. Raw HTML in the text shows as typed, never as
+//! markup, and every line break stays one: chat text isn't wrapped by hand the way Markdown
+//! files are. Text without Markdown formatting gives `None`, so callers keep it exactly as
+//! written.
+
+use std::ops::Range;
 
 use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
+
+/// How the app reads Markdown: CommonMark with strikethrough, tables and task lists, as
+/// rune-kit's renderer does, so what the composer previews is what the timeline draws.
+const OPTIONS: Options = Options::ENABLE_STRIKETHROUGH.union(Options::ENABLE_TABLES).union(Options::ENABLE_TASKLISTS);
+
+/// Whether `text` uses Markdown: anything beyond plain paragraphs (emphasis, code, a list, a
+/// table, a link written as one). A bare web address doesn't count.
+///
+/// ```
+/// use matrix_core::markdown::is_formatted;
+/// assert!(is_formatted("| a | b |\n| - | - |\n| 1 | 2 |"));
+/// assert!(!is_formatted("see https://matrix.org, 5 * 3 = 15"));
+/// ```
+pub fn is_formatted(text: &str) -> bool {
+    Parser::new_ext(text, OPTIONS).any(|event| match event {
+        Event::Start(tag) => !matches!(tag, Tag::Paragraph | Tag::HtmlBlock),
+        Event::Code(_) | Event::Rule | Event::TaskListMarker(_) => true,
+        _ => false,
+    })
+}
+
+/// Where each of `text`'s top-level blocks starts: the byte offset of its first line, as
+/// rune-kit's `Markdown::block_keys` takes them.
+///
+/// ```
+/// use matrix_core::markdown::block_starts;
+/// assert_eq!(block_starts("Hi\n\n  - a\n- b\n\n```\nx\n```"), vec![0, 4, 15]);
+/// ```
+pub fn block_starts(text: &str) -> Vec<usize> {
+    let mut depth = 0usize;
+    let mut starts = Vec::new();
+    for (event, range) in Parser::new_ext(text, OPTIONS).into_offset_iter() {
+        let top = depth == 0;
+        match event {
+            Event::Start(_) => depth += 1,
+            Event::End(_) => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if top && matches!(event, Event::Start(_) | Event::Rule) {
+            starts.push(text[..range.start].rfind('\n').map_or(0, |line| line + 1));
+        }
+    }
+    starts
+}
+
+/// Whether `text`'s first block is a code block.
+///
+/// ```
+/// use matrix_core::markdown::opens_with_code;
+/// assert!(opens_with_code("```\nls\n```\nafter"));
+/// assert!(!opens_with_code("see:\n```\nls\n```"));
+/// ```
+pub fn opens_with_code(text: &str) -> bool {
+    matches!(Parser::new_ext(text, OPTIONS).next(), Some(Event::Start(Tag::CodeBlock(_))))
+}
+
+/// `text` with its raw HTML escaped, so it shows as typed: chat text holds no markup, and a
+/// renderer would otherwise drop it (a bridged `<alice> hi`).
+///
+/// ```
+/// use matrix_core::markdown::html_as_typed;
+/// assert_eq!(html_as_typed("<alice> **hi**"), "\\<alice> **hi**");
+/// assert_eq!(html_as_typed("see <https://x.org>"), "see <https://x.org>");
+/// ```
+pub fn html_as_typed(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('<') {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut starts: Vec<usize> = Parser::new_ext(text, OPTIONS)
+        .into_offset_iter()
+        .filter(|(event, _)| matches!(event, Event::Html(_) | Event::InlineHtml(_)))
+        .flat_map(|(_, range)| {
+            let from = range.start;
+            text.get(range).unwrap_or_default().match_indices('<').map(move |(at, _)| from + at).collect::<Vec<_>>()
+        })
+        .collect();
+    if starts.is_empty() {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    starts.sort_unstable();
+    starts.dedup();
+    let mut out = String::with_capacity(text.len() + starts.len());
+    let mut at = 0;
+    for start in starts {
+        out.push_str(&text[at..start]);
+        out.push('\\');
+        at = start;
+    }
+    out.push_str(&text[at..]);
+    std::borrow::Cow::Owned(out)
+}
+
+/// How a stretch of Markdown source looks while it is written ([`styles`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Style {
+    /// Strong words (`**bold**`), their stars included.
+    Strong,
+    /// Emphasised words (`*italic*`), their stars included.
+    Emphasis,
+    /// Struck words (`~~old~~`), their tildes included.
+    Strike,
+    /// Inline code, its backticks included.
+    Code,
+    /// A link or an image, its brackets and address included.
+    Link,
+    /// A heading of level 1 to 6, its `#`s included.
+    Heading(u8),
+    /// A block quote, its `>`s included.
+    Quote,
+    /// A code block, its fences included.
+    CodeBlock,
+    /// Syntax: the characters that format rather than show (`**`, `#`, `>`, `- `, a link's
+    /// address, a fence), which the composer keeps visible and dims.
+    Marker,
+}
+
+/// A stretch of Markdown source and how it looks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Styled {
+    /// Its byte range in the source.
+    pub range: Range<usize>,
+    /// How it looks.
+    pub style: Style,
+}
+
+/// How `text`'s Markdown looks while it is written: each formatted stretch by its byte range in
+/// `text`, outer ones first, then its syntax as [`Style::Marker`]s. Tables get nothing: they
+/// show as typed.
+///
+/// ```
+/// use matrix_core::markdown::{styles, Style, Styled};
+/// assert_eq!(
+///     styles("**hi**"),
+///     [
+///         Styled { range: 0..6, style: Style::Strong },
+///         Styled { range: 0..2, style: Style::Marker },
+///         Styled { range: 4..6, style: Style::Marker },
+///     ]
+/// );
+/// ```
+pub fn styles(text: &str) -> Vec<Styled> {
+    let mut styled = Vec::new();
+    // What shows as written, and the elements whose syntax around it is markers.
+    let mut words: Vec<Range<usize>> = Vec::new();
+    let mut framed: Vec<Range<usize>> = Vec::new();
+    let mut tables = 0usize;
+    for (event, range) in Parser::new_ext(text, OPTIONS).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Table(_)) => tables += 1,
+            Event::End(TagEnd::Table) => tables = tables.saturating_sub(1),
+            _ if tables > 0 => {}
+            Event::Start(tag) => {
+                let style = match tag {
+                    Tag::Strong => Style::Strong,
+                    Tag::Emphasis => Style::Emphasis,
+                    Tag::Strikethrough => Style::Strike,
+                    Tag::Link { .. } | Tag::Image { .. } => Style::Link,
+                    Tag::Heading { level, .. } => Style::Heading(level as u8),
+                    Tag::BlockQuote(_) => Style::Quote,
+                    Tag::CodeBlock(_) => Style::CodeBlock,
+                    Tag::Item => {
+                        framed.push(range);
+                        continue;
+                    }
+                    _ => continue,
+                };
+                framed.push(range.clone());
+                styled.push(Styled { range, style });
+            }
+            Event::Code(code) => {
+                // The code between the backticks shows; the backticks are markers.
+                if let Some(at) = text.get(range.clone()).and_then(|source| source.find(&*code)) {
+                    words.push(range.start + at..range.start + at + code.len());
+                }
+                framed.push(range.clone());
+                styled.push(Styled { range, style: Style::Code });
+            }
+            Event::Text(_)
+            | Event::Html(_)
+            | Event::InlineHtml(_)
+            | Event::InlineMath(_)
+            | Event::DisplayMath(_)
+            | Event::FootnoteReference(_) => words.push(range),
+            Event::Rule => styled.push(Styled { range, style: Style::Marker }),
+            _ => {}
+        }
+    }
+    words.sort_unstable_by_key(|range| range.start);
+    let mut markers: Vec<Range<usize>> = framed.iter().flat_map(|frame| unwritten(text, frame, &words)).collect();
+    markers.sort_unstable_by_key(|range| (range.start, range.end));
+    markers.dedup();
+    styled.extend(markers.into_iter().map(|range| Styled { range, style: Style::Marker }));
+    styled
+}
+
+/// The runs of `frame` in `text` that no stretch of `words` (sorted) covers and that aren't
+/// blank: an element's syntax.
+fn unwritten(text: &str, frame: &Range<usize>, words: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut gaps = Vec::new();
+    let mut at = frame.start;
+    for word in words.iter().filter(|word| word.start < frame.end && frame.start < word.end) {
+        if at < word.start {
+            gaps.push(at..word.start);
+        }
+        at = at.max(word.end);
+    }
+    if at < frame.end {
+        gaps.push(at..frame.end);
+    }
+    let mut runs = Vec::new();
+    for gap in gaps {
+        let Some(source) = text.get(gap.clone()) else { continue };
+        let mut start = None;
+        for (offset, c) in source.char_indices().chain(std::iter::once((source.len(), ' '))) {
+            match (c.is_whitespace(), start) {
+                (false, None) => start = Some(offset),
+                (true, Some(from)) => {
+                    runs.push(gap.start + from..gap.start + offset);
+                    start = None;
+                }
+                _ => {}
+            }
+        }
+    }
+    runs
+}
 
 /// `text`'s Markdown as Matrix HTML, or `None` when it uses none (plain paragraphs only).
 ///
@@ -15,10 +250,57 @@ use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEn
 /// assert_eq!(to_html("just words"), None);
 /// ```
 pub fn to_html(text: &str) -> Option<String> {
+    let (html, formatted) = render(text);
+    formatted.then_some(html)
+}
+
+/// `text`'s Markdown as Matrix HTML, even plain words: for text that goes with HTML for another
+/// reason (a mention in it).
+///
+/// ```
+/// assert_eq!(matrix_core::markdown::html("just words"), "<p>just words</p>");
+/// ```
+pub fn html(text: &str) -> String {
+    render(text).0
+}
+
+/// `text` as Matrix HTML, and whether it used Markdown. Tables keep their head (`<thead>`) and
+/// body; a task list's boxes show as ☐ and ☑, which Matrix HTML has no element for.
+fn render(text: &str) -> (String, bool) {
     let mut html = String::new();
     let mut formatted = false;
-    for event in Parser::new_ext(text, Options::ENABLE_STRIKETHROUGH) {
+    // Whether the table cells being written head their table, and where the code block being
+    // written starts its code.
+    let mut head = false;
+    let mut code = None;
+    for event in Parser::new_ext(text, OPTIONS) {
         match event {
+            Event::Start(tag @ Tag::CodeBlock(_)) => {
+                formatted = true;
+                open(&tag, &mut html);
+                code = Some(html.len());
+            }
+            // Blank lines at a block's edges go: HTML readers drop a code block's first line
+            // break, which would shift its lines.
+            Event::End(TagEnd::CodeBlock) => {
+                if let Some(start) = code.take() {
+                    let kept = html[start..].trim_start_matches('\n').trim_end().len();
+                    let lead = html[start..].len() - html[start..].trim_start_matches('\n').len();
+                    html.replace_range(start..start + lead, "");
+                    html.truncate(start + kept);
+                }
+                html.push_str("</code></pre>");
+            }
+            Event::Start(Tag::TableHead) => {
+                head = true;
+                html.push_str("<thead><tr>");
+            }
+            Event::End(TagEnd::TableHead) => {
+                head = false;
+                html.push_str("</tr></thead><tbody>");
+            }
+            Event::Start(Tag::TableCell) => html.push_str(if head { "<th>" } else { "<td>" }),
+            Event::End(TagEnd::TableCell) => html.push_str(if head { "</th>" } else { "</td>" }),
             Event::Start(tag) => {
                 formatted |= !matches!(tag, Tag::Paragraph | Tag::HtmlBlock);
                 open(&tag, &mut html);
@@ -39,10 +321,13 @@ pub fn to_html(text: &str) -> Option<String> {
             Event::InlineMath(words) | Event::DisplayMath(words) | Event::FootnoteReference(words) => {
                 escape(&words, &mut html);
             }
-            Event::TaskListMarker(_) => {}
+            Event::TaskListMarker(done) => {
+                formatted = true;
+                html.push_str(if done { "☑ " } else { "☐ " });
+            }
         }
     }
-    formatted.then_some(html)
+    (html, formatted)
 }
 
 fn open(tag: &Tag<'_>, html: &mut String) {
@@ -68,6 +353,8 @@ fn open(tag: &Tag<'_>, html: &mut String) {
         Tag::Emphasis => html.push_str("<em>"),
         Tag::Strong => html.push_str("<strong>"),
         Tag::Strikethrough => html.push_str("<del>"),
+        Tag::Table(_) => html.push_str("<table>"),
+        Tag::TableRow => html.push_str("<tr>"),
         // An image shows as a link to it, its words the description.
         Tag::Link { link_type, dest_url, .. } | Tag::Image { link_type, dest_url, .. } => {
             html.push_str("<a href=\"");
@@ -99,6 +386,8 @@ fn close(tag: TagEnd, html: &mut String) {
         TagEnd::Emphasis => html.push_str("</em>"),
         TagEnd::Strong => html.push_str("</strong>"),
         TagEnd::Strikethrough => html.push_str("</del>"),
+        TagEnd::Table => html.push_str("</tbody></table>"),
+        TagEnd::TableRow => html.push_str("</tr>"),
         TagEnd::Link | TagEnd::Image => html.push_str("</a>"),
         _ => {}
     }
@@ -119,7 +408,93 @@ fn escape(text: &str, html: &mut String) {
 
 #[cfg(test)]
 mod tests {
-    use super::to_html;
+    use super::{Style, Styled, is_formatted, styles, to_html};
+
+    fn styled(text: &str, style: Style) -> Vec<&str> {
+        styles(text).into_iter().filter(|s| s.style == style).map(|s| &text[s.range]).collect()
+    }
+
+    #[test]
+    fn a_table_should_count_as_markdown() {
+        assert!(is_formatted("| a | b |\n|---|---|\n| 1 | 2 |"));
+    }
+
+    #[test]
+    fn a_block_of_raw_html_should_show_as_typed() {
+        assert_eq!(super::html_as_typed("<div>\nhi\n</div>"), "\\<div>\nhi\n\\</div>");
+    }
+
+    #[test]
+    fn a_table_should_become_matrix_html() {
+        assert_eq!(
+            to_html("| a | b |\n|---|---|\n| 1 | **2** |").as_deref(),
+            Some(
+                "<table><thead><tr><th>a</th><th>b</th></tr></thead>\
+                 <tbody><tr><td>1</td><td><strong>2</strong></td></tr></tbody></table>"
+            )
+        );
+    }
+
+    #[test]
+    fn a_task_list_should_show_its_boxes() {
+        assert_eq!(to_html("- [ ] milk\n- [x] eggs").as_deref(), Some("<ul><li>☐ milk</li><li>☑ eggs</li></ul>"));
+    }
+
+    #[test]
+    fn a_task_list_should_count_as_markdown() {
+        assert!(is_formatted("- [ ] milk"));
+    }
+
+    #[test]
+    fn plain_words_and_bare_addresses_should_not_count_as_markdown() {
+        assert!(!is_formatted("meet at 5 * 3, see https://matrix.org\n\nsnake_case_names"));
+    }
+
+    #[test]
+    fn strong_words_should_be_styled_with_their_stars_as_markers() {
+        assert_eq!(styled("a **big** deal", Style::Strong), ["**big**"]);
+        assert_eq!(styled("a **big** deal", Style::Marker), ["**", "**"]);
+    }
+
+    #[test]
+    fn a_heading_should_keep_its_level_and_mark_its_hashes() {
+        let found = styles("## Notes");
+        assert!(found.contains(&Styled { range: 0..8, style: Style::Heading(2) }));
+        assert!(found.contains(&Styled { range: 0..2, style: Style::Marker }));
+    }
+
+    #[test]
+    fn a_link_should_mark_its_brackets_and_address() {
+        assert_eq!(styled("[docs](https://x.org)", Style::Marker), ["[", "](https://x.org)"]);
+    }
+
+    #[test]
+    fn inline_code_should_mark_only_its_backticks() {
+        assert_eq!(styled("run `make`", Style::Code), ["`make`"]);
+        assert_eq!(styled("run `make`", Style::Marker), ["`", "`"]);
+    }
+
+    #[test]
+    fn a_fenced_block_should_mark_its_fences_but_not_its_code() {
+        let text = "```rust\nlet a = 1;\n```";
+        assert_eq!(styled(text, Style::CodeBlock), [text]);
+        assert_eq!(styled(text, Style::Marker), ["```rust", "```"]);
+    }
+
+    #[test]
+    fn list_and_quote_syntax_should_be_markers() {
+        assert_eq!(styled("- one\n> two", Style::Marker), ["-", ">"]);
+    }
+
+    #[test]
+    fn a_table_should_get_no_preview() {
+        assert_eq!(styles("| **a** | b |\n|---|---|\n| 1 | 2 |"), []);
+    }
+
+    #[test]
+    fn plain_text_should_get_no_styles() {
+        assert_eq!(styles("just words, 5 * 3"), []);
+    }
 
     #[test]
     fn plain_paragraphs_should_stay_plain() {

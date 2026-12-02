@@ -828,6 +828,7 @@
   "slash.usage": "Utilisation : /{{command}} {{arguments}}",
   "notice.command": "Impossible d'exécuter la commande : {{error}}",
   "notice.schedule": "Impossible de programmer le message : {{error}}",
+  "message.code": "Code",
   "message.spoiler": "Spoiler : appuyez pour afficher",
   "message.edit_history": "Afficher l'historique des modifications",
   "quote.jump": "Aller au message de {{name}}",

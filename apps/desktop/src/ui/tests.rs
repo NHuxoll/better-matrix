@@ -1846,22 +1846,13 @@ fn a_long_update_command_should_keep_copy_reachable_in_the_smallest_window() {
 }
 
 #[test]
-fn hovering_a_code_block_should_reveal_a_button_that_copies_its_code() {
+fn a_code_blocks_header_button_should_copy_its_code() {
     let clipboard = rune::clipboard::memory();
     let mut rt = runtime(demo::message_features);
     rt.use_clipboard(&clipboard);
-    let key = |rt: &Runtime<State>, prefix: &str| {
-        rt.elements().into_iter().filter_map(|e| e.key).find(|key| key.starts_with(prefix)).expect(prefix)
-    };
-    let (copy, block) = (key(&rt, "rich-$code-copy-code-"), key(&rt, "rich-$code-code-"));
-    assert!(rt.presented(&copy).expect("the button").1 < 0.01, "hidden at rest");
-    let (x, y) = rt.find(&block).expect("the code block");
-    rt.pointer_move(x, y);
-    for _ in 0..30 {
-        rt.frame(1.0 / 60.0);
-    }
-    assert!(rt.presented(&copy).expect("the button").1 > 0.99, "shown while the block is hovered");
-    press(&mut rt, &copy);
+    let copy = "rich-$code-code-0-copy";
+    assert!(rt.presented(copy).expect("the button").1 > 0.99, "shown in the header at rest");
+    press(&mut rt, copy);
     assert_eq!(
         clipboard.text().as_deref().map(String::as_str),
         Some("fn retry(times: u32) -> bool {\n    // Once more, then give up.\n    times < 3\n}")
@@ -4844,13 +4835,13 @@ fn message_features_runtime_with(change: impl FnOnce(&mut State)) -> Runtime<Sta
 
 #[test]
 fn a_custom_emoji_should_draw_its_picture_in_place_of_its_short_code() {
-    let width = |rt: &Runtime<State>| element_rect(rt, "rich-$emoji-0")[2];
-    let drawn = width(&message_features_runtime());
+    let glyphs = |rt: &Runtime<State>| rt.instances.iter().filter(|i| i.params[1] == rune::render::KIND_GLYPH).count();
+    let drawn = glyphs(&message_features_runtime());
     let unloaded = message_features_runtime_with(|s| {
         s.media.forget(&matrix_core::MediaRef::from_mxc(demo::DEMO_EMOJI).unwrap());
     });
-    // Unloaded, the short code shows as words, wider than the 21 pt picture.
-    assert!(drawn < width(&unloaded) - 10.0, "{drawn} vs {}", width(&unloaded));
+    // Unloaded, the short code shows as its letters; loaded, its picture takes their place.
+    assert_eq!(glyphs(&unloaded) - drawn, ":party:".len());
 }
 
 #[test]
@@ -4902,6 +4893,45 @@ fn onto_a_continued_messages_more(layout: crate::state::MessageLayout) -> Runtim
         rt.frame(1.0 / 60.0);
     }
     rt
+}
+
+#[test]
+fn a_code_block_opening_a_continued_message_should_keep_its_copy_button_clear_of_the_toolbar() {
+    for layout in [crate::state::MessageLayout::Rows, crate::state::MessageLayout::Bubbles] {
+        let mut rt = runtime(move |s| {
+            s.settings.message_layout = layout;
+            continued_room(s);
+        });
+        rt.update(|s, _| {
+            let key = TimelineKey::room(demo::DEMO_THREAD.0);
+            let mut entry = short_message("short-1", 0);
+            if let EntryKind::Message(message) = &mut entry.kind {
+                message.content = MessageContent::Text {
+                    body: "ls -la".into(),
+                    html: Some("<pre><code class=\"language-sh\">ls -la</code></pre>".into()),
+                };
+            }
+            s.apply(
+                Event::TimelineChanged {
+                    account: AccountId::new(demo::ADA),
+                    key,
+                    diffs: vec![TimelineDiff::Set { index: 1, entry }],
+                },
+                &mut rune::Tx::default(),
+            );
+        });
+        rt.frame(1.0 / 60.0);
+        let copy = element_rect(&rt, "rich-$short-1-code-0-copy");
+        rt.pointer_move(copy[0] + copy[2] / 2.0, copy[1] + copy[3] / 2.0);
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        let actions = rt.presented("actions-$short-1").expect("the toolbar");
+        assert!(actions.1 > 0.99, "{layout:?}: the toolbar shows while the block is hovered");
+        let (copy, actions) = (element_rect(&rt, "rich-$short-1-code-0-copy"), actions.0);
+        let apart = copy[1] >= actions[1] + actions[3] || copy[0] + copy[2] <= actions[0];
+        assert!(apart, "{layout:?}: the copy button {copy:?} sits under the toolbar {actions:?}");
+    }
 }
 
 #[test]

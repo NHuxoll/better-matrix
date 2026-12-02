@@ -50,8 +50,12 @@ pub fn formatted(key: &str, rich: &RichText, look: Look<'_>, p: &Palette) -> El 
     formatted_in(key, rich, look, p.text, p)
 }
 
-/// [`formatted`] text whose plain words take `color`.
+/// [`formatted`] text whose plain words take `color`. Words written in Markdown
+/// ([`RichText::markdown`]) are drawn from it, by rune-kit's renderer.
 pub fn formatted_in(key: &str, rich: &RichText, look: Look<'_>, color: Color, p: &Palette) -> El {
+    if let Some(source) = &rich.markdown {
+        return markdown(key, source, &rich.edit, look, color, p);
+    }
     let edit = &rich.edit;
     let fit = Fit::Wrap(color);
     let mut body = col().key(key.to_owned()).w_full().selection_group(true);
@@ -61,7 +65,10 @@ pub fn formatted_in(key: &str, rich: &RichText, look: Look<'_>, color: Color, p:
     // placed on), where it starts, its lines' elements and its code.
     let mut code: Option<(Option<usize>, usize, Vec<El>, String)> = None;
     let finish = |code: Option<(Option<usize>, usize, Vec<El>, String)>| {
-        code.map(|(_, start, lines, words)| code_block(key, start, lines, words, p))
+        code.map(|(place, start, lines, words)| {
+            let language = place.and_then(|place| placed.get(place)).and_then(|code| code.language);
+            code_block(key, start, language, lines, words, p)
+        })
     };
     let mut paragraphs = edit.paragraphs().into_iter().peekable();
     let mut numbers = [0usize; 4];
@@ -126,30 +133,191 @@ pub fn formatted_in(key: &str, rich: &RichText, look: Look<'_>, color: Color, p:
     body.children(finish(code))
 }
 
-/// A code block: its lines, and a button floating at its top right while it's hovered that
-/// copies its code. Its lines keep clear of the button, so it never covers code to select.
-/// Room at a code block's right for its copy button: the button and its margin. A block is at
-/// least as tall, so the button never hangs below a one-line block.
-const COPY_ROOM: f32 = 32.0;
+/// A code block: a header naming its language with a button copying its code, then its lines.
+fn code_block(key: &str, start: usize, language: Option<&str>, lines: Vec<El>, code: String, p: &Palette) -> El {
+    let key = format!("{key}-code-{start}");
+    code_card(&key, language, code, col().w_full().py(6.0).children(lines), start == 0, p)
+}
 
-fn code_block(key: &str, start: usize, lines: Vec<El>, code: String, p: &Palette) -> El {
-    let copy = super::components::icon_button(&super::icons::COPY, t!("actions.copy_code"), false, p.text_muted, p)
-        .key(format!("{key}-copy-code-{start}"))
+/// A code block's card: its header ([`code_header`]) over `lines`, outlined. One that `opens` the
+/// message starts below the reach of the message's hover toolbar
+/// ([`super::timeline::TOOLBAR_OVERLAP`]), which would cover its header's copy button.
+fn code_card(key: &str, language: Option<&str>, code: String, lines: El, opens: bool, p: &Palette) -> El {
+    col()
+        .key(key.to_owned())
+        .w_full()
+        .mt(if opens { super::timeline::TOOLBAR_OVERLAP } else { 0.0 })
         .fill(p.surface)
         .border(1.0, p.divider)
-        .pin(None, Some(4.0), Some(4.0), None)
-        .group_opacity(0.0, 1.0)
+        .radius(6.0)
+        .clip_rounded(6.0)
+        .child(code_header(key, language, code, p))
+        .child(lines)
+}
+
+/// A code block's header: its language (or "Code") on the left, a button that copies its code on
+/// the right.
+fn code_header(key: &str, language: Option<&str>, code: String, p: &Palette) -> El {
+    let copy = super::components::icon_button(&super::icons::COPY, t!("actions.copy_code"), false, p.text_muted, p)
+        .key(format!("{key}-copy"))
         .on_press_tx(move |_: &mut State, tx| tx.copy(code.clone()));
-    col()
-        .key(format!("{key}-code-{start}"))
+    let language = language.filter(|language| !language.is_empty()).unwrap_or(t!("message.code"));
+    row()
+        .key(format!("{key}-header"))
         .w_full()
-        .pr(COPY_ROOM)
-        .min_h(COPY_ROOM + 4.0)
-        .fill(p.surface)
-        .radius(4.0)
-        .hover_group()
-        .children(lines)
+        .h(30.0)
+        .pl(10.0)
+        .pr(4.0)
+        .gap(2.0)
+        .center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], p.divider)
+        .child(text(language.to_owned()).font(font::META).color(p.text_muted).min_w(0.0).truncate().grow(1.0))
         .child(copy)
+}
+
+/// Words written in Markdown, drawn by rune-kit's renderer: headings, lists, quotes, tables,
+/// task lists and code blocks in their language, each block with its header ([`code_header`]).
+/// Line breaks stay line breaks, as typed in chat. Links open as the app opens them; mentions
+/// (matrix.to links to a person or room) draw as chips, the reader's own filled, as pills do;
+/// custom emoji (`edit`'s pills) show their pictures.
+fn markdown(key: &str, source: &str, edit: &TextEdit, look: Look<'_>, color: Color, p: &Palette) -> El {
+    let style = markdown_style(color, p);
+    let (me, palette, frame_key) = (look.me.to_owned(), *p, key.to_owned());
+    let source = named_mentions(source, look.names);
+    // Blocks keyed by where they start, as the classic layout keys its lines.
+    let blocks: Vec<_> =
+        matrix_core::markdown::block_starts(&source).into_iter().map(|at| (at, format!("{key}-{at}"))).collect();
+    let opens_with_code = matrix_core::markdown::opens_with_code(&source);
+    let mut document = rune_kit::Markdown::new(source)
+        .block_keys(blocks)
+        .selectable(true)
+        .hard_breaks(true)
+        .wrap_anywhere(true)
+        .on_link_tx(|s: &mut State, url, tx| s.open_link(url, tx))
+        .link_style(move |url| mention_look(url, &me, &palette))
+        .code_frame(move |card, frame| {
+            let key = format!("{frame_key}-code-{}", frame.index);
+            // The renderer keys the frame as its block: the card inside keeps its own key.
+            let opens = opens_with_code && frame.index == 0;
+            col().w_full().child(code_card(&key, frame.language, frame.source.to_owned(), card, opens, &palette))
+        });
+    let pictures = custom_emoji(edit, look);
+    if !pictures.is_empty() {
+        document = document.emoji(move |name| pictures.get(name).cloned());
+    }
+    reach(
+        col()
+            .key(key.to_owned())
+            .w_full()
+            .cursor(Cursor::Text)
+            .on_press(|_: &mut State| {})
+            .child(document.render(&style)),
+    )
+}
+
+/// `source` with each mention of a person (a matrix.to link, as [`matrix_core::html::to_markdown`]
+/// writes it: `[words](https://matrix.to/#/@id)`) named as the reader's name format names people
+/// ([`mention_name`]), as mention pills are.
+fn named_mentions<'a>(source: &'a str, names: &NameFormat) -> std::borrow::Cow<'a, str> {
+    const LINK: &str = "](https://matrix.to/#/@";
+    if *names == NameFormat::AsSet || !source.contains(LINK) {
+        return std::borrow::Cow::Borrowed(source);
+    }
+    let mut out = String::with_capacity(source.len());
+    let mut at = 0;
+    for (close, _) in source.match_indices(LINK) {
+        // The link's words start after the last `[` before it that no backslash escapes.
+        let Some(open) = source[at..close]
+            .char_indices()
+            .rev()
+            .find(|&(i, c)| c == '[' && !source[..at + i].ends_with('\\'))
+            .map(|(i, _)| at + i)
+        else {
+            continue;
+        };
+        let id_start = close + LINK.len() - 1;
+        let Some(id_end) = source[id_start..].find(')').map(|end| id_start + end) else { continue };
+        let words = unescaped(&source[open + 1..close]);
+        let std::borrow::Cow::Owned(name) = mention_name(&words, &source[id_start..id_end], names) else { continue };
+        out.push_str(&source[at..=open]);
+        for c in name.chars() {
+            if c.is_ascii_punctuation() {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+        at = close;
+    }
+    out.push_str(&source[at..]);
+    std::borrow::Cow::Owned(out)
+}
+
+/// Markdown words without their backslash escapes.
+fn unescaped(words: &str) -> String {
+    let mut out = String::with_capacity(words.len());
+    let mut chars = words.chars().peekable();
+    while let Some(c) = chars.next() {
+        match chars.peek() {
+            Some(next) if c == '\\' && next.is_ascii_punctuation() => {}
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// How Markdown looks in a message: the body's font and `color`, the palette's links, code and
+/// rules, headings a step up from the body, and paragraphs close together, as chat is.
+fn markdown_style(color: Color, p: &Palette) -> rune_kit::MarkdownStyle {
+    let heading = |size: f32, line_height: f32| TextStyle::new(size, 700.0).lh(line_height);
+    rune_kit::MarkdownStyle::neutral(p.dark)
+        .text(color)
+        .muted(p.text_muted)
+        .link(p.accent)
+        .link_underline(p.accent.alpha(0.65))
+        .inline_code_bg(p.surface)
+        // The card around each block draws its outline and corners.
+        .code_block(p.surface, Color::TRANSPARENT)
+        .code_block_radius(0.0)
+        .quote_rule(p.divider)
+        .rule(p.divider)
+        .body_font(font::BODY)
+        .heading_font(1, heading(22.0, 30.0))
+        .heading_font(2, heading(19.0, 26.0))
+        .heading_font(3, heading(16.0, 24.0))
+        .syntax_theme(p.syntax)
+        .paragraph_margin(0.0, 8.0)
+        .heading_margin(1, 8.0, 6.0)
+        .heading_margin(2, 8.0, 6.0)
+        .heading_margin(3, 6.0, 4.0)
+        .code_margin(4.0, 8.0)
+}
+
+/// A mention's look in Markdown, as a mention pill's ([`pill`]): a link to a person or room on
+/// matrix.to draws as a chip, filled when it names the reader. Other links keep the link look.
+fn mention_look(url: &str, me: &str, p: &Palette) -> Option<(Span, rune::LinkPaint)> {
+    let id = url.strip_prefix("https://matrix.to/#/")?;
+    // A link to a message (`#/!room/$event`) is a link, not a mention.
+    if id.contains('/') || !matches!(id.chars().next(), Some('@' | '#' | '!')) {
+        return None;
+    }
+    let (bg, fg) = if id == me { (p.accent, p.on_accent) } else { (p.accent.alpha(0.14), p.accent) };
+    Some((Span::new(0, 0).bg(bg, 2.0).color(fg), rune::LinkPaint::new().bg(bg.alpha(bg.a * 0.8))))
+}
+
+/// The pictures of `edit`'s custom emoji, by their short code without its colons, as Markdown
+/// names them: those already fetched, none while the account keeps the message's media back.
+fn custom_emoji(edit: &TextEdit, look: Look<'_>) -> HashMap<String, rune::Pixels> {
+    if !look.pictures {
+        return HashMap::new();
+    }
+    edit.pills()
+        .filter_map(|(range, id)| {
+            let media = matrix_core::MediaRef::from_mxc(id.strip_prefix("emote:")?)?;
+            let pixels = look.media.image(&media)?.pixels().clone();
+            let name = edit.text.get(range)?.trim_matches(':').to_owned();
+            Some((name, pixels))
+        })
+        .collect()
 }
 
 /// Formatted text on one line in `style` and `color`, cut short with "…": its blocks (list
@@ -463,7 +631,12 @@ mod tests {
 
     fn view(s: &State, _: &mut rune::Cx<State>) -> El {
         let edit = TextEdit::from_html("Text <b>before <a href='https://matrix.org'>a link</a></b> after");
-        formatted("message", &RichText { edit, code: Vec::new() }, test_look(s), &super::super::theme::palette(true))
+        formatted(
+            "message",
+            &RichText { edit, ..RichText::default() },
+            test_look(s),
+            &super::super::theme::palette(true),
+        )
     }
 
     #[test]
@@ -495,7 +668,7 @@ mod tests {
                 );
                 formatted(
                     "mention",
-                    &RichText { edit, code: Vec::new() },
+                    &RichText { edit, ..RichText::default() },
                     test_look(s),
                     &super::super::theme::palette(true),
                 )
@@ -518,7 +691,12 @@ mod tests {
 
     fn hidden_spoiler(s: &State, _: &mut rune::Cx<State>) -> El {
         let edit = TextEdit::from_html("<p>the end: <span data-pill=\"spoiler\">the butler did it</span></p>");
-        formatted("message", &RichText { edit, code: Vec::new() }, test_look(s), &super::super::theme::palette(true))
+        formatted(
+            "message",
+            &RichText { edit, ..RichText::default() },
+            test_look(s),
+            &super::super::theme::palette(true),
+        )
     }
 
     #[test]
@@ -534,7 +712,12 @@ mod tests {
         let edit = TextEdit::from_html(
             "<ul><li>first<br>continuation<br>last line</li><li>second</li></ul><ol><li>numbered<br>continued</li><li>next</li></ol>",
         );
-        formatted("message", &RichText { edit, code: Vec::new() }, test_look(s), &super::super::theme::palette(true))
+        formatted(
+            "message",
+            &RichText { edit, ..RichText::default() },
+            test_look(s),
+            &super::super::theme::palette(true),
+        )
     }
 
     #[test]
@@ -556,7 +739,12 @@ mod tests {
         let edit = TextEdit::from_html(&format!(
             "<ul><li>{words}</li></ul><ol><li>{words}</li></ol><blockquote>{words}</blockquote><pre><code>{words}</code></pre>"
         ));
-        formatted("message", &RichText { edit, code: Vec::new() }, test_look(s), &super::super::theme::palette(true))
+        formatted(
+            "message",
+            &RichText { edit, ..RichText::default() },
+            test_look(s),
+            &super::super::theme::palette(true),
+        )
     }
 
     #[test]
@@ -595,34 +783,97 @@ mod tests {
         assert!(!colors.contains_key(&lines[1]), "the second block has no language");
     }
 
+    #[test]
+    fn a_mention_in_markdown_should_show_in_the_readers_name_format() {
+        let source = "hi [Doe, Jane](https://matrix.to/#/@jane:x.org) and [Ops](https://matrix.to/#/#ops:x.org)";
+        assert_eq!(
+            named_mentions(source, &NameFormat::CommaToSpace),
+            "hi [Jane Doe](https://matrix.to/#/@jane:x.org) and [Ops](https://matrix.to/#/#ops:x.org)"
+        );
+        assert_eq!(named_mentions(source, &NameFormat::AsSet), source);
+    }
+
     fn two_blocks(s: &State, _: &mut rune::Cx<State>) -> El {
         let rich = RichText::from_html("<pre><code>a\n</code></pre>\n<pre><code>b\n</code></pre>");
         formatted("message", &rich, test_look(s), &super::super::theme::palette(true))
     }
 
+    fn copy_buttons(rt: &Runtime<State>) -> Vec<String> {
+        rt.elements()
+            .into_iter()
+            .filter_map(|e| e.key)
+            .filter(|key| key.contains("-code-") && key.ends_with("-copy"))
+            .collect()
+    }
+
     #[test]
-    fn a_blank_line_between_code_blocks_should_get_no_copy_button() {
+    fn code_blocks_that_follow_each_other_should_each_get_a_copy_button() {
         let mut rt = Runtime::new(State::detached(), two_blocks, (500.0, 300.0), Env::new(true, 1.0));
         rt.frame(0.0);
-        let buttons = rt.elements().into_iter().filter_map(|e| e.key).filter(|key| key.contains("-copy-code-")).count();
-        assert_eq!(buttons, 2);
+        assert_eq!(copy_buttons(&rt).len(), 2);
     }
 
     fn one_line_block(s: &State, _: &mut rune::Cx<State>) -> El {
-        let rich = RichText::from_html("<pre><code>ls</code></pre><p>after</p>");
+        let rich = RichText::from_html("<pre><code class=\"language-sh\">ls</code></pre><p>after</p>");
         formatted("message", &rich, test_look(s), &super::super::theme::palette(true))
+    }
+
+    fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+        rt.presented(key).unwrap_or_else(|| panic!("no {key}")).0
     }
 
     #[test]
     fn a_one_line_code_blocks_copy_button_should_stay_within_it() {
         let mut rt = Runtime::new(State::detached(), one_line_block, (500.0, 300.0), Env::new(true, 1.0));
         rt.frame(0.0);
-        let rect = |rt: &Runtime<State>, part: &str| {
-            let key = rt.elements().into_iter().filter_map(|e| e.key).find(|key| key.contains(part)).expect(part);
-            rt.presented(&key).expect(part).0
-        };
-        let (block, button) = (rect(&rt, "-code-0"), rect(&rt, "-copy-code-"));
+        let (block, button) = (rect(&rt, "message-code-0"), rect(&rt, "message-code-0-copy"));
         assert!(button[1] + button[3] <= block[1] + block[3], "button {button:?}, block {block:?}");
+    }
+
+    #[test]
+    fn a_code_blocks_copy_button_should_sit_at_its_right() {
+        let mut rt = Runtime::new(State::detached(), one_line_block, (500.0, 300.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let (block, button) = (rect(&rt, "message-code-0"), rect(&rt, "message-code-0-copy"));
+        assert!(button[0] > block[0] + block[2] / 2.0, "button {button:?}, block {block:?}");
+    }
+
+    #[test]
+    fn a_code_blocks_header_should_name_its_language() {
+        let mut rt = Runtime::new(State::detached(), one_line_block, (500.0, 300.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let header = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("message-code-0-header"));
+        let texts: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+        assert!(header.is_some());
+        assert!(texts.iter().any(|text| text == "sh"), "{texts:?}");
+    }
+
+    fn table(s: &State, _: &mut rune::Cx<State>) -> El {
+        let rich = crate::state::rich_body("| Name | Score |\n|---|---|\n| Ada | 9 |", None).unwrap_or_default();
+        formatted("message", &rich, test_look(s), &super::super::theme::palette(true))
+    }
+
+    #[test]
+    fn a_markdown_table_should_show_its_cells() {
+        let mut rt = Runtime::new(State::detached(), table, (500.0, 300.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let texts: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+        for cell in ["Name", "Score", "Ada", "9"] {
+            assert!(texts.iter().any(|text| text.contains(cell)), "{cell} in {texts:?}");
+        }
+        assert!(!texts.iter().any(|text| text.contains('|')), "{texts:?}");
+    }
+
+    fn spoiler_code(s: &State, _: &mut rune::Cx<State>) -> El {
+        let html = "<span data-mx-spoiler>x</span><pre><code class=\"language-rust\">fn a() {}</code></pre>";
+        formatted("message", &RichText::from_html(html), test_look(s), &super::super::theme::palette(true))
+    }
+
+    #[test]
+    fn code_beside_a_spoiler_should_keep_its_header_without_markdown() {
+        let mut rt = Runtime::new(State::detached(), spoiler_code, (500.0, 300.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert_eq!(copy_buttons(&rt).len(), 1);
     }
 
     #[test]

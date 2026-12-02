@@ -18,6 +18,10 @@
 
 use crate::permalinks::{LinkTarget, Permalink};
 
+mod markdown;
+
+pub use markdown::to_markdown;
+
 /// The height custom emoji are sent at, in pixels, as other clients send them.
 const EMOTE_HEIGHT: u32 = 32;
 
@@ -232,6 +236,18 @@ pub fn from_pills(html: &str) -> String {
     out
 }
 
+/// A field's pill (`id`, with its words `label`) as the Matrix HTML it stands for.
+///
+/// ```
+/// assert_eq!(
+///     matrix_core::html::pill("user:@ada:x.org", "Ada"),
+///     "<a href=\"https://matrix.to/#/@ada:x.org\">Ada</a>"
+/// );
+/// ```
+pub fn pill(id: &str, label: &str) -> String {
+    from_pills(&format!("{}{}</span>", pill_open(id), escape(label)))
+}
+
 /// `words` hidden as one spoiler, line breaks kept: the Matrix HTML `/spoiler` sends.
 ///
 /// ```
@@ -324,67 +340,6 @@ fn code_text(html: &str) -> String {
     }
     text.push_str(rest);
     text
-}
-
-/// `html` as a rich-text model writes code (`<pre><code>` with its lines, as Rune's
-/// `TextEdit::to_html` does, joining blocks that follow each other) with each of `blocks`, in
-/// order, as a block of its own lines in its language: its `<code>`'s `language-…` class. A
-/// language with anything but letters, digits and `+#._-` is left out; lines past the blocks
-/// stay one block without a language.
-///
-/// ```
-/// use matrix_core::html::{CodeBlock, with_code_blocks};
-/// let html = "<pre><code>fn main() {}\nprint(1)</code></pre>";
-/// let blocks = [
-///     CodeBlock { language: Some("rust".into()), lines: 1 },
-///     CodeBlock { language: Some("python".into()), lines: 1 },
-/// ];
-/// assert_eq!(
-///     with_code_blocks(html, &blocks),
-///     "<pre><code class=\"language-rust\">fn main() {}</code></pre><pre><code class=\"language-python\">print(1)</code></pre>"
-/// );
-/// ```
-pub fn with_code_blocks(html: &str, blocks: &[CodeBlock]) -> String {
-    const CODE: &str = "<code>";
-    const CLOSE: &str = "</code></pre>";
-    let mut out = String::with_capacity(html.len());
-    let mut rest = html;
-    let mut blocks = blocks.iter();
-    while let Some(at) = rest.find("<pre") {
-        let Some(end) = rest[at..].find('>').map(|end| at + end) else { break };
-        // A `<pre>` with its attributes (`dir="ltr"` beside right-to-left text), then `<code>`.
-        let pre = &rest[at..=end];
-        let after = &rest[end + 1..];
-        if !tag_name(pre).is_some_and(|(name, closing)| name == "pre" && !closing) || !after.starts_with(CODE) {
-            out.push_str(&rest[..=end]);
-            rest = after;
-            continue;
-        }
-        out.push_str(&rest[..at]);
-        let code = &after[CODE.len()..];
-        let close = code.find(CLOSE).unwrap_or(code.len());
-        let lines: Vec<&str> = code[..close].split('\n').collect();
-        rest = code.get(close + CLOSE.len()..).unwrap_or("");
-        let mut taken = 0;
-        while taken < lines.len() {
-            let block = blocks.next();
-            let count = block.map_or(lines.len() - taken, |block| block.lines.clamp(1, lines.len() - taken));
-            let language = block.and_then(|block| block.language.as_deref()).filter(|language| {
-                !language.is_empty()
-                    && language.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '#' | '.' | '_' | '-'))
-            });
-            out.push_str(pre);
-            match language {
-                Some(language) => out.push_str(&format!("<code class=\"language-{language}\">")),
-                None => out.push_str(CODE),
-            }
-            out.push_str(&lines[taken..taken + count].join("\n"));
-            out.push_str(CLOSE);
-            taken += count;
-        }
-    }
-    out.push_str(rest);
-    out
 }
 
 /// What a spoiler's words read as wherever they can't stay hidden: a message's plain body, and
@@ -863,25 +818,6 @@ mod tests {
         assert_eq!(
             from_pills("<span style=\"x\"><span data-pill=\"user:@a:x\">A</span></span>"),
             "<span style=\"x\"><a href=\"https://matrix.to/#/@a:x\">A</a></span>"
-        );
-    }
-
-    #[test]
-    fn a_language_that_could_break_out_of_its_class_should_be_left_out() {
-        let blocks = [super::CodeBlock { language: Some("x\" onclick=\"evil".into()), lines: 1 }];
-        assert_eq!(super::with_code_blocks("<pre><code>ls</code></pre>", &blocks), "<pre><code>ls</code></pre>");
-    }
-
-    #[test]
-    fn code_blocks_beside_right_to_left_text_should_keep_their_direction_and_languages() {
-        let blocks = [
-            super::CodeBlock { language: Some("rust".into()), lines: 1 },
-            super::CodeBlock { language: Some("python".into()), lines: 1 },
-        ];
-        assert_eq!(
-            super::with_code_blocks("<p dir=\"rtl\">مرحبا</p><pre dir=\"ltr\"><code>a\nb</code></pre>", &blocks),
-            "<p dir=\"rtl\">مرحبا</p><pre dir=\"ltr\"><code class=\"language-rust\">a</code></pre>\
-             <pre dir=\"ltr\"><code class=\"language-python\">b</code></pre>"
         );
     }
 

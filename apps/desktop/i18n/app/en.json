@@ -828,6 +828,7 @@
   "slash.usage": "Use /{{command}} {{arguments}}",
   "notice.command": "Couldn't run the command: {{error}}",
   "notice.schedule": "Couldn't schedule the message: {{error}}",
+  "message.code": "Code",
   "message.spoiler": "Spoiler: press to reveal",
   "message.edit_history": "Show edit history",
   "quote.jump": "Go to {{name}}'s message",

@@ -828,6 +828,7 @@
   "slash.usage": "Verwendung: /{{command}} {{arguments}}",
   "notice.command": "Der Befehl konnte nicht ausgeführt werden: {{error}}",
   "notice.schedule": "Die Nachricht konnte nicht geplant werden: {{error}}",
+  "message.code": "Code",
   "message.spoiler": "Spoiler: zum Anzeigen drücken",
   "message.edit_history": "Bearbeitungsverlauf anzeigen",
   "quote.jump": "Zur Nachricht von {{name}} springen",

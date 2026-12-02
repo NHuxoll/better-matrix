@@ -1691,6 +1691,48 @@ pub fn image_packs(s: &mut State) {
     demo_pack_pictures(s);
 }
 
+/// Markdown: a message with a heading, a list, a task list and a table, the next opening with a
+/// code block, and Markdown typed in the composer, previewed as it's written.
+pub fn markdown(s: &mut State) {
+    seed(s);
+    s.select_room(DEMO_THREAD.0);
+    let at = |minutes: u64| DEMO_DAY_MS + (14 * 60 + minutes) * 60_000;
+    let message = |id: &str, minutes: u64, body: &str| Message {
+        event_id: id.into(),
+        sender_id: ALAN.into(),
+        sender_name: "Alan Turing".into(),
+        timestamp_ms: at(minutes),
+        content: match matrix_core::markdown::to_html(body) {
+            Some(formatted) => html(body, &formatted),
+            None => text(body),
+        },
+        ..Message::default()
+    };
+    let notes = "## Release notes\n\nThe **sync** loop is *faster*, and ~~flaky~~ tests are gone. See \
+                 [the plan](https://example.org/plan).\n\n- Faster start\n- Fewer redraws\n  - in the \
+                 timeline\n\n- [x] Benchmarks\n- [ ] Changelog\n\n| Platform | Start | Memory |\n\
+                 |---|---:|---:|\n| Linux | 180 ms | 92 MB |\n| macOS | 210 ms | 104 MB |\n\n\
+                 > Measured on the demo account.";
+    let messages = vec![
+        message("$notes", 20, notes),
+        message("$fence", 21, "```rust\nfn start() -> Duration {\n    Duration::from_millis(180)\n}\n```"),
+    ];
+    let entries = messages
+        .into_iter()
+        .map(|message| TimelineEntry { id: message.event_id.clone(), kind: EntryKind::Message(Box::new(message)) })
+        .collect();
+    apply(
+        s,
+        Event::TimelineChanged {
+            account: AccountId::new(ADA),
+            key: TimelineKey::room(DEMO_THREAD.0),
+            diffs: vec![TimelineDiff::Reset(entries)],
+        },
+    );
+    s.composer.edit.insert("# Ship it\n**Bold** and *soft* with `code` and ~~gone~~\n> quoted\n| a | b |");
+    s.composer.edit.focused = true;
+}
+
 /// The room with `typed` in its composer, the caret at its end.
 pub fn typing(s: &mut State, typed: &str) {
     seed(s);

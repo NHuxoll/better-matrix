@@ -61,7 +61,7 @@ zip = { version = "9.5.1", default-features = false, features = ["deflate-flate2
 wry = "0.58.1"
 rune = { workspace = true, features = ["native-file-dialog"] }
 rune-i18n.workspace = true
-rune-kit.workspace = true
+rune-kit = { workspace = true, features = ["markdown"] }
 # Sound the app plays and records itself (voice messages, audio files, the ring), on the device
 # the user picked: decoders in pure Rust, cpal for the device.
 cpal = "0.18"
