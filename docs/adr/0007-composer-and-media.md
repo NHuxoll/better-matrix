@@ -95,7 +95,7 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     as written, matched character for character past the blank space HTML collapses, links and
     inline code too, its blocks line by line (each on the line holding its first character when a
     `<br>` went missing); its first block takes over a line only where the paste starts it, as a
-    rich paste does (`Composer::paste_with_formatting`; never HTML with `style=` in a tag). It
+    rich paste does (`Composer::formatted_paste`; never HTML with `style=` in a tag). It
     isn't the HTML an
     editor or page puts beside it: that would lose what a
     field can't hold (a table).
@@ -212,8 +212,10 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
   composer makes no spoiler or formula inside a code block, nor a code block over a pill, and a
   key or paste that would join a paragraph holding a pill onto a code block (Backspace or Delete
   at the join, or typing, Enter, cutting or pasting over a selection across it) does nothing,
-  as does a paste that, tried first on a copy of the field, takes a spoiler out of its pill (a
-  code block's last line taking in the rest of its line; a notice says why).
+  as does a paste that takes a spoiler out of its pill (a code block's last line taking in the
+  rest of its line; a notice says why): the composer's own formatted paste is made on a copy of
+  the field and checked before it takes the field's place, and the editor's is tried on one as
+  the editor makes it.
   Any other change that strips a pill into a code block (the field's own cut, word deletion,
   Tab, input methods) is taken back after its frame, and again before a message is sent or
   scheduled (`Composer::keep_pills`), so a spoiler never leaves as plain words.

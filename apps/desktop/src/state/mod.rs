@@ -6022,13 +6022,6 @@ impl State {
         if composer.replacing_selection_strips_pills() {
             return true;
         }
-        // Nor does a paste that would take a spoiler out of its pill (a code block's last line
-        // taking it in).
-        if content.html().is_some_and(|html| composer.paste_reveals_spoiler(content.text(), html)) {
-            self.notice = Some(Notice::problem(t!("composer.code_before_spoiler").to_owned()));
-            return true;
-        }
-        let composer = self.composer_mut(target);
         // A code block pastes plain text: a copied spoiler would go there as its words.
         if composer.pastes_into_code() && content.html().is_some_and(holds_spoiler) {
             self.notice = Some(Notice::problem(t!("composer.spoiler_in_code").to_owned()));
@@ -6066,8 +6059,15 @@ impl State {
             && composer.edit.active_block() != rune::Block::Code
             && matrix_core::markdown::is_formatted(content.text());
         // A draft copied from a composer keeps its toolbar formatting (links and code too)
-        // beside its Markdown.
-        if markdown && content.html().is_some_and(|html| composer.paste_with_formatting(content.text(), html)) {
+        // beside its Markdown. A paste taking a spoiler out of its pill (a code block's last line
+        // taking it in) does nothing, here and as the editor's below.
+        if markdown && let Some(field) = content.html().and_then(|html| composer.formatted_paste(content.text(), html))
+        {
+            if composer.paste_loses_spoiler(&field) {
+                self.notice = Some(Notice::problem(t!("composer.code_before_spoiler").to_owned()));
+            } else {
+                composer.edit = field;
+            }
             return true;
         }
         // Markdown pastes as it is written, as the composer writes Markdown (ADR 0007): the HTML
@@ -6082,6 +6082,10 @@ impl State {
             && composer.edit.active_block() != rune::Block::Code
         {
             composer.paste_link(content.text().trim());
+            return true;
+        }
+        if composer.editor_paste_loses_spoiler(content) {
+            self.notice = Some(Notice::problem(t!("composer.code_before_spoiler").to_owned()));
             return true;
         }
         false

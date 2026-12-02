@@ -9473,3 +9473,59 @@ fn a_code_block_held_only_as_html_pasted_before_a_spoiler_should_keep_it_hidden(
     }
     assert_eq!(s.composer.edit.pills().count(), 1);
 }
+
+#[test]
+fn a_code_block_copied_with_a_last_line_break_pasted_before_a_spoiler_should_keep_it_hidden() {
+    for (text, html) in [
+        ("git status\ngit diff\n", "<pre><code>git status\ngit diff</code></pre>"),
+        ("git status\ngit diff\n", "<pre><code>git status\ngit diff\n</code></pre>"),
+        ("a\r\nb\r\n", "<pre><code>a\nb\n</code></pre>"),
+        ("a\nb\n", "<pre>a\nb\n</pre>"),
+        ("Run:\n\nnpm i\nnpm t\n", "<p>Run:</p><pre><code>npm i\nnpm t\n</code></pre>"),
+        ("x\ny\n", "<b>x</b><pre><code>y\n</code></pre>"),
+    ] {
+        let (mut s, _) = state();
+        spoiler_line(&mut s);
+        let content = rune::clipboard::ClipboardContent::new(text).with_html(html);
+        assert!(s.paste_into_composer(ComposerTarget::Room, &content), "{html}");
+        assert_eq!(s.composer.edit.pills().count(), 1, "{html}");
+        assert!(s.notice.is_some(), "{html}");
+    }
+}
+
+#[test]
+fn markdown_pasted_as_written_before_a_spoiler_should_paste() {
+    let (mut s, _) = state();
+    spoiler_line(&mut s);
+    let content = rune::clipboard::ClipboardContent::new("# T\ncode").with_html("<h1>T</h1><pre>code</pre>");
+    assert!(s.paste_into_composer(ComposerTarget::Room, &content));
+    assert!(s.notice.is_none());
+    assert!(s.composer.edit.text.starts_with("# T\ncode"), "{:?}", s.composer.edit.text);
+    assert_eq!(s.composer.edit.pills().count(), 1);
+}
+
+#[test]
+fn a_copied_draft_with_code_pasted_up_to_a_spoiler_should_keep_it_hidden() {
+    let mut copied = Composer::default();
+    copied.edit.insert("Commands:\ncargo build\ncargo test\nafter");
+    copied.edit.set_blocks(vec![rune::Block::Paragraph, rune::Block::Code, rune::Block::Code, rune::Block::Paragraph]);
+    // Up to the line after the code block: its line break comes along, its words don't.
+    let end = copied.edit.text.len() - "after".len();
+    copied.edit.set_selection(0, end);
+    let (text, html) = (copied.edit.text[..end].to_owned(), copied.edit.selected_html());
+    let (mut s, _) = state();
+    s.composer.edit.insert("intro\nfinal answer\n");
+    s.composer.edit.set_blocks(vec![rune::Block::Paragraph, rune::Block::Code, rune::Block::Paragraph]);
+    let pill = s.composer.edit.text.len();
+    s.composer.edit.set_selection(pill, pill);
+    s.composer.edit.insert_pill("spoiler", "final answer");
+    s.composer.edit.insert(" end");
+    s.composer.keep_pills();
+    s.composer.edit.set_selection(0, pill);
+    let content = rune::clipboard::ClipboardContent::new(text.clone()).with_html(&html);
+    if !s.paste_into_composer(ComposerTarget::Room, &content) {
+        s.composer.edit.paste_html(&html, &text);
+    }
+    assert_eq!(s.composer.edit.pills().count(), 1);
+    assert!(s.notice.is_some());
+}

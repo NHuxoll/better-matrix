@@ -1153,7 +1153,7 @@ fn with_pills(
     Some(field)
 }
 
-/// [`Composer::paste_with_formatting`] on `edit`.
+/// [`Composer::formatted_paste`] on `edit`.
 fn paste_formatted(edit: &mut TextEdit, text: &str, html: &str) -> bool {
     if styled(html) {
         return false;
@@ -1601,29 +1601,34 @@ impl Composer {
             && self.edit.pills().any(|(range, _)| end <= range.start && range.end <= last.range.end)
     }
 
-    /// Whether pasting `text` copied as `html` would take a spoiler after the selection out of
-    /// its pill (a code block's last line taking in the rest of the line, which code keeps no
-    /// pills in): its words would go as plain text. Tried on a copy of the field, as the copy's
-    /// formatting or as the editor's own rich paste.
-    pub fn paste_reveals_spoiler(&self, text: &str, html: &str) -> bool {
-        let (start, end) = (self.edit.anchor.min(self.edit.focus), self.edit.anchor.max(self.edit.focus));
-        let spoilers = |edit: &TextEdit| edit.pills().filter(|(_, id)| *id == "spoiler").count();
-        let after = self.edit.pills().filter(|(range, id)| *id == "spoiler" && range.start >= end).count();
-        if after == 0 {
+    /// Whether `field`, this field after a paste over its selection, took a spoiler after the
+    /// selection out of its pill (a code block's last line taking in the rest of the line, which
+    /// code keeps no pills in): its words would go as plain text. Each such spoiler is looked
+    /// for as far from the end as it was, so pills the paste brings can't stand in for it.
+    pub fn paste_loses_spoiler(&self, field: &TextEdit) -> bool {
+        let end = self.edit.anchor.max(self.edit.focus);
+        let (old, new) = (self.edit.text.len(), field.text.len());
+        let moved = |at: usize| new.checked_sub(old - at);
+        self.edit.pills().filter(|(range, id)| *id == "spoiler" && range.start >= end).any(|(range, _)| {
+            let (Some(start), Some(stop)) = (moved(range.start), moved(range.end)) else { return true };
+            !field.pills().any(|(pill, id)| id == "spoiler" && pill == (start..stop))
+        })
+    }
+
+    /// Whether the editor's own paste of `content` (what follows a paste hook declining it)
+    /// would take a spoiler after the selection out of its pill. Tried on a copy of the field,
+    /// as the editor pastes: the app's own copies with their pills.
+    pub fn editor_paste_loses_spoiler(&self, content: &rune::clipboard::ClipboardContent) -> bool {
+        if !self.spoiler_after(self.edit.anchor.max(self.edit.focus)) {
             return false;
         }
-        // The spoilers the paste doesn't replace: the copy's own come as words.
-        let kept = spoilers(&self.edit)
-            - self
-                .edit
-                .pills()
-                .filter(|(range, id)| *id == "spoiler" && range.start < end && start < range.end)
-                .count();
         let mut field = self.edit.clone();
-        if !paste_formatted(&mut field, text, html) {
-            let _ = field.paste_html(html, text);
+        match content.html() {
+            Some(html) if content.has_own_pills() => drop(field.paste_html_with_pills(html, content.text())),
+            Some(html) => drop(field.paste_html(html, content.text())),
+            None => drop(field.paste(content.text())),
         }
-        spoilers(&field) < kept
+        self.paste_loses_spoiler(&field)
     }
 
     /// Whether a pill lies in the paragraphs the selection touches.
@@ -2025,10 +2030,12 @@ impl Composer {
     /// space HTML collapses, its blocks line by line (each HTML line on the line holding its
     /// first character when a `<br>` went missing); one step to undo. As a rich paste, a
     /// fragment's first block takes over the line only where the paste starts it (a lone line
-    /// only into an empty one). `false`, pasting nothing, when the HTML holds other words, no
-    /// formatting, or another app's styles.
-    pub fn paste_with_formatting(&mut self, text: &str, html: &str) -> bool {
-        paste_formatted(&mut self.edit, text, html)
+    /// only into an empty one). `None` when the HTML holds other words, no
+    /// formatting, or another app's styles. Made on a copy of the field, returned to be checked
+    /// ([`Composer::paste_loses_spoiler`]) before it takes the field's place.
+    pub fn formatted_paste(&self, text: &str, html: &str) -> Option<TextEdit> {
+        let mut field = self.edit.clone();
+        paste_formatted(&mut field, text, html).then_some(field)
     }
 
     /// The field's plain body as typed: what `/plain` sends.
