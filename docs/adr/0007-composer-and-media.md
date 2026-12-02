@@ -212,8 +212,8 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
   composer makes no spoiler or formula inside a code block, nor a code block over a pill, and a
   key or paste that would join a paragraph holding a pill onto a code block (Backspace or Delete
   at the join, or typing, Enter, cutting or pasting over a selection across it) does nothing,
-  as does pasting a code block of more than one line in front of a spoiler on its line (its
-  last line would take the spoiler in; a notice says why).
+  as does a paste that, tried first on a copy of the field, takes a spoiler out of its pill (a
+  code block's last line taking in the rest of its line; a notice says why).
   Any other change that strips a pill into a code block (the field's own cut, word deletion,
   Tab, input methods) is taken back after its frame, and again before a message is sent or
   scheduled (`Composer::keep_pills`), so a spoiler never leaves as plain words.

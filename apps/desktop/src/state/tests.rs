@@ -4785,6 +4785,29 @@ fn sending_an_edit_should_change_the_message_instead_of_sending_a_new_one() {
 }
 
 #[test]
+fn an_edit_should_take_back_a_spoiler_stripped_into_code_before_it_goes() {
+    let (mut s, mut commands) = state();
+    with_own_message(&mut s);
+    s.edit_last(ComposerTarget::Room, &mut Tx::default());
+    s.composer.format(crate::state::Format::CodeBlock);
+    s.composer.edit.set_selection(4, 4);
+    s.composer.edit.insert("\n");
+    s.composer.edit.toggle_block(rune::Block::Code);
+    s.composer.edit.insert_pill("spoiler", "secret");
+    s.composer.keep_pills();
+    s.composer.edit.set_selection(4, 5);
+    s.composer.edit.insert("");
+    drain(&mut commands);
+    s.send_message(ComposerTarget::Room, &mut Tx::default());
+    let sent = all_commands(&mut commands);
+    let html = sent.iter().find_map(|c| match c {
+        Command::Edit { html, .. } => Some(html.clone().unwrap_or_default()),
+        _ => None,
+    });
+    assert!(html.as_deref().is_some_and(|html| html.contains("data-mx-spoiler")), "{html:?}");
+}
+
+#[test]
 fn deleting_a_message_should_ask_first_then_delete_it() {
     let (mut s, mut commands) = state();
     with_own_message(&mut s);
@@ -9420,8 +9443,33 @@ fn a_code_block_pasted_before_a_spoiler_should_keep_it_hidden() {
     spoiler_line(&mut s);
     let content = rune::clipboard::ClipboardContent::new("print(1)\nprint(2)")
         .with_html("<pre><code>print(1)\nprint(2)</code></pre>");
+    assert!(s.paste_into_composer(ComposerTarget::Room, &content));
+    assert_eq!(s.composer.edit.pills().count(), 1);
+    assert!(s.notice.is_some());
+}
+
+#[test]
+fn a_code_block_then_words_pasted_before_a_spoiler_should_paste() {
+    let (mut s, _) = state();
+    spoiler_line(&mut s);
+    let html = "<pre><code>setup</code></pre><p>result</p>";
+    let content = rune::clipboard::ClipboardContent::new("setup\nresult").with_html(html);
     if !s.paste_into_composer(ComposerTarget::Room, &content) {
-        s.composer.edit.paste_html("<pre><code>print(1)\nprint(2)</code></pre>", "print(1)\nprint(2)");
+        s.composer.edit.paste_html(html, "setup\nresult");
+    }
+    assert!(s.notice.is_none());
+    assert!(s.composer.edit.text.starts_with("setup\nresult"), "{:?}", s.composer.edit.text);
+    assert_eq!(s.composer.edit.pills().count(), 1);
+}
+
+#[test]
+fn a_code_block_held_only_as_html_pasted_before_a_spoiler_should_keep_it_hidden() {
+    let (mut s, _) = state();
+    spoiler_line(&mut s);
+    let html = "<pre><code>git status\ngit diff</code></pre>";
+    let content = rune::clipboard::ClipboardContent::new("").with_html(html);
+    if !s.paste_into_composer(ComposerTarget::Room, &content) {
+        s.composer.edit.paste_html(html, "");
     }
     assert_eq!(s.composer.edit.pills().count(), 1);
 }

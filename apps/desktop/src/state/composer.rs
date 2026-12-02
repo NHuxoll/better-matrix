@@ -1153,6 +1153,68 @@ fn with_pills(
     Some(field)
 }
 
+/// [`Composer::paste_with_formatting`] on `edit`.
+fn paste_formatted(edit: &mut TextEdit, text: &str, html: &str) -> bool {
+    if styled(html) {
+        return false;
+    }
+    let field = TextEdit::from_html(html);
+    let text = text.replace("\r\n", "\n");
+    // Each character that isn't blank space: where, how long, and which.
+    let shown = |text: &str| -> Vec<(usize, usize, char)> {
+        text.char_indices().filter(|(_, c)| !c.is_whitespace()).map(|(at, c)| (at, c.len_utf8(), c)).collect()
+    };
+    let (theirs, ours) = (shown(&field.text), shown(&text));
+    if theirs.len() != ours.len() || theirs.iter().zip(&ours).any(|(a, b)| a.2 != b.2) {
+        return false;
+    }
+    let marks: Vec<&rune::MarkRange> =
+        field.marks().iter().filter(|mark| !matches!(mark.mark, Mark::Pill(_))).collect();
+    let mut placed = placed_blocks(&field, &text, &theirs, &ours);
+    let (start, end) = (edit.anchor.min(edit.focus), edit.anchor.max(edit.focus));
+    let first = edit.line_of_byte(start);
+    let paragraphs = edit.paragraphs();
+    let (line, last) = (paragraphs.get(first), paragraphs.get(edit.line_of_byte(end)));
+    let before = line.is_none_or(|line| line.range.start == start);
+    let after = last.is_none_or(|last| last.range.end == end);
+    let into = line.map_or(Block::Paragraph, |line| line.block);
+    if into != Block::Paragraph || !before || (placed.len() == 1 && !after) {
+        placed[0] = None;
+    }
+    let blocks = placed.iter().flatten().any(|(block, _)| *block != Block::Paragraph);
+    if marks.is_empty() && !blocks {
+        return false;
+    }
+    edit.undo_group(|edit| {
+        paste_unlinked(edit, &text);
+        let mapped = marks.iter().filter_map(|mark| {
+            let from = theirs.partition_point(|shown| shown.0 < mark.start);
+            let to = theirs.partition_point(|shown| shown.0 < mark.end);
+            let last = ours.get(to.checked_sub(1)?)?;
+            (from < to).then(|| rune::MarkRange::new(start + ours[from].0..start + last.0 + last.1, mark.mark.clone()))
+        });
+        let all = edit.marks().iter().cloned().chain(mapped).collect();
+        edit.set_marks(all);
+        if blocks {
+            let mut kept = edit.blocks().to_vec();
+            let mut soft = edit.soft_breaks().to_vec();
+            for (at, (block, soft_break)) in placed.iter().enumerate().filter_map(|(at, line)| Some((at, (*line)?))) {
+                if let Some(slot) = kept.get_mut(first + at) {
+                    *slot = block;
+                }
+                if soft_break {
+                    soft.push((first + at) as u32);
+                }
+            }
+            soft.sort_unstable();
+            soft.dedup();
+            edit.set_blocks(kept);
+            edit.set_soft_breaks(soft);
+        }
+    });
+    true
+}
+
 /// Pastes `text` keeping out of a link it replaces: one selected and pasted over would spread
 /// over it, making its Markdown the link's words. Other formatting stays, toolbar code keeping
 /// the words literal.
@@ -1539,15 +1601,29 @@ impl Composer {
             && self.edit.pills().any(|(range, _)| end <= range.start && range.end <= last.range.end)
     }
 
-    /// Whether pasting `text` copied as `html` would put a code block in front of a spoiler on
-    /// the selection's last line: a pasted code block's last line takes the rest of that line,
-    /// and code lines keep no pills, so the spoiler's words would go as plain code.
-    pub fn pasting_code_reveals_spoiler(&self, text: &str, html: &str) -> bool {
-        let end = self.edit.anchor.max(self.edit.focus);
-        let line_end = self.edit.text[end..].find('\n').map_or(self.edit.text.len(), |at| end + at);
-        text.contains('\n')
-            && html.to_ascii_lowercase().contains("<pre")
-            && self.edit.pills().any(|(range, id)| id == "spoiler" && end <= range.start && range.end <= line_end)
+    /// Whether pasting `text` copied as `html` would take a spoiler after the selection out of
+    /// its pill (a code block's last line taking in the rest of the line, which code keeps no
+    /// pills in): its words would go as plain text. Tried on a copy of the field, as the copy's
+    /// formatting or as the editor's own rich paste.
+    pub fn paste_reveals_spoiler(&self, text: &str, html: &str) -> bool {
+        let (start, end) = (self.edit.anchor.min(self.edit.focus), self.edit.anchor.max(self.edit.focus));
+        let spoilers = |edit: &TextEdit| edit.pills().filter(|(_, id)| *id == "spoiler").count();
+        let after = self.edit.pills().filter(|(range, id)| *id == "spoiler" && range.start >= end).count();
+        if after == 0 {
+            return false;
+        }
+        // The spoilers the paste doesn't replace: the copy's own come as words.
+        let kept = spoilers(&self.edit)
+            - self
+                .edit
+                .pills()
+                .filter(|(range, id)| *id == "spoiler" && range.start < end && start < range.end)
+                .count();
+        let mut field = self.edit.clone();
+        if !paste_formatted(&mut field, text, html) {
+            let _ = field.paste_html(html, text);
+        }
+        spoilers(&field) < kept
     }
 
     /// Whether a pill lies in the paragraphs the selection touches.
@@ -1952,66 +2028,7 @@ impl Composer {
     /// only into an empty one). `false`, pasting nothing, when the HTML holds other words, no
     /// formatting, or another app's styles.
     pub fn paste_with_formatting(&mut self, text: &str, html: &str) -> bool {
-        if styled(html) {
-            return false;
-        }
-        let field = TextEdit::from_html(html);
-        let text = text.replace("\r\n", "\n");
-        // Each character that isn't blank space: where, how long, and which.
-        let shown = |text: &str| -> Vec<(usize, usize, char)> {
-            text.char_indices().filter(|(_, c)| !c.is_whitespace()).map(|(at, c)| (at, c.len_utf8(), c)).collect()
-        };
-        let (theirs, ours) = (shown(&field.text), shown(&text));
-        if theirs.len() != ours.len() || theirs.iter().zip(&ours).any(|(a, b)| a.2 != b.2) {
-            return false;
-        }
-        let marks: Vec<&rune::MarkRange> =
-            field.marks().iter().filter(|mark| !matches!(mark.mark, Mark::Pill(_))).collect();
-        let mut placed = placed_blocks(&field, &text, &theirs, &ours);
-        let (start, end) = (self.edit.anchor.min(self.edit.focus), self.edit.anchor.max(self.edit.focus));
-        let first = self.edit.line_of_byte(start);
-        let paragraphs = self.edit.paragraphs();
-        let (line, last) = (paragraphs.get(first), paragraphs.get(self.edit.line_of_byte(end)));
-        let before = line.is_none_or(|line| line.range.start == start);
-        let after = last.is_none_or(|last| last.range.end == end);
-        let into = line.map_or(Block::Paragraph, |line| line.block);
-        if into != Block::Paragraph || !before || (placed.len() == 1 && !after) {
-            placed[0] = None;
-        }
-        let blocks = placed.iter().flatten().any(|(block, _)| *block != Block::Paragraph);
-        if marks.is_empty() && !blocks {
-            return false;
-        }
-        self.edit.undo_group(|edit| {
-            paste_unlinked(edit, &text);
-            let mapped = marks.iter().filter_map(|mark| {
-                let from = theirs.partition_point(|shown| shown.0 < mark.start);
-                let to = theirs.partition_point(|shown| shown.0 < mark.end);
-                let last = ours.get(to.checked_sub(1)?)?;
-                (from < to)
-                    .then(|| rune::MarkRange::new(start + ours[from].0..start + last.0 + last.1, mark.mark.clone()))
-            });
-            let all = edit.marks().iter().cloned().chain(mapped).collect();
-            edit.set_marks(all);
-            if blocks {
-                let mut kept = edit.blocks().to_vec();
-                let mut soft = edit.soft_breaks().to_vec();
-                for (at, (block, soft_break)) in placed.iter().enumerate().filter_map(|(at, line)| Some((at, (*line)?)))
-                {
-                    if let Some(slot) = kept.get_mut(first + at) {
-                        *slot = block;
-                    }
-                    if soft_break {
-                        soft.push((first + at) as u32);
-                    }
-                }
-                soft.sort_unstable();
-                soft.dedup();
-                edit.set_blocks(kept);
-                edit.set_soft_breaks(soft);
-            }
-        });
-        true
+        paste_formatted(&mut self.edit, text, html)
     }
 
     /// The field's plain body as typed: what `/plain` sends.

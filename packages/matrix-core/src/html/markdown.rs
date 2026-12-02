@@ -342,9 +342,9 @@ impl Writer {
             // Blocks in a cell are parted by a space: a cell is one line.
             "p" | "div" if self.in_cell() => self.text(" "),
             "p" | "div" => self.flush(),
-            "br" if self.in_cell() => self.text(" "),
             // Markdown can't break a line in inline code or a heading.
             "br" if self.code.is_some() || !self.lead.is_empty() => return None,
+            "br" if self.in_cell() => self.text(" "),
             "br" => {
                 self.written.space();
                 let buffer = self.buffer();
@@ -943,6 +943,7 @@ mod tests {
     fn a_line_break_markdown_cant_hold_should_keep_the_classic_renderer() {
         assert_eq!(to_markdown("<p><code>git status<br>git diff</code></p>"), None);
         assert_eq!(to_markdown("<h2>Morning<br>Afternoon</h2>"), None);
+        assert_eq!(to_markdown("<table><tr><td><code>git status<br>git diff</code></td></tr></table>"), None);
     }
 
     #[test]

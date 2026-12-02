@@ -5801,6 +5801,8 @@ impl State {
 
     pub fn send_message(&mut self, target: ComposerTarget, tx: &mut Tx) {
         if self.composer(target).editing.is_some() {
+            // A pill stripped into a code block since the last frame comes back, as for a send.
+            self.composer_mut(target).keep_pills();
             // Unchanged, nothing is sent; either way the draft comes back.
             let emoticons = self.settings.emoticons;
             if let Some(edit) = self.composer_mut(target).take_edit(emoticons) {
@@ -6020,8 +6022,9 @@ impl State {
         if composer.replacing_selection_strips_pills() {
             return true;
         }
-        // Nor does a code block go in front of a spoiler, which its last line would take in.
-        if content.html().is_some_and(|html| composer.pasting_code_reveals_spoiler(content.text(), html)) {
+        // Nor does a paste that would take a spoiler out of its pill (a code block's last line
+        // taking it in).
+        if content.html().is_some_and(|html| composer.paste_reveals_spoiler(content.text(), html)) {
             self.notice = Some(Notice::problem(t!("composer.code_before_spoiler").to_owned()));
             return true;
         }
