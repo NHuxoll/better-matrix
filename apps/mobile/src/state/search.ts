@@ -143,9 +143,10 @@ function side(folded: { c: string }[], needle: string[], start: number): number[
   return indices.every((at, offset) => folded[at]?.c === needle[offset]) ? indices : null;
 }
 
-// Lowercase, without Latin, Greek and Cyrillic accents (U+0300–U+036F), ß as ss, as
-// matrix-core folds.
-const ACCENT = /[̀-ͯ]/u;
+// Lowercase, without Latin, Greek and Cyrillic accents, Hebrew points or Arabic vowel marks, ß as
+// ss, as matrix-core folds.
+const ACCENT =
+  /[\u0300-\u036f\u0591-\u05bd\u05bf\u05c1\u05c2\u05c4\u05c5\u05c7\u0610-\u061a\u064b-\u065f\u0670\u06d6-\u06dc\u06df-\u06e4\u06e7\u06e8\u06ea-\u06ed]/u;
 
 function fold(char: string): string[] {
   const decomposed = char.normalize('NFD');

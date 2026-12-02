@@ -97,5 +97,17 @@
     "query": "ボット",
     "positions": [2, 3, 4],
     "rank": 2
+  },
+  {
+    "text": "سَلَام",
+    "query": "سلام",
+    "positions": [0, 2, 4, 5],
+    "rank": 0
+  },
+  {
+    "text": "סְלִיחָה",
+    "query": "סליחה",
+    "positions": [0, 2, 4, 5, 7],
+    "rank": 0
   }
 ]

@@ -158,6 +158,11 @@ fn a_word_right_after_an_emoji_should_be_a_whole_word() {
 }
 
 #[test]
+fn a_markdown_tables_cells_should_read_as_words() {
+    assert_eq!(found(&[message("$table", "| Build | passed |\n| - | - |")], "\"build passed\""), ["$table"]);
+}
+
+#[test]
 fn a_lone_quote_should_find_no_message() {
     assert!(found(&[message("$any", "anything at all")], "\"").is_empty());
 }
@@ -379,4 +384,15 @@ async fn a_scoped_search_should_find_only_the_chosen_rooms_and_senders() {
     assert!(account.search_messages("device", &elsewhere, &SearchUsage::default()).await.unwrap().is_empty());
     let here = MessageScope::room("!room:example.org");
     assert_eq!(account.search_messages("device", &here, &SearchUsage::default()).await.unwrap().len(), 2);
+}
+
+#[test]
+fn an_unvocalized_arabic_word_should_find_its_vocalized_form() {
+    let found = word_match("السَّلَامُ عَلَيْكُمْ", "السلام").expect("found");
+    assert_eq!(found.fit, Fit::Word);
+}
+
+#[test]
+fn an_unpointed_hebrew_word_should_find_its_pointed_form() {
+    assert!(word_match("סְלִיחָה", "סליחה").is_some());
 }

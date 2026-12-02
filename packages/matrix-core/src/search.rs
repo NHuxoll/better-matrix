@@ -95,11 +95,14 @@ pub fn word_match(text: &str, query: &str) -> Option<FuzzyMatch> {
     find_terms(text, phrases(query).iter().map(String::as_str), Spread::Contiguous)
 }
 
+/// The double quotes that hold a phrase together in a message search.
+pub const QUOTES: [char; 6] = ['"', '\u{201c}', '\u{201d}', '\u{201e}', '«', '»'];
+
 /// `query`'s terms: its words, and the words in double quotes (straight, typographic or «») as one
 /// term with single spaces. A quote left open runs to the end, as while typing.
 fn phrases(query: &str) -> Vec<String> {
     let mut terms = Vec::new();
-    for (i, part) in query.split(['"', '\u{201c}', '\u{201d}', '\u{201e}', '«', '»']).enumerate() {
+    for (i, part) in query.split(QUOTES).enumerate() {
         if i % 2 == 0 {
             terms.extend(part.split_whitespace().map(str::to_owned));
         } else {
@@ -266,8 +269,23 @@ fn in_word(c: char) -> bool {
         )
 }
 
+/// Marks search reads past: Latin, Greek and Cyrillic accents, Hebrew points and Arabic vowel
+/// marks, which most text leaves out.
 fn is_accent(c: char) -> bool {
-    ('\u{300}'..='\u{36f}').contains(&c)
+    matches!(c,
+        '\u{300}'..='\u{36f}'
+        | '\u{591}'..='\u{5bd}'
+        | '\u{5bf}'
+        | '\u{5c1}'..='\u{5c2}'
+        | '\u{5c4}'..='\u{5c5}'
+        | '\u{5c7}'
+        | '\u{610}'..='\u{61a}'
+        | '\u{64b}'..='\u{65f}'
+        | '\u{670}'
+        | '\u{6d6}'..='\u{6dc}'
+        | '\u{6df}'..='\u{6e4}'
+        | '\u{6e7}'..='\u{6e8}'
+        | '\u{6ea}'..='\u{6ed}')
 }
 
 /// The event types search reads: those with a [`message_body`] (whose edits share their type),
@@ -422,7 +440,7 @@ fn shown_match(kind: &str, content: &Value, body: &str, term: &str) -> Option<(S
     // can split or join words are worth the parse.
     let text =
         kind == "m.room.message" && matches!(content["msgtype"].as_str(), Some("m.text" | "m.notice" | "m.emote"));
-    let shown = (text && body.contains(['*', '_', '`', '~', '[', '\\', '&', '<', '>']))
+    let shown = (text && body.contains(['*', '_', '`', '~', '[', '\\', '&', '<', '>', '|']))
         .then(|| crate::markdown::to_html(body))
         .flatten()
         .map(|html| words(&crate::html::plain_text(&html)));
