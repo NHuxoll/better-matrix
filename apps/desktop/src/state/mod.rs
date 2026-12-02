@@ -6046,9 +6046,13 @@ impl State {
         // In a code block links can't be, so the address pastes as text; nor is a copied pill
         // (a spoiler holding only an address) made a link: the field restores it as it was.
         let pills = content.html().is_some_and(|html| html.contains("data-pill"));
+        // Inline code copied as such (the composer's own, `<code>__init__</code>`) keeps it: its
+        // words as Markdown would read as formatting. Unless the HTML holds what a field can't.
+        let code = content.html().is_some_and(|html| html.contains("<code") && !composer::holds_markdown_only(html));
         // Markdown pastes as it is written, as the composer writes Markdown (ADR 0007): the HTML
         // an editor or page puts beside it would lose what a field can't hold (a table, say).
         if !pills
+            && !code
             && composer.edit.active_block() != rune::Block::Code
             && matrix_core::markdown::is_formatted(content.text())
         {

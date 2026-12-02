@@ -199,6 +199,24 @@ fn enter_should_write_a_code_fence_line_by_line_and_send_once_it_closes() {
 }
 
 #[test]
+fn shift_enter_in_a_quoted_code_fence_should_go_on_in_the_quote() {
+    let mut state = State::detached();
+    demo::seed(&mut state);
+    state.select_room(demo::DEMO_THREAD.0);
+    let mut rt = Runtime::new(state, ui::view, (1200.0, 760.0), Env { system_dark: true, scale: 1.0 });
+    rt.frame(0.0);
+    rt.update(|_, tx| tx.focus(composer_field(ComposerTarget::Room), false));
+    rt.frame(1.0 / 60.0);
+    rt.paste("> ```");
+    rt.frame(1.0 / 60.0);
+    rt.key(KeyEvent { key: rune::Key::Enter, mods: Mods { shift: true, ..Mods::default() } });
+    rt.frame(1.0 / 60.0);
+    rt.paste("a");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.composer(ComposerTarget::Room).edit.text, "> ```\n> a");
+}
+
+#[test]
 fn a_code_block_pasted_into_a_code_fence_should_go_as_its_text() {
     let mut state = State::detached();
     demo::seed(&mut state);

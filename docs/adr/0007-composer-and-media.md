@@ -75,7 +75,9 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     edit.
   - **Pasting** text that is Markdown (`markdown::is_formatted`) puts it in as written, not the
     HTML an editor or page puts beside it: that would lose what a field can't hold (a table).
-    A paste holding the app's own pills, or into a code block, pastes as before.
+    A paste holding the app's own pills, or into a code block, pastes as before, as does one
+    whose HTML holds inline code (the composer's own `<code>__init__</code>`), whose words as
+    Markdown would read as formatting, unless it holds what a field can't.
   - **The composer previews Markdown in place** (`ui::composer::markdown_preview`): the syntax
     stays visible and editable, dimmed, while what it formats shows formatted: bold, italic,
     strike, inline code on a tint, links in the accent, headings larger, quotes with a bar,

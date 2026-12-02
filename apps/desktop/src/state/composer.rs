@@ -884,7 +884,7 @@ fn with_pills(
 
 /// Whether `html` holds what a field can't (a table, a heading, a rule), which editing keeps
 /// as Markdown.
-fn holds_markdown_only(html: &str) -> bool {
+pub(super) fn holds_markdown_only(html: &str) -> bool {
     let html = html.to_ascii_lowercase();
     ["<table", "<h1", "<h2", "<h3", "<h4", "<h5", "<h6", "<hr"].into_iter().any(|tag| html.contains(tag))
 }
@@ -1492,7 +1492,7 @@ impl Composer {
         let start = self.edit.paragraphs().get(line).map_or(at, |paragraph| paragraph.range.start);
         let before = &self.edit.text[start..at];
         let inserted = match before {
-            "" if line == fence.open => return self.edit.insert("\n"),
+            "" if line == fence.open => "\n".to_owned(),
             "" => format!("{prefix}\n"),
             _ if before.len() <= prefix.len() && before.chars().all(|c| c == '>' || c.is_whitespace()) => {
                 format!("\n{before}")
@@ -2044,31 +2044,55 @@ let x = 1;</code></pre><p>done</p>"#;
         }
     }
 
+    /// `text` after Enter in a fence with the caret at `at`.
+    fn entered_at(text: &str, at: usize) -> Composer {
+        let mut c = composer(text);
+        c.edit.set_selection(at, at);
+        c.new_code_line();
+        c
+    }
+
     #[test]
-    fn enter_before_a_quoted_fence_lines_markers_should_keep_the_block() {
-        let mut c = composer("text\n> ```\n> code\n> ```");
-        let at = c.edit.text.find("> code").unwrap_or_default();
-        c.edit.set_selection(at, at);
-        c.new_code_line();
+    fn enter_before_a_quoted_code_lines_markers_should_keep_the_new_line_quoted() {
+        let c = entered_at("text\n> ```\n> code\n> ```", 10);
         assert_eq!(c.edit.text, "text\n> ```\n> \n> code\n> ```");
-        let at = c.edit.text.find("```").unwrap_or_default();
-        c.edit.set_selection(at, at);
-        c.new_code_line();
-        assert_eq!(c.edit.text, "text\n> \n> ```\n> \n> code\n> ```");
         assert!(composer_at_end(c).enter_sends());
     }
 
     #[test]
-    fn enter_at_the_start_of_a_listed_fence_should_keep_the_code_in_the_item() {
-        let mut c = composer("- ```\n  code\n  ```");
-        c.edit.set_selection(0, 0);
-        c.new_code_line();
+    fn enter_before_a_quoted_opening_fence_should_keep_the_block() {
+        let c = entered_at("text\n> ```\n> code\n> ```", 7);
+        assert_eq!(c.edit.text, "text\n> \n> ```\n> code\n> ```");
+        assert!(composer_at_end(c).enter_sends());
+    }
+
+    #[test]
+    fn enter_at_the_start_of_a_listed_opening_fence_should_add_a_line_above() {
+        let c = entered_at("- ```\n  code\n  ```", 0);
         assert_eq!(c.edit.text, "\n- ```\n  code\n  ```");
-        let at = c.edit.text.find("  code").unwrap_or_default();
-        c.edit.set_selection(at + 1, at + 1);
-        c.new_code_line();
-        assert_eq!(c.edit.text, "\n- ```\n \n  code\n  ```");
         assert_eq!(html_sent(c), "<ul><li><pre><code>code</code></pre></li></ul>");
+    }
+
+    #[test]
+    fn enter_inside_a_listed_code_lines_indent_should_keep_the_code_in_the_item() {
+        let c = entered_at("- ```\n  code\n  ```", 7);
+        assert_eq!(c.edit.text, "- ```\n \n  code\n  ```");
+        assert_eq!(html_sent(c), "<ul><li><pre><code>code</code></pre></li></ul>");
+    }
+
+    #[test]
+    fn enter_before_the_opening_fence_in_a_toolbar_block_should_keep_the_fence_in_it() {
+        for (format, open) in
+            [(Format::Quote, "<blockquote>"), (Format::BulletList, "<ul>"), (Format::NumberedList, "<ol>")]
+        {
+            let mut c = typed_in_fence(formatted("```rust", &[(0..0, format)]), &["let n = 1;"]);
+            c.edit.set_selection(0, 0);
+            c.new_code_line();
+            let html = html_sent(c);
+            assert!(html.starts_with(open), "{html}");
+            assert!(html.contains("<pre><code class=\"language-rust\">let n = 1;</code></pre>"), "{html}");
+            assert!(!html.contains("```"), "{html}");
+        }
     }
 
     fn composer_at_end(mut c: Composer) -> Composer {

@@ -4864,6 +4864,21 @@ fn pasted_markdown_should_go_in_as_written() {
 }
 
 #[test]
+fn copied_inline_code_should_paste_as_code() {
+    let (mut s, _) = state();
+    let html = "<code>__init__</code>";
+    let content = rune::clipboard::ClipboardContent::new("__init__").with_html(html);
+    assert!(!s.paste_into_composer(ComposerTarget::Room, &content), "the editor pastes the code");
+    s.composer.edit.paste_html(html, "__init__");
+    let (_, sent) = s.composer.take_outgoing(crate::state::Emoticons::AsEmoji);
+    let html = match sent.as_slice() {
+        [Outgoing::Text { html, .. }] => html.clone().unwrap_or_default(),
+        _ => String::new(),
+    };
+    assert_eq!(html, "<p><code>__init__</code></p>");
+}
+
+#[test]
 fn an_address_pasted_in_a_code_block_should_paste_as_text() {
     let (mut s, _) = state();
     s.composer.format(crate::state::Format::CodeBlock);

@@ -49,11 +49,17 @@ pub fn has_escapes(text: &str) -> bool {
     if !text.contains(['\\', '&']) {
         return false;
     }
+    // Read as sent (a `<div>` line above holds no escape); the backslashes put before typed
+    // HTML aren't the writer's.
+    let (typed, put) = as_sent(text);
+    let text = &*typed;
     // An escaped character's words start right after a backslash no other words hold.
     let mut written = 0;
     Parser::new_ext(text, OPTIONS).into_offset_iter().any(|(event, range)| {
         let Event::Text(words) = event else { return false };
-        let escaped = range.start > written && text[..range.start].ends_with('\\');
+        let escaped = range.start > written
+            && text[..range.start].ends_with('\\')
+            && put.binary_search(&(range.start - 1)).is_err();
         written = range.end;
         escaped || text.get(range) != Some(&*words)
     })
@@ -1003,6 +1009,12 @@ mod tests {
         let text = "<div>\nhttps://x.org/__a__";
         let at = text.find("__").unwrap_or_default();
         assert_eq!(super::address_escapes(text), [at, at + 1, at + 3, at + 4]);
+    }
+
+    #[test]
+    fn an_escape_below_a_typed_html_line_should_count() {
+        assert!(super::has_escapes("<div>\n\\*literal\\*"));
+        assert!(!super::has_escapes("<alice> hi \\o/"));
     }
 
     #[test]
