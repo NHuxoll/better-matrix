@@ -68,7 +68,7 @@ fn convert(html: &str, hold: bool) -> Option<String> {
         }
         let pill = attribute(tag, "data-mx-spoiler").is_some() || attribute(tag, "data-mx-maths").is_some();
         if hold && pill && !closing {
-            writer.hold();
+            writer.hold()?;
             rest = super::element_text(rest, &name).1;
         } else if closing {
             writer.close(&name);
@@ -229,13 +229,18 @@ impl Writer {
         self.written.push(words, style);
     }
 
-    /// Writes the next [`held`] placeholder.
-    fn hold(&mut self) {
+    /// Writes the next [`held`] placeholder; `None` in a link or code, whose words Markdown
+    /// keeps as words.
+    fn hold(&mut self) -> Option<()> {
+        if self.links.iter().any(Option::is_some) || self.code.is_some() || self.pre.is_some() {
+            return None;
+        }
         self.words_start();
         let mark = held(self.held);
         self.held += 1;
         self.note(&mark, 0);
         self.buffer().push_str(&mark);
+        Some(())
     }
 
     /// Words, as HTML shows them: runs of white space as one space, none at a line's start.
@@ -751,6 +756,14 @@ mod tests {
 
     fn md(html: &str) -> String {
         to_markdown(html).unwrap_or_else(|| "<none>".to_owned())
+    }
+
+    #[test]
+    fn a_spoiler_in_a_link_or_code_should_not_be_held_for_editing() {
+        let linked = "<p><a href=\"https://x.org/\"><span data-mx-spoiler>secret</span></a></p>";
+        assert_eq!(super::to_editable_markdown(linked), None);
+        assert_eq!(super::to_editable_markdown("<p><code><span data-mx-spoiler>s</span></code></p>"), None);
+        assert!(super::to_editable_markdown("<p><span data-mx-spoiler>s</span></p>").is_some());
     }
 
     #[test]

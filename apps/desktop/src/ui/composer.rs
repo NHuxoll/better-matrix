@@ -58,7 +58,7 @@ pub fn composer(s: &State, target: ComposerTarget, placeholder: &str, p: &Palett
             match key.key {
                 // Inside a Markdown code fence, Enter goes on to the next line of code.
                 Key::Enter if !key.mods.shift && c.in_code_fence() => {
-                    s.composer_mut(target).edit.insert("\n");
+                    s.composer_mut(target).new_code_line();
                     true
                 }
                 Key::Enter if !key.mods.shift && c.enter_sends() => {

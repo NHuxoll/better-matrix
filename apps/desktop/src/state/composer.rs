@@ -1455,6 +1455,15 @@ impl Composer {
         in_code_fence(&self.edit)
     }
 
+    /// Enter inside a Markdown code fence: the next line of code, in the quote its line is in.
+    pub fn new_code_line(&mut self) {
+        let block = self.edit.active_block();
+        self.edit.insert("\n");
+        if block == Block::Quote {
+            self.edit.set_block(Block::Quote);
+        }
+    }
+
     /// The field's plain body as typed: what `/plain` sends.
     pub fn typed_body(&self, emoticons: Emoticons) -> String {
         body_of(&with_emoji(&self.edit, emoticons))
@@ -1925,6 +1934,24 @@ let x = 1;</code></pre><p>done</p>"#;
     }
 
     #[test]
+    fn enter_in_a_fence_in_a_toolbar_quote_should_keep_the_code_in_the_quote() {
+        let mut c = formatted("```", &[(0..0, Format::Quote)]);
+        let end = c.edit.text.len();
+        c.edit.set_selection(end, end);
+        for line in ["let a = 1;", "let b = 2;"] {
+            assert!(c.in_code_fence());
+            c.new_code_line();
+            c.edit.insert(line);
+        }
+        assert!(c.in_code_fence());
+        c.new_code_line();
+        c.edit.insert("```");
+        assert!(c.enter_sends());
+        let Outgoing::Text { html, .. } = sent(c) else { panic!("expected text") };
+        assert_eq!(html.as_deref(), Some("<blockquote><pre><code>let a = 1;\nlet b = 2;</code></pre></blockquote>"));
+    }
+
+    #[test]
     fn a_fence_after_typed_html_should_hold_enter() {
         assert!(!composer("<div>\n```\ncode").enter_sends());
     }
@@ -2049,6 +2076,14 @@ let x = 1;</code></pre><p>done</p>"#;
             c.format(*format);
         }
         c
+    }
+
+    #[test]
+    fn toolbar_formatting_in_a_fence_after_typed_html_should_stay_out_of_the_code() {
+        let text = "<div>\n```\ncode\n```";
+        let at = text.find("code").unwrap_or_default();
+        let html = html_sent(formatted(text, &[(at..at + 4, Format::Bold)]));
+        assert!(html.contains("<pre><code>code</code></pre>"), "{html}");
     }
 
     #[test]
@@ -2379,6 +2414,19 @@ let x = 1;</code></pre><p>done</p>"#;
         let html = c.take_edit(Emoticons::AsEmoji).and_then(|edit| edit.html).unwrap_or_default();
         assert!(html.contains("__init__") && !html.contains("<strong>"), "{html}");
         assert!(html.contains("data-mx-spoiler") && html.contains("ending"), "{html}");
+    }
+
+    #[test]
+    fn editing_a_message_with_a_spoiler_in_a_link_should_keep_both() {
+        let html = "<h1>Title</h1><p><a href=\"https://example.com\"><span data-mx-spoiler>secret</span></a></p>";
+        let mut c = Composer::default();
+        c.start_edit(target(), "# Title\n\n[Spoiler](https://example.com)", Some(html));
+        let end = c.edit.text.find("Title").unwrap_or_default() + 5;
+        c.edit.set_selection(end, end);
+        c.edit.insert("s");
+        let html = c.take_edit(Emoticons::AsEmoji).and_then(|edit| edit.html).unwrap_or_default();
+        assert!(html.contains("data-mx-spoiler"), "{html}");
+        assert!(html.contains("secret"), "{html}");
     }
 
     #[test]

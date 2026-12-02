@@ -224,8 +224,11 @@ pub fn fences(text: &str) -> Vec<Fence> {
                 let first = line_of(block.start);
                 let last = first + source.matches('\n').count();
                 let last_start = block.start + source.rfind('\n').map_or(0, |at| at + 1);
-                // Its last line closes it unless it's code (a fence indented into the code).
-                let close = match last > first && code <= last_start {
+                // Its last line closes it when it's a fence, not code (a fence indented into the
+                // code) nor a blank line it runs out on.
+                let mark = source.trim_start().chars().next().unwrap_or('`');
+                let fenced = text[last_start..block.start + source.len()].contains(mark);
+                let close = match last > first && code <= last_start && fenced {
                     true => Some(last),
                     false if text[block.end..].trim().is_empty() => None,
                     false => Some(last + 1),
@@ -370,9 +373,10 @@ fn markup_as_typed(text: &str, images: bool) -> std::borrow::Cow<'_, str> {
     }
     let mut text = std::borrow::Cow::Borrowed(text);
     // Each pass escapes what starts markup: what an HTML block held reads as Markdown once its
-    // opening tag is escaped, and may hold more (its code keeps its `<`).
-    for _ in 0..16 {
-        let edits = markup_edits(&text, images);
+    // tags are escaped, and may hold more (its code keeps its `<`). Past the last pass, every
+    // `<` of what's still markup is escaped, code or not.
+    for pass in 0..=16 {
+        let edits = markup_edits(&text, images, pass == 16);
         if edits.is_empty() {
             break;
         }
@@ -392,39 +396,82 @@ fn markup_as_typed(text: &str, images: bool) -> std::borrow::Cow<'_, str> {
     text
 }
 
-/// One pass of [`markup_as_typed`]: what to write in place of each stretch, in order.
-fn markup_edits(text: &str, images: bool) -> Vec<(Range<usize>, String)> {
+/// One pass of [`markup_as_typed`]: what to write in place of each stretch, in order. An HTML
+/// block's tag lines are escaped up to its first blank line or fence, which may start code once
+/// the block reads as Markdown; with `all`, every `<` of its markup is.
+fn markup_edits(text: &str, images: bool, all: bool) -> Vec<(Range<usize>, String)> {
     let mut edits = Vec::new();
     let escape = |at: usize| (at..at, "\\".to_owned());
     let mut links = 0usize;
-    // An image in a link being read: its source, and where its words end so far.
-    let mut image: Option<(Range<usize>, usize)> = None;
+    // The HTML block being read: whether its opening `<` is escaped, and whether a line has
+    // held back the lines after it.
+    let mut block: Option<(bool, bool)> = None;
+    // An image in a link being read: its source, and its words so far, as literal Markdown.
+    let mut image: Option<(Range<usize>, String)> = None;
     for (event, range) in Parser::new_ext(text, OPTIONS).into_offset_iter() {
         match event {
-            Event::Start(Tag::HtmlBlock) => {
-                edits.extend(text[range.clone()].find('<').map(|at| escape(range.start + at)))
+            Event::Text(words) | Event::Code(words) if image.is_some() => {
+                if let Some((_, written)) = &mut image {
+                    for c in words.chars() {
+                        if c.is_ascii_punctuation() {
+                            written.push('\\');
+                        }
+                        written.push(c);
+                    }
+                }
+            }
+            Event::Start(Tag::HtmlBlock) => block = Some((false, false)),
+            Event::End(TagEnd::HtmlBlock) => block = None,
+            Event::Html(_) | Event::InlineHtml(_) if all => {
+                edits.extend(text[range.clone()].match_indices('<').map(|(at, _)| escape(range.start + at)))
+            }
+            Event::Html(_) => {
+                let Some((opened, held)) = &mut block else { continue };
+                let mut at = range.start;
+                for line in text[range.clone()].split_inclusive('\n') {
+                    let tag = line.trim_start();
+                    let indent = line.len() - tag.len();
+                    if !*opened {
+                        edits.extend(line.find('<').map(|offset| escape(at + offset)));
+                        *opened = true;
+                    } else if tag.is_empty() || tag.starts_with("```") || tag.starts_with("~~~") {
+                        *held = true;
+                    } else if !*held && indent <= 3 && opens_tag(tag) {
+                        edits.push(escape(at + indent));
+                    }
+                    at += line.len();
+                }
             }
             Event::InlineHtml(_) => edits.push(escape(range.start)),
             Event::Start(Tag::Link { .. }) => links += 1,
             Event::End(TagEnd::Link) => links = links.saturating_sub(1),
             // An image shows as the link it's sent as: pictures aren't fetched from anywhere. In
             // a link, it's its words, as links don't nest.
-            Event::Start(Tag::Image { .. }) if images && links > 0 => image = Some((range.clone(), range.start + 2)),
+            Event::Start(Tag::Image { .. }) if images && links > 0 => image = Some((range.clone(), String::new())),
             Event::Start(Tag::Image { .. }) if images => edits.push(escape(range.start)),
             Event::End(TagEnd::Image) => {
                 if let Some((source, words)) = image.take() {
-                    edits.push((source.clone(), text[source.start + 2..words].to_owned()));
+                    edits.push((source, words));
                 }
             }
-            _ => {
-                if let Some((_, words)) = &mut image {
-                    *words = range.end;
-                }
-            }
+            _ => {}
         }
     }
     edits.sort_by_key(|(range, _)| range.start);
     edits
+}
+
+/// Whether `line` starts with what reads as an HTML tag, a comment or a declaration (`<li>`,
+/// `</div>`, `<!--`), not an address in angle brackets (`<https://x.org>`).
+fn opens_tag(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix('<') else { return false };
+    if rest.starts_with(['!', '?']) {
+        return true;
+    }
+    let name = rest.strip_prefix('/').unwrap_or(rest);
+    let length = name.find(|c: char| !c.is_ascii_alphanumeric() && c != '-').unwrap_or(name.len());
+    name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name[length..].chars().next().is_none_or(|c| c.is_whitespace() || c == '>' || c == '/')
 }
 
 /// How a stretch of Markdown source looks while it is written ([`styles`]).
@@ -478,6 +525,28 @@ pub struct Styled {
 /// );
 /// ```
 pub fn styles(text: &str) -> Vec<Styled> {
+    // Raw HTML reads as typed, as it's sent: what follows a `<div>` line is Markdown. Read as
+    // the send path reads it, and map back past the backslashes it puts before markup.
+    let std::borrow::Cow::Owned(typed) = markup_as_typed(text, false) else { return typed_styles(text) };
+    let mut put = Vec::new();
+    let mut written = text.chars().peekable();
+    for (at, c) in typed.char_indices() {
+        if written.peek() == Some(&c) {
+            written.next();
+        } else {
+            put.push(at);
+        }
+    }
+    let at = |offset: usize| offset - put.partition_point(|backslash| *backslash < offset);
+    typed_styles(&typed)
+        .into_iter()
+        .map(|styled| Styled { range: at(styled.range.start)..at(styled.range.end), style: styled.style })
+        .filter(|styled| !styled.range.is_empty())
+        .collect()
+}
+
+/// [`styles`] of text whose raw HTML is escaped already.
+fn typed_styles(text: &str) -> Vec<Styled> {
     let mut styled = Vec::new();
     // What shows as written, and the elements whose syntax around it is markers.
     let mut words: Vec<Range<usize>> = Vec::new();
@@ -866,6 +935,30 @@ mod tests {
     }
 
     #[test]
+    fn a_linked_images_words_should_stay_words() {
+        assert_eq!(
+            html_as_typed("[![<https://x.org/foo>](https://x.org/i)](https://x.org/)"),
+            "[https\\:\\/\\/x\\.org\\/foo](https://x.org/)"
+        );
+    }
+
+    #[test]
+    fn a_long_typed_html_list_should_go_as_typed() {
+        let text = format!("<ul>\n{}</ul>", "<li>item</li>\n".repeat(20));
+        let html = super::html(&text);
+        assert_eq!(html.matches("&lt;li&gt;").count(), 20, "{html}");
+        assert!(!html.contains("<li"), "{html}");
+        let typed = html_as_typed(&text);
+        assert_eq!(typed.matches("\\<").count(), typed.matches('<').count(), "{typed}");
+    }
+
+    #[test]
+    fn code_in_a_typed_html_block_should_keep_its_tags() {
+        let html = super::html("<div>\n```\n<b>\n```\n</div>");
+        assert_eq!(html, "<p>&lt;div&gt;</p><pre><code>&lt;b&gt;</code></pre><p>&lt;/div&gt;</p>");
+    }
+
+    #[test]
     fn a_link_inside_a_link_should_go_as_its_words() {
         assert_eq!(
             to_html("[a <https://x.org> b](https://y.org)").as_deref(),
@@ -885,6 +978,14 @@ mod tests {
     fn a_fence_indented_into_the_code_should_not_close_it() {
         assert_eq!(super::fences("```\nx\n    ```"), [super::Fence { open: 0, close: None }]);
         assert_eq!(super::fences("- ```\n  x\n  ```"), [super::Fence { open: 0, close: Some(2) }]);
+    }
+
+    #[test]
+    fn a_blank_last_line_should_not_close_a_fence() {
+        for text in ["```\ncode\n   ", "```\n   ", "> ```\n> x\n> ", "> ```\n> x\n>", "- ```\n  x\n  "] {
+            assert_eq!(super::fences(text), [super::Fence { open: 0, close: None }], "{text:?}");
+        }
+        assert_eq!(super::fences("> ~~~\n> x\n> ~~~"), [super::Fence { open: 0, close: Some(2) }]);
     }
 
     #[test]
@@ -930,6 +1031,13 @@ mod tests {
     #[test]
     fn a_table_should_count_as_markdown() {
         assert!(is_formatted("| a | b |\n|---|---|\n| 1 | 2 |"));
+    }
+
+    #[test]
+    fn markdown_after_a_typed_html_line_should_be_styled_as_sent() {
+        assert_eq!(styled("<div>\n**bold**", Style::Strong), ["**bold**"]);
+        assert_eq!(styled("<sigh>\n```\n<b>\n```", Style::CodeBlock), ["```\n<b>\n```"]);
+        assert_eq!(styled("a <b>**x**</b>", Style::Marker), ["**", "**"]);
     }
 
     #[test]

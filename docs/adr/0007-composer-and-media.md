@@ -41,8 +41,10 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     wrapped by hand the way Markdown files are. Text without formatting goes plain.
     Code fences are Markdown's: the lines inside go as typed (toolbar marks there don't apply),
     blank lines at a fence's edges go (HTML readers drop a code block's first line break), a
-    fence still open runs to the end, and `/plain` sends everything as typed, with its words
-    escaped as HTML so no client, this one included, reads Markdown in them.
+    fence still open runs to the end (a blank last line doesn't close it), and `/plain` sends
+    everything as typed, with its words escaped as HTML so no client, this one included, reads
+    Markdown in them. Typed HTML's tags are escaped a pass at a time, so code an HTML block held
+    keeps its `<`; past 16 passes, every `<` still read as markup is escaped.
   - What one send carries goes in order: the words, then each attachment. Each is its own
     `Command::Send`, so the engine runs a room's sends one after another in the order they came
     (`Running::sends`). The SDK sends an attachment straight to the server, past the room's send
@@ -53,14 +55,14 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
   - Between an opening fence and its closing one Enter starts a new line instead of sending,
     nothing is suggested, and a paste goes as plain text (a copied code block would carry on past
     the closing fence), so a block is typed as in other chat apps; the caret stays in view as the
-    composer adds lines. A slash command's name isn't part of its line, so `/plain ```` opens a
-    fence for Enter like any other.
+    composer adds lines; in a toolbar quote the new line stays in the quote. A slash command's
+    name isn't part of its line, so `/plain ```` opens a fence for Enter like any other.
   - **Editing** a message puts back what was typed: its body, with the HTML's pills, when the
     field rebuilt from it gives the same HTML again, as the SDK's sanitiser writes both out
     (`composer::typed_field`, `html::same`; a pill's words inside an address aren't the pill);
     else a message holding what a field can't (a table, a heading) as its Markdown
-    (`html::to_editable_markdown`: spoilers and formulas held as placeholders), every pill put
-    back, as is HTML whose words
+    (`html::to_editable_markdown`: spoilers and formulas held as placeholders, none in a link or
+    code, where Markdown keeps only words), every pill put back, as is HTML whose words
     Markdown would read as formatting (a `/plain` message's stars), and otherwise (a message from another
     client, or one sent before Markdown) the HTML in the field as rich text, each
     code block with a language, and each right beside another block, as the fence it came from,
@@ -76,7 +78,9 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     fenced and indented code in the monospace face on a tint. Tables stay as typed (no preview).
     Fences of backticks or tildes hold Enter alike, found as Markdown reads them
     (`markdown::fences`): in a quote or list item, typed or the toolbar's, and after typed HTML
-    too. A reference's definition is syntax, which the toolbar's formatting keeps out of.
+    too. The preview reads the text as it's sent (`markdown::styles`: typed HTML escaped), so
+    what follows a `<div>` line previews, and the toolbar keeps out of code, as it's sent. A
+    reference's definition is syntax, which the toolbar's formatting keeps out of.
   - **The timeline draws messages with rune-kit's Markdown renderer**, the app's own and every other
     client's: a message's Markdown is its body when it came without HTML but with Markdown in it
     (its raw HTML escaped to show as typed, `markdown::html_as_typed`), else its HTML read back as
@@ -90,8 +94,8 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     (`<b>Note:</b>text`, which Markdown's emphasis can't hug). Lists in a row alternate their
     markers (`-`/`*`, `.`/`)`) so Markdown keeps them apart. A body without HTML draws as Markdown
     only when it uses Markdown, its addresses as typed; plain words with a link keep the classic
-    layout. A link opens only to a web or mail address or a permalink, never the app's own scheme (a
-    spoiler's), which a sender could write to uncover one. Line breaks stay line breaks; links open
+    layout. A link opens only to a web or mail address (`<ada@x.org>` too) or a permalink, never the
+    app's own scheme (a spoiler's), which a sender could write to uncover one. Line breaks stay line breaks; links open
     as the app opens them. Received HTML is also parsed once on arrival with `TextEdit::from_html`
     (a sanitising parser) for what reads the message's words (previews, notifications, quotes,
     search, the classic layout). Every bare web address in a message, plain or formatted, becomes a

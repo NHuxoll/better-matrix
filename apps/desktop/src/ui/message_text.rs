@@ -207,8 +207,8 @@ fn markdown(key: &str, source: &str, edit: &TextEdit, look: Look<'_>, color: Col
         // Only addresses a link may lead to: never the app's own (a spoiler's), which a sender
         // could otherwise write to uncover a spoiler for the reader.
         .on_link_tx(|s: &mut State, url, tx| {
-            if openable(url) {
-                s.open_link(url, tx);
+            if let Some(url) = link_target(url) {
+                s.open_link(&url, tx);
             }
         })
         .link_style(move |url| mention_look(url, &me, &palette))
@@ -344,6 +344,15 @@ fn mention_look(url: &str, me: &str, p: &Palette) -> Option<(Span, rune::LinkPai
 }
 
 /// Whether a link in a message may be opened: a web or mail address, or a permalink.
+/// Where a link leads, if it may lead anywhere ([`openable`]): an email address in angle
+/// brackets (`<ada@x.org>`) reaches the link as the bare address.
+fn link_target(url: &str) -> Option<std::borrow::Cow<'_, str>> {
+    if !url.contains(':') && url.contains('@') {
+        return Some(format!("mailto:{url}").into());
+    }
+    openable(url).then_some(url.into())
+}
+
 fn openable(url: &str) -> bool {
     let scheme = url.split_once(':').map(|(scheme, _)| scheme.to_ascii_lowercase());
     matches!(scheme.as_deref(), Some("http" | "https" | "mailto")) || matrix_core::Permalink::is_permalink(url)
@@ -832,6 +841,13 @@ mod tests {
     fn a_link_in_a_message_should_open_only_web_mail_and_matrix_addresses() {
         assert!(openable("https://x.org") && openable("mailto:a@x.org") && openable("matrix:u/bob:x.org"));
         assert!(!openable("better-matrix:spoiler/$e/0") && !openable("file:///etc/passwd"));
+    }
+
+    #[test]
+    fn an_email_address_in_angle_brackets_should_open_as_mail() {
+        assert_eq!(link_target("ada@x.org").as_deref(), Some("mailto:ada@x.org"));
+        assert_eq!(link_target("https://x.org/@ada").as_deref(), Some("https://x.org/@ada"));
+        assert_eq!(link_target("better-matrix:spoiler/$e/0"), None);
     }
 
     #[test]
