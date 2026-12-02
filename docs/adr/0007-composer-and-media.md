@@ -91,8 +91,11 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
   - **Pasting** text that is Markdown (`markdown::is_formatted`) puts it in as written (line
     breaks folded to `\n`); when its HTML holds the same words with formatting besides (a draft
     copied from a composer: toolbar bold beside typed `**`), that formatting goes over the text
-    as written, matched character for character past the blank space HTML collapses
-    (`Composer::paste_with_formatting`; never another app's styled HTML). It isn't the HTML an
+    as written, matched character for character past the blank space HTML collapses, links and
+    inline code too, its blocks line by line (each on the line holding its first character when a
+    `<br>` went missing); its first block takes over a line only where the paste starts it, as a
+    rich paste does (`Composer::paste_with_formatting`; never HTML with `style=` in a tag). It
+    isn't the HTML an
     editor or page puts beside it: that would lose what a
     field can't hold (a table).
     A paste holding the app's own pills, or into a code block, pastes as before, as does one

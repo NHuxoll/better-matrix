@@ -1153,6 +1153,53 @@ fn with_pills(
     Some(field)
 }
 
+/// Whether `html` styles an element (another app's copy), not merely mentions `style=` in words.
+fn styled(html: &str) -> bool {
+    html.to_ascii_lowercase()
+        .split('<')
+        .skip(1)
+        .any(|tag| tag.split('>').next().is_some_and(|inside| inside.contains("style=")))
+}
+
+/// Each line of `text` with the block (and soft break) its `field` copy gives it: line for line
+/// when the line counts match, else each field line on the text line holding its first shown
+/// character, and a blank line between two placed ones going on in the block before it.
+fn placed_blocks(
+    field: &TextEdit,
+    text: &str,
+    theirs: &[(usize, usize, char)],
+    ours: &[(usize, usize, char)],
+) -> Vec<Option<(Block, bool)>> {
+    let lines = field.paragraphs();
+    let starts: Vec<usize> = std::iter::once(0).chain(text.match_indices('\n').map(|(at, _)| at + 1)).collect();
+    if lines.len() == starts.len() {
+        return lines.iter().map(|line| Some((line.block, line.soft_break))).collect();
+    }
+    let mut placed = vec![None; starts.len()];
+    for line in &lines {
+        let shown = theirs.partition_point(|shown| shown.0 < line.range.start);
+        if theirs.get(shown).is_some_and(|shown| shown.0 < line.range.end)
+            && let Some(ours) = ours.get(shown)
+        {
+            let at = starts.partition_point(|start| *start <= ours.0).saturating_sub(1);
+            if let Some(slot) = placed.get_mut(at) {
+                *slot = Some((line.block, line.soft_break));
+            }
+        }
+    }
+    let mut before = None;
+    for at in 0..placed.len() {
+        match placed[at] {
+            Some((block, _)) => before = Some(block),
+            None if placed[at..].iter().any(Option::is_some) => {
+                placed[at] = before.map(|block| (block, true));
+            }
+            None => {}
+        }
+    }
+    placed
+}
+
 /// Whether `html` holds what a field can't (a table, a heading, a rule), which editing keeps
 /// as Markdown.
 pub(super) fn holds_markdown_only(html: &str) -> bool {
@@ -1811,10 +1858,13 @@ impl Composer {
     /// A paste of Markdown `text` whose `html` holds its words with formatting besides (a draft
     /// copied from a composer: toolbar bold beside typed `**`): the text goes in as written and
     /// the HTML's formatting over it, its marks matched character for character past the blank
-    /// space HTML collapses, its blocks line for line; one step to undo. `false`, pasting
-    /// nothing, when the HTML holds other words, no formatting, or another app's styles.
+    /// space HTML collapses, its blocks line by line (each HTML line on the line holding its
+    /// first character when a `<br>` went missing); one step to undo. As a rich paste, a
+    /// fragment's first block takes over the line only where the paste starts it (a lone line
+    /// only into an empty one). `false`, pasting nothing, when the HTML holds other words, no
+    /// formatting, or another app's styles.
     pub fn paste_with_formatting(&mut self, text: &str, html: &str) -> bool {
-        if html.contains("style=") {
+        if styled(html) {
             return false;
         }
         let field = TextEdit::from_html(html);
@@ -1829,13 +1879,21 @@ impl Composer {
         }
         let marks: Vec<&rune::MarkRange> =
             field.marks().iter().filter(|mark| !matches!(mark.mark, Mark::Pill(_))).collect();
-        let lines = field.paragraphs();
-        let blocks = lines.len() == text.split('\n').count() && lines.iter().any(|line| line.block != Block::Paragraph);
+        let mut placed = placed_blocks(&field, &text, &theirs, &ours);
+        let (start, end) = (self.edit.anchor.min(self.edit.focus), self.edit.anchor.max(self.edit.focus));
+        let first = self.edit.line_of_byte(start);
+        let paragraphs = self.edit.paragraphs();
+        let (line, last) = (paragraphs.get(first), paragraphs.get(self.edit.line_of_byte(end)));
+        let before = line.is_none_or(|line| line.range.start == start);
+        let after = last.is_none_or(|last| last.range.end == end);
+        let into = line.map_or(Block::Paragraph, |line| line.block);
+        if into != Block::Paragraph || !before || (placed.len() == 1 && !after) {
+            placed[0] = None;
+        }
+        let blocks = placed.iter().flatten().any(|(block, _)| *block != Block::Paragraph);
         if marks.is_empty() && !blocks {
             return false;
         }
-        let start = self.edit.anchor.min(self.edit.focus);
-        let first = self.edit.line_of_byte(start);
         self.edit.undo_group(|edit| {
             edit.paste(&text);
             let mapped = marks.iter().filter_map(|mark| {
@@ -1850,11 +1908,12 @@ impl Composer {
             if blocks {
                 let mut kept = edit.blocks().to_vec();
                 let mut soft = edit.soft_breaks().to_vec();
-                for (at, line) in lines.iter().enumerate() {
+                for (at, (block, soft_break)) in placed.iter().enumerate().filter_map(|(at, line)| Some((at, (*line)?)))
+                {
                     if let Some(slot) = kept.get_mut(first + at) {
-                        *slot = line.block;
+                        *slot = block;
                     }
-                    if line.soft_break {
+                    if soft_break {
                         soft.push((first + at) as u32);
                     }
                 }

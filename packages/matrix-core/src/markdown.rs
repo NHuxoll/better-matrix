@@ -250,16 +250,11 @@ pub fn fences(text: &str) -> Vec<Fence> {
                 // and so the fence's.
                 let rest = &text[block.start + source.len()..];
                 let quotes = containers.iter().filter(|quote| **quote).count();
-                // Four columns in, a `>` is code, not a quote's.
-                let in_quotes = |line: &str| {
-                    line.len() - line.trim_start().len() < 4
-                        && line.trim_start().starts_with('>')
-                        && line.matches('>').count() >= quotes
-                        && line.trim_matches(|c: char| c == '>' || c.is_whitespace()).is_empty()
-                };
                 let runs_on = match quotes {
                     0 => rest.trim().is_empty(),
-                    _ => rest.strip_prefix('\n').is_none_or(|rest| rest.split('\n').all(in_quotes)),
+                    _ => rest
+                        .strip_prefix('\n')
+                        .is_none_or(|rest| rest.split('\n').all(|line| quoted_blank(line, quotes))),
                 };
                 let close = match last > first && code <= last_start && fenced {
                     true => Some(last),
@@ -272,6 +267,20 @@ pub fn fences(text: &str) -> Vec<Fence> {
         }
     }
     fences
+}
+
+/// Whether `line` holds only the markers of `quotes` nested quotes, each read as pulldown reads
+/// a quote's next line: at most three spaces in (a tab counting as one), `>` and one space.
+fn quoted_blank(line: &str, quotes: usize) -> bool {
+    let mut rest = line;
+    for _ in 0..quotes {
+        let lead = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+        match rest[lead..].strip_prefix('>') {
+            Some(after) if lead < 4 => rest = after.strip_prefix(' ').unwrap_or(after),
+            _ => return false,
+        }
+    }
+    rest.trim().is_empty()
 }
 
 /// A fence's language as renderers read it: its first word, lowercase (`rust,ignore` is `rust`).
@@ -933,8 +942,19 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_before_a_quotes_marker_should_keep_its_fence_open() {
+        assert_eq!(super::fences("> ```\n> x\n\t> "), [super::Fence { open: 0, close: None }]);
+    }
+
+    #[test]
     fn a_last_line_without_its_quotes_should_be_past_a_quoted_fence() {
-        for text in ["> ```\n> x\n", "> > ```\n> > x\n> ", "> - ```\n>   x\n\n", "> ```\n> x\n    > "] {
+        for text in [
+            "> ```\n> x\n",
+            "> > ```\n> > x\n> ",
+            "> - ```\n>   x\n\n",
+            "> ```\n> x\n    > ",
+            "> > ```\n> > x\n>     >",
+        ] {
             assert_eq!(super::fences(text), [super::Fence { open: 0, close: Some(2) }], "{text:?}");
         }
     }

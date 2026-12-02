@@ -6053,18 +6053,17 @@ impl State {
         let rich =
             |tag: &str| html.as_deref().is_some_and(|html| html.contains(tag) && !composer::holds_markdown_only(html));
         let (code, linked) = (rich("<code"), rich("<a "));
+        let markdown = !pills
+            && composer.edit.active_block() != rune::Block::Code
+            && matrix_core::markdown::is_formatted(content.text());
+        // A draft copied from a composer keeps its toolbar formatting (links and code too)
+        // beside its Markdown.
+        if markdown && content.html().is_some_and(|html| composer.paste_with_formatting(content.text(), html)) {
+            return true;
+        }
         // Markdown pastes as it is written, as the composer writes Markdown (ADR 0007): the HTML
         // an editor or page puts beside it would lose what a field can't hold (a table, say).
-        if !pills
-            && !code
-            && !linked
-            && composer.edit.active_block() != rune::Block::Code
-            && matrix_core::markdown::is_formatted(content.text())
-        {
-            // A draft copied from a composer keeps its toolbar formatting beside its Markdown.
-            if content.html().is_some_and(|html| composer.paste_with_formatting(content.text(), html)) {
-                return true;
-            }
+        if markdown && !code && !linked {
             composer.edit.paste(content.text());
             return true;
         }
