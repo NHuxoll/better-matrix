@@ -1153,9 +1153,10 @@ fn with_pills(
     Some(field)
 }
 
-/// Pastes `text` holding none of the formatting it replaces: a link selected and pasted over
-/// would spread over it, making its Markdown the link's words.
-fn paste_bare(edit: &mut TextEdit, text: &str) {
+/// Pastes `text` keeping out of a link it replaces: one selected and pasted over would spread
+/// over it, making its Markdown the link's words. Other formatting stays, toolbar code keeping
+/// the words literal.
+fn paste_unlinked(edit: &mut TextEdit, text: &str) {
     let start = edit.anchor.min(edit.focus);
     let kept = edit.text.len() - (edit.anchor.max(edit.focus) - start);
     edit.paste(text);
@@ -1164,7 +1165,11 @@ fn paste_bare(edit: &mut TextEdit, text: &str) {
         .marks()
         .iter()
         .flat_map(|mark| {
-            [mark.start..mark.end.min(pasted.start), mark.start.max(pasted.end)..mark.end]
+            let parts = match mark.mark {
+                Mark::Link(_) => [mark.start..mark.end.min(pasted.start), mark.start.max(pasted.end)..mark.end],
+                _ => [mark.start..mark.end, 0..0],
+            };
+            parts
                 .into_iter()
                 .filter(|range| range.start < range.end)
                 .map(|range| rune::MarkRange::new(range, mark.mark.clone()))
@@ -1176,9 +1181,17 @@ fn paste_bare(edit: &mut TextEdit, text: &str) {
 /// Whether `html` styles an element (another app's copy): a tag with a `style` attribute, not
 /// `style=` in words or in an attribute's value.
 fn styled(html: &str) -> bool {
-    // Whether in a tag, the quote its value is in, and the word so far.
-    let (mut tag, mut quote, mut word) = (false, None, String::new());
-    for c in html.chars().map(|c| c.to_ascii_lowercase()) {
+    // Whether in a tag, the quote its value is in, the word so far and whether blank space ended
+    // it (`style = x`).
+    let (mut tag, mut quote, mut word, mut ended) = (false, None, String::new(), false);
+    // Comments hold no attributes (and maybe a lone quote).
+    let (mut bare, mut rest) = (String::new(), html);
+    while let Some(at) = rest.find("<!--") {
+        bare.push_str(&rest[..at]);
+        rest = rest[at..].find("-->").map_or("", |end| &rest[at + end + 3..]);
+    }
+    bare.push_str(rest);
+    for c in bare.chars().map(|c| c.to_ascii_lowercase()) {
         match (tag, quote) {
             (false, _) => tag = c == '<',
             (true, Some(open)) => {
@@ -1190,12 +1203,19 @@ fn styled(html: &str) -> bool {
                 '"' | '\'' => quote = Some(c),
                 '>' => tag = false,
                 '=' if word == "style" => return true,
-                c if c.is_whitespace() || matches!(c, '/' | '=') => word.clear(),
-                c => word.push(c),
+                '/' | '=' => word.clear(),
+                c if c.is_whitespace() => ended = true,
+                c => {
+                    if std::mem::take(&mut ended) {
+                        word.clear();
+                    }
+                    word.push(c);
+                }
             },
         }
-        if !tag {
+        if !tag || quote.is_some() {
             word.clear();
+            ended = false;
         }
     }
     false
@@ -1909,7 +1929,7 @@ impl Composer {
 
     /// A paste of Markdown `text` as written; one step to undo.
     pub fn paste_markdown(&mut self, text: &str) {
-        self.edit.undo_group(|edit| paste_bare(edit, text));
+        self.edit.undo_group(|edit| paste_unlinked(edit, text));
     }
 
     /// A paste of Markdown `text` whose `html` holds its words with formatting besides (a draft
@@ -1952,7 +1972,7 @@ impl Composer {
             return false;
         }
         self.edit.undo_group(|edit| {
-            paste_bare(edit, &text);
+            paste_unlinked(edit, &text);
             let mapped = marks.iter().filter_map(|mark| {
                 let from = theirs.partition_point(|shown| shown.0 < mark.start);
                 let to = theirs.partition_point(|shown| shown.0 < mark.end);
@@ -2020,6 +2040,9 @@ mod tests {
         assert!(!styled("<a href=\"https://x.org/?style=dark\">x</a>"));
         assert!(!styled("<p>use style=x</p>"));
         assert!(styled("<span title=\"3 > 2\" style=\"font-weight: bold\">x</span>"));
+        assert!(styled("<span style = 'font-style: italic'>x</span>"));
+        assert!(styled("<!-- editor's fragment --><p style='font-weight: bold'>x</p>"));
+        assert!(!styled("<a title=style href=x>x</a>"));
     }
 
     fn composer(text: &str) -> Composer {

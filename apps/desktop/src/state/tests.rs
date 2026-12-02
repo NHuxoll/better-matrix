@@ -9373,3 +9373,20 @@ fn markdown_pasted_over_a_link_should_not_take_on_its_address() {
     };
     assert_eq!(html, "<p>see <strong>today</strong></p>");
 }
+
+#[test]
+fn markdown_pasted_into_toolbar_code_should_stay_code() {
+    let (mut s, _) = state();
+    s.composer.edit.insert("foo()");
+    s.composer.edit.set_selection(0, 5);
+    s.composer.format(crate::state::Format::Code);
+    s.composer.edit.set_selection(3, 3);
+    let content = rune::clipboard::ClipboardContent::new("__init__");
+    assert!(s.paste_into_composer(ComposerTarget::Room, &content));
+    let (_, sent) = s.composer.take_outgoing(crate::state::Emoticons::AsEmoji);
+    let html = match sent.as_slice() {
+        [Outgoing::Text { html, .. }] => html.clone().unwrap_or_default(),
+        _ => String::new(),
+    };
+    assert_eq!(html, "<p><code>foo__init__()</code></p>");
+}

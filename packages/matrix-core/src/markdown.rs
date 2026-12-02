@@ -303,11 +303,12 @@ pub fn html_as_typed(text: &str) -> std::borrow::Cow<'_, str> {
     as_typed(text, true)
 }
 
-/// `text` with its raw HTML, then its bare web addresses, as typed, and with `images`, its
-/// images as links. Markup goes first: an address an HTML block held is Markdown's once the
-/// block is escaped (`<div>` above `https://x.org/__init__`).
-fn as_typed(text: &str, images: bool) -> std::borrow::Cow<'_, str> {
-    let marked = markup_as_typed(text, images);
+/// `text` with its raw HTML, then its bare web addresses, as typed, and when `shown` by the
+/// timeline, its images as links and numbers going on a paragraph as words. Markup goes first:
+/// an address an HTML block held is Markdown's once the block is escaped (`<div>` above
+/// `https://x.org/__init__`).
+fn as_typed(text: &str, shown: bool) -> std::borrow::Cow<'_, str> {
+    let marked = markup_as_typed(text, shown);
     match addresses_as_typed(&marked) {
         std::borrow::Cow::Borrowed(_) => marked,
         std::borrow::Cow::Owned(addressed) => std::borrow::Cow::Owned(addressed),
@@ -444,10 +445,11 @@ fn addresses<'a>(text: &'a str, closes: &'a [(Range<usize>, usize)]) -> impl Ite
     })
 }
 
-/// `text` with its raw HTML escaped, so it shows as typed, and with `images`, its images as
-/// links.
-fn markup_as_typed(text: &str, images: bool) -> std::borrow::Cow<'_, str> {
-    if !text.contains('<') && !(images && text.contains("![")) {
+/// `text` with its raw HTML escaped, so it shows as typed, and when `shown`, its images as links
+/// and the `.` after a number starting a paragraph's line escaped: Markdown reads those as words
+/// (only `1.` opens a list in a paragraph), which the timeline's renderer would number.
+fn markup_as_typed(text: &str, shown: bool) -> std::borrow::Cow<'_, str> {
+    if !text.contains('<') && !shown {
         return std::borrow::Cow::Borrowed(text);
     }
     let mut text = std::borrow::Cow::Borrowed(text);
@@ -455,7 +457,7 @@ fn markup_as_typed(text: &str, images: bool) -> std::borrow::Cow<'_, str> {
     // tags are escaped, and may hold more (its code keeps its `<`). Past the last pass, every
     // `<` of what's still markup is escaped, code or not.
     for pass in 0..=16 {
-        let edits = markup_edits(&text, images, pass == 16);
+        let edits = markup_edits(&text, shown, pass == 16);
         if edits.is_empty() {
             break;
         }
@@ -478,7 +480,7 @@ fn markup_as_typed(text: &str, images: bool) -> std::borrow::Cow<'_, str> {
 /// One pass of [`markup_as_typed`]: what to write in place of each stretch, in order. An HTML
 /// block's tag lines are escaped up to its first blank line or fence, which may start code once
 /// the block reads as Markdown; with `all`, every `<` of its markup is.
-fn markup_edits(text: &str, images: bool, all: bool) -> Vec<(Range<usize>, String)> {
+fn markup_edits(text: &str, shown: bool, all: bool) -> Vec<(Range<usize>, String)> {
     let mut edits = Vec::new();
     let escape = |at: usize| (at..at, "\\".to_owned());
     let mut links = 0usize;
@@ -487,8 +489,22 @@ fn markup_edits(text: &str, images: bool, all: bool) -> Vec<(Range<usize>, Strin
     let mut block: Option<(bool, bool)> = None;
     // An image in a link being read: its source, and its words so far, as literal Markdown.
     let mut image: Option<(Range<usize>, String)> = None;
+    // Whether the event starts a line going on a paragraph.
+    let mut line = false;
     for (event, range) in Parser::new_ext(text, OPTIONS).into_offset_iter() {
+        let starts_line = std::mem::replace(&mut line, matches!(event, Event::SoftBreak | Event::HardBreak));
         match event {
+            Event::Text(_) if shown && starts_line && image.is_none() => {
+                let words = &text[range.clone()];
+                let digits = words.bytes().take_while(u8::is_ascii_digit).count();
+                let rest = &words[digits..];
+                if (1..=9).contains(&digits)
+                    && rest.starts_with('.')
+                    && rest[1..].chars().next().is_none_or(|c| c == ' ' || c == '\t')
+                {
+                    edits.push(escape(range.start + digits));
+                }
+            }
             Event::Text(words) | Event::Code(words) if image.is_some() => {
                 if let Some((_, written)) = &mut image {
                     for c in words.chars() {
@@ -531,11 +547,13 @@ fn markup_edits(text: &str, images: bool, all: bool) -> Vec<(Range<usize>, Strin
             Event::End(TagEnd::Link) => links = links.saturating_sub(1),
             // An image shows as the link it's sent as: pictures aren't fetched from anywhere. In
             // a link, it's its words, as links don't nest.
-            Event::Start(Tag::Image { .. }) if images && links > 0 => image = Some((range.clone(), String::new())),
-            Event::Start(Tag::Image { .. }) if images => {
+            Event::Start(Tag::Image { .. }) if shown && links > 0 => image = Some((range.clone(), String::new())),
+            Event::Start(Tag::Image { .. }) if shown => {
                 // A `!` before it stays one, not the next image's marker once this one's is gone.
-                if text[..range.start].ends_with('!') && !text[..range.start].ends_with("\\!") {
-                    edits.push(escape(range.start - 1));
+                if let Some(before) = text[..range.start].strip_suffix('!')
+                    && (before.len() - before.trim_end_matches('\\').len()) % 2 == 0
+                {
+                    edits.push(escape(before.len()));
                 }
                 edits.push((range.start..range.start + 1, String::new()));
             }
@@ -1063,9 +1081,18 @@ mod tests {
     }
 
     #[test]
-    fn an_exclamation_mark_before_an_image_in_a_plain_body_should_stay() {
-        let text = "wow!![cat](https://img.org/cat)";
+    fn numbers_going_on_a_plain_bodys_paragraph_should_show_as_typed() {
+        let text = "**Termine**\n2. Dezember\n7. Dezember";
+        assert_eq!(html_as_typed(text), "**Termine**\n2\\. Dezember\n7\\. Dezember");
         assert_eq!(super::html(&html_as_typed(text)), super::html(text));
+        assert_eq!(html_as_typed("intro\n1. first\n2. second"), "intro\n1. first\n2. second");
+    }
+
+    #[test]
+    fn an_exclamation_mark_before_an_image_in_a_plain_body_should_stay() {
+        for text in ["wow!![cat](https://img.org/cat)", "wow\\\\!![cat](https://img.org/cat)"] {
+            assert_eq!(super::html(&html_as_typed(text)), super::html(text), "{text}");
+        }
     }
 
     #[test]

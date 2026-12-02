@@ -89,8 +89,8 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     of backticks in its code. An edit counts as unchanged when its field is as it opened (text and
     formatting), so opening a message and sending it as it was sends no edit.
   - **Pasting** text that is Markdown (`markdown::is_formatted`) puts it in as written (line
-    breaks folded to `\n`), without the formatting it replaces (a selected link would make its
-    syntax the link's words); when its HTML holds the same words with formatting besides (a draft
+    breaks folded to `\n`), out of a link it replaces (one selected would make its syntax the
+    link's words; toolbar code around it keeps it literal); when its HTML holds the same words with formatting besides (a draft
     copied from a composer: toolbar bold beside typed `**`), that formatting goes over the text
     as written, matched character for character past the blank space HTML collapses, links and
     inline code too, its blocks line by line (each on the line holding its first character when a
@@ -120,8 +120,9 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     definition is syntax, which the toolbar's formatting keeps out of.
   - **The timeline draws messages with rune-kit's Markdown renderer**, the app's own and every other
     client's: a message's Markdown is its body when it came without HTML but with Markdown in it
-    (its raw HTML escaped to show as typed, its images as the links they're sent as,
-    `markdown::html_as_typed`), else its HTML read back as
+    (its raw HTML escaped to show as typed, its images as the links they're sent as, and a
+    number going on a paragraph's line (`2. Dezember`) as words, which rune-kit would otherwise
+    number as a list, `markdown::html_as_typed`), else its HTML read back as
     Markdown (`matrix_core::html::to_markdown`: mentions as matrix.to links drawn as chips, custom
     emoji as their short code drawn as the picture, tables as pipe tables, code blocks as fences in
     their language, the reply fallback dropped, ☑/☐ list items as tasks, an empty item keeping its

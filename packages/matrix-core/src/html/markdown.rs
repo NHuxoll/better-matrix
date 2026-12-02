@@ -931,6 +931,13 @@ mod tests {
     }
 
     #[test]
+    fn numbers_going_on_a_paragraph_should_stay_words() {
+        let html = crate::markdown::to_html("**Termine**\n2. Dezember\n7. Dezember").unwrap_or_default();
+        let markdown = md(&html);
+        assert!(markdown.contains("2\\. Dezember") && markdown.contains("7\\. Dezember"), "{html} {markdown:?}");
+    }
+
+    #[test]
     fn an_ordered_list_should_keep_its_start() {
         assert_eq!(md("<ol start=\"3\"><li>c</li><li>d</li></ol>"), "3. c\n4. d");
     }

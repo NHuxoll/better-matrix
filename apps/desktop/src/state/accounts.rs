@@ -2193,6 +2193,13 @@ mod tests {
     }
 
     #[test]
+    fn dates_in_a_plain_body_should_show_as_written_not_numbered() {
+        let markdown = rich_body("**Termine**\n2. Dezember\n7. Dezember", None).and_then(|rich| rich.markdown);
+        let blocks = rune_kit::markdown::parse(markdown.as_deref().unwrap_or_default());
+        assert!(!blocks.iter().any(|block| matches!(block, rune_kit::markdown::Block::List { .. })), "{blocks:?}");
+    }
+
+    #[test]
     fn plain_text_without_links_should_stay_plain() {
         assert!(rich_body("hello there", None).is_none());
     }
