@@ -83,7 +83,7 @@ pub use admin::{
 pub use attachments::{AttachmentAction, can_open_attachment};
 pub use call::Call;
 pub use call_layout::{CallLayout, CallTile, Corner, SelfView};
-pub use composer::{Composer, EditTarget, Format, ReplyTarget, VoiceMemo};
+pub use composer::{Composer, EditTarget, Format, ReplyTarget, VoiceMemo, markdown_source};
 pub use edit_history::EditHistory;
 pub use gifs::GifCache;
 pub use link_previews::LinkPreviews;

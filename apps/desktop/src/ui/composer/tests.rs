@@ -314,3 +314,8 @@ fn plain_words_should_preview_unstyled() {
     let preview = preview_of("just words");
     assert!(preview.spans.is_empty() && preview.strikes.is_empty() && preview.lines.is_empty());
 }
+
+#[test]
+fn indented_code_should_preview_on_a_band() {
+    assert!(!preview_of("    let x = 1;").lines.is_empty());
+}

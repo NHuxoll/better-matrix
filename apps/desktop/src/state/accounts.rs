@@ -732,8 +732,8 @@ impl TimelineItem {
 /// plain text without Markdown or links, which shows as plain selectable text.
 pub fn rich_body(plain: &str, html: Option<&str>) -> Option<RichText> {
     use rune::{Mark, MarkRange};
-    let markdown = html.is_none().then(|| matrix_core::markdown::to_html(plain)).flatten();
-    let RichText { mut edit, code, markdown: from_html } = match html.or(markdown.as_deref()) {
+    let typed = html.is_none().then(|| matrix_core::markdown::to_html(plain)).flatten();
+    let RichText { mut edit, code, markdown: from_html } = match html.or(typed.as_deref()) {
         // Mentions, spoilers, maths and custom emoji become pills the view draws.
         Some(html) => RichText::from_html(html),
         None if matrix_core::links::link_ranges(plain).next().is_some()
@@ -743,9 +743,11 @@ pub fn rich_body(plain: &str, html: Option<&str>) -> Option<RichText> {
         }
         None => return None,
     };
+    // A body without HTML draws as Markdown when it is written in it; plain words with a link
+    // show as they are.
     let markdown = match html {
         Some(_) => from_html,
-        None => Some(matrix_core::markdown::html_as_typed(plain).into_owned()),
+        None => typed.is_some().then(|| matrix_core::markdown::html_as_typed(plain).into_owned()),
     };
     let taken = |range: &std::ops::Range<usize>| {
         edit.marks().iter().any(|mark| {
@@ -2185,6 +2187,13 @@ mod tests {
     #[test]
     fn plain_text_without_links_should_stay_plain() {
         assert!(rich_body("hello there", None).is_none());
+    }
+
+    #[test]
+    fn a_plain_body_with_only_a_link_should_show_as_written() {
+        let rich = rich_body("\\\\server\\share AT&amp;T https://x.org/a_b_", None).unwrap_or_default();
+        assert_eq!(rich.markdown, None);
+        assert_eq!(rich.edit.text, "\\\\server\\share AT&amp;T https://x.org/a_b_");
     }
 
     #[test]

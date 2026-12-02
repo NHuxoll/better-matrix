@@ -327,8 +327,6 @@ fn format_look(format: Format) -> (&'static rune::Icon, &'static str) {
     }
 }
 
-/// How a pill looks in the field: a mention in the accent, `@room` in the warning colour, a
-/// spoiler dark, a formula and a custom emoji on the surface.
 /// How the field previews the Markdown in it ([`markdown_preview`]).
 #[derive(Debug, Default)]
 struct Preview {
@@ -346,13 +344,17 @@ fn markdown_preview(edit: &rune::TextEdit, p: &Palette) -> Preview {
     use matrix_core::markdown::Style;
     use rune::{LineFill, Span};
     let mut preview = Preview::default();
-    if !edit.text.contains(['*', '_', '~', '`', '[', '#', '>', '-', '+', '|']) && !edit.text.contains(". ") {
+    // Nothing Markdown reads: no syntax character, numbered item or indented code line.
+    if !edit.text.contains(['*', '_', '~', '`', '[', '#', '>', '-', '+', '|', '<', '=', ')', '\t'])
+        && !edit.text.contains(". ")
+        && !edit.text.contains("    ")
+    {
         return preview;
     }
     let code: Vec<_> =
         edit.paragraphs().into_iter().filter(|line| line.block == rune::Block::Code).map(|line| line.range).collect();
     let mut markers = Vec::new();
-    for styled in matrix_core::markdown::styles(&edit.text) {
+    for styled in matrix_core::markdown::styles(&crate::state::markdown_source(edit)) {
         let range = styled.range;
         if code.iter().any(|line| line.start < range.end && range.start < line.end) {
             continue;
@@ -374,6 +376,7 @@ fn markdown_preview(edit: &rune::TextEdit, p: &Palette) -> Preview {
                 preview.lines.push(LineFill::new(range.start, range.end).bg(p.hover).radius(4.0));
             }
             Style::Marker => markers.push(span.color(p.text_muted)),
+            Style::Table => {}
         }
     }
     // Markers last: their colour wins over the styles they frame.
@@ -391,6 +394,8 @@ fn heading_size(level: u8) -> f32 {
     }
 }
 
+/// How a pill looks in the field: a mention in the accent, `@room` in the warning colour, a
+/// spoiler dark, a formula and a custom emoji on the surface.
 fn pill_look(id: &str, p: &Palette) -> rune::PillStyle {
     let style = rune::PillStyle::new();
     match id {

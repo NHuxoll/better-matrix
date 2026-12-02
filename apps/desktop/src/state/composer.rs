@@ -1,6 +1,7 @@
 //! The message composer: rich text, pending attachments and link entry. Turns into
 //! [`Outgoing`] messages on send.
 
+use std::ops::Range;
 use std::path::PathBuf;
 
 use matrix_core::{AccountId, Outgoing, TimelineKey, Upload};
@@ -172,38 +173,75 @@ impl Default for Composer {
 }
 
 /// A field's text as Matrix HTML, made from its Markdown (ADR 0007): the words are Markdown as
-/// typed, the toolbar's formatting is written as Markdown too ([`markdown_of`]), and each pill
-/// goes as what it stands for ([`matrix_core::html::pill`]). `None` for words without
-/// formatting or pills, which go as the plain body alone.
+/// typed, the toolbar's lists, quotes and code blocks are written as Markdown ([`markdown_of`]),
+/// and what Markdown can't always say goes in as HTML: the toolbar's inline formatting and each
+/// pill ([`matrix_core::html::pill`]). `None` for words without formatting or pills, which go
+/// as the plain body alone.
 fn html_of(edit: &TextEdit) -> Option<String> {
-    let (source, pills) = markdown_of(edit);
-    // With pills there is always HTML: a mention is a link.
-    let mut html = match pills.is_empty() {
+    let (source, pieces) = markdown_of(edit);
+    // With pieces of HTML there is always HTML: a mention is a link.
+    let html = match pieces.is_empty() {
         true => matrix_core::markdown::to_html(&source)?,
         false => matrix_core::markdown::html(&source),
     };
-    for (index, pill) in pills.iter().enumerate() {
-        html = html.replacen(&pill_mark(index), pill, 1);
+    Some(put_back(&html, &pieces))
+}
+
+/// A piece of HTML in [`markdown_of`]'s Markdown: a pill, or a tag opening or closing the
+/// toolbar's formatting.
+struct Piece {
+    html: String,
+    /// What it stands for where HTML can't go (inside a tag, a link's address): a pill's words.
+    words: String,
+}
+
+/// What stands for the `index`th [`Piece`] in [`markdown_of`]'s Markdown: private-use
+/// characters no one types, between punctuation, which Markdown leaves alone and whose
+/// emphasis beside it it reads as beside punctuation.
+fn piece_mark(index: usize) -> String {
+    format!("\u{2e28}\u{e000}{index}\u{e001}\u{2e29}")
+}
+
+/// `html` with each [`piece_mark`] as its piece's HTML, or its words where it landed inside a
+/// tag (a pill typed into a link's address).
+fn put_back(html: &str, pieces: &[Piece]) -> String {
+    const OPEN: &str = "\u{2e28}\u{e000}";
+    const CLOSE: &str = "\u{e001}\u{2e29}";
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(at) = rest.find(OPEN) {
+        let before = &rest[..at];
+        out.push_str(before);
+        let after = &rest[at + OPEN.len()..];
+        let Some(end) = after.find(CLOSE) else {
+            out.push_str(&rest[at..]);
+            return out;
+        };
+        let piece = after[..end].parse::<usize>().ok().and_then(|index| pieces.get(index));
+        let in_tag = out.rfind('<') > out.rfind('>');
+        match piece {
+            Some(piece) if in_tag => out.push_str(&matrix_core::html::escape(&piece.words)),
+            Some(piece) => out.push_str(&piece.html),
+            None => {}
+        }
+        rest = &after[end + CLOSE.len()..];
     }
-    Some(html)
+    out.push_str(rest);
+    out
 }
 
-/// What stands for a field's `index`th pill in [`markdown_of`]'s Markdown: private-use
-/// characters no one types, which Markdown leaves alone.
-fn pill_mark(index: usize) -> String {
-    format!("\u{e000}{index}\u{e001}")
-}
-
-/// A field as Markdown, and its pills as Matrix HTML: the words as typed, the toolbar's lists,
-/// quotes, code blocks and inline formatting written as Markdown, and each pill as
-/// [`pill_mark`]. A list or quote is parted from a paragraph after it by a blank line, so the
-/// paragraph doesn't join it.
-fn markdown_of(edit: &TextEdit) -> (String, Vec<String>) {
+/// A field as Markdown, and the pieces of HTML its [`piece_mark`]s stand for: the words as
+/// typed, the toolbar's lists, quotes and code blocks written as Markdown, its inline formatting
+/// and pills as pieces ([`inline_markdown`]). A list item is indented under its parents'
+/// markers; a list or quote is parted from a paragraph beside it by a blank line.
+fn markdown_of(edit: &TextEdit) -> (String, Vec<Piece>) {
     let mut out = String::with_capacity(edit.text.len());
-    let mut pills = Vec::new();
-    let literal = Literal::of(edit);
+    let mut pieces = Vec::new();
     let lines = edit.paragraphs();
+    let syntax = line_syntax(edit, &lines);
     let mut previous: Option<Block> = None;
+    // The width of the marker of the last item at each list level.
+    let mut widths = [0usize; 8];
     let mut index = 0;
     while let Some(line) = lines.get(index) {
         if !out.is_empty() {
@@ -211,7 +249,11 @@ fn markdown_of(edit: &TextEdit) -> (String, Vec<String>) {
         }
         if line.block == Block::Code {
             let end = lines[index..].iter().position(|l| l.block != Block::Code).map_or(lines.len(), |n| index + n);
-            let code: Vec<&str> = lines[index..end].iter().map(|l| &edit.text[l.range.clone()]).collect();
+            // The characters marking a piece are never code either.
+            let code: Vec<String> = lines[index..end]
+                .iter()
+                .map(|l| edit.text[l.range.clone()].replace(['\u{e000}', '\u{e001}'], "\u{fffd}"))
+                .collect();
             let longest = code.iter().flat_map(|l| l.split(|c| c != '`')).map(str::len).max().unwrap_or(0);
             let fence = "`".repeat(longest.max(2) + 1);
             out.push_str(&format!("{fence}\n{}\n{fence}", code.join("\n")));
@@ -219,156 +261,334 @@ fn markdown_of(edit: &TextEdit) -> (String, Vec<String>) {
             index = end;
             continue;
         }
-        let words = inline_markdown(edit, line.range.clone(), &literal, &mut pills);
+        let words = inline_markdown(&edit.text, line.range.clone(), &syntax[index], &mut pieces);
         let continues = line.soft_break && previous == Some(line.block);
+        // A list or quote and a paragraph beside it are parted by a blank line: a paragraph
+        // after one would join it, and `- ` alone under words would underline them as a heading.
+        let framed = |block: Block| matches!(block, Block::Bullet(_) | Block::Numbered(_) | Block::Quote);
+        if previous.is_some_and(|block| framed(block) != framed(line.block) && block != Block::Code) {
+            out.push('\n');
+        }
         match line.block {
             Block::Bullet(level) | Block::Numbered(level) => {
-                let numbered = matches!(line.block, Block::Numbered(_));
-                let width = if numbered { 3 } else { 2 };
-                out.push_str(&" ".repeat(usize::from(level) * width));
-                out.push_str(match (continues, numbered) {
-                    (true, true) => "   ",
-                    (true, false) => "  ",
-                    (false, true) => "1. ",
-                    (false, false) => "- ",
-                });
-            }
-            Block::Quote => out.push_str("> "),
-            _ => {
-                if previous.is_some_and(|block| matches!(block, Block::Bullet(_) | Block::Numbered(_) | Block::Quote)) {
-                    out.push('\n');
+                let level = usize::from(level).min(widths.len() - 1);
+                let marker = if matches!(line.block, Block::Numbered(_)) { "1. " } else { "- " };
+                if !continues {
+                    widths[level] = marker.len();
+                }
+                let parents: usize = widths[..level].iter().sum();
+                out.push_str(&" ".repeat(parents));
+                if continues {
+                    out.push_str(&" ".repeat(widths[level]));
+                } else {
+                    out.push_str(marker);
                 }
             }
+            Block::Quote => out.push_str("> "),
+            _ => {}
         }
         out.push_str(&words);
         previous = Some(line.block);
         index += 1;
     }
-    (out, pills)
+    (out, pieces)
 }
 
-/// Where a field's typed Markdown must not be touched: its code (inline or a block), where the
-/// toolbar's formatting would show as typed marks, and the syntax of code holding a pill, which
-/// goes as typed so the pill keeps its meaning (a spoiler in code would show its words).
-struct Literal {
-    code: Vec<std::ops::Range<usize>>,
-    /// Bytes to escape: the backticks and tildes of code holding a pill.
+/// The Markdown typed on one line of a field, as the toolbar's formatting must keep out of it
+/// ([`line_syntax`]).
+#[derive(Default)]
+struct LineSyntax<'a> {
+    /// Code (inline or a block) and tables: as typed, without the toolbar's formatting.
+    literal: Vec<Range<usize>>,
+    /// Markdown's own syntax (`**`, `#`, `- `), which no formatting goes around.
+    markers: Vec<Range<usize>>,
+    /// Inline elements (strong, emphasis, strikethrough, links), each with the words between
+    /// its markers: formatting over all of those words goes around the element, markers and all.
+    elements: Vec<(Range<usize>, Range<usize>)>,
+    /// Links typed as Markdown, which a link made with the toolbar keeps out of.
+    links: Vec<Range<usize>>,
+    /// Where Markdown's elements start and end, sorted: the toolbar's formatting breaks there,
+    /// so its HTML nests inside theirs.
+    bounds: Vec<usize>,
+    /// Bytes to escape, sorted: an address's emphasis characters, as Markdown would read the
+    /// address, and the backticks and tildes of code holding a pill, which goes as typed so the
+    /// pill keeps its meaning (a spoiler in code would show its words).
     escaped: Vec<usize>,
+    /// The pills, in order, and their ids.
+    pills: Vec<(Range<usize>, &'a str)>,
+    /// The toolbar's inline formatting over the line.
+    marks: Vec<&'a rune::MarkRange>,
 }
 
-impl Literal {
-    fn of(edit: &TextEdit) -> Self {
-        use matrix_core::markdown::Style;
-        let styles = matrix_core::markdown::styles(&edit.text);
-        let pills: Vec<_> = edit.pills().map(|(range, _)| range).collect();
-        let mut code = Vec::new();
-        let mut escaped = Vec::new();
-        for styled in styles.iter().filter(|styled| matches!(styled.style, Style::Code | Style::CodeBlock)) {
-            let range = styled.range.clone();
-            if !pills.iter().any(|pill| range.start < pill.end && pill.start < range.end) {
-                code.push(range);
-                continue;
-            }
-            for marker in styles.iter().filter(|marker| {
-                marker.style == Style::Marker && range.start <= marker.range.start && marker.range.end <= range.end
-            }) {
-                let syntax = edit.text[marker.range.clone()].char_indices();
-                escaped.extend(syntax.filter(|(_, c)| matches!(c, '`' | '~')).map(|(at, _)| marker.range.start + at));
+/// Each of `lines`' Markdown ([`LineSyntax`]). The Markdown is read with each pill as the
+/// punctuation-bounded piece it goes as ([`piece_mark`]), so nothing in a pill's words counts.
+fn line_syntax<'a>(edit: &'a TextEdit, lines: &[rune::ParagraphInfo]) -> Vec<LineSyntax<'a>> {
+    use matrix_core::markdown::Style;
+    let mut syntax: Vec<LineSyntax<'a>> = lines.iter().map(|_| LineSyntax::default()).collect();
+    // The lines a stretch touches, its ends included.
+    let touched = |range: &Range<usize>| {
+        let first = lines.partition_point(|line| line.range.end < range.start);
+        let last = lines.partition_point(|line| line.range.start <= range.end);
+        first..last.max(first)
+    };
+    let clip = |range: &Range<usize>, line: usize| {
+        let line = &lines[line].range;
+        range.start.max(line.start)..range.end.min(line.end)
+    };
+    let pills: Vec<(Range<usize>, &str)> = edit.pills().collect();
+    let source = markdown_source(edit);
+    for (range, id) in &pills {
+        for line in touched(range) {
+            syntax[line].pills.push((range.clone(), id));
+        }
+    }
+    for mark in edit.marks() {
+        if matches!(mark.mark, Mark::Bold | Mark::Italic | Mark::Underline | Mark::Strike | Mark::Code | Mark::Link(_))
+        {
+            for line in touched(&mark.range()) {
+                syntax[line].marks.push(mark);
             }
         }
-        Self { code, escaped }
     }
-
-    fn in_code(&self, range: &std::ops::Range<usize>) -> bool {
-        self.code.iter().any(|code| code.start < range.end && range.start < code.end)
+    let styles = matrix_core::markdown::styles(&source);
+    let mut markers: Vec<Range<usize>> =
+        styles.iter().filter(|styled| styled.style == Style::Marker).map(|styled| styled.range.clone()).collect();
+    markers.sort_unstable_by_key(|range| range.start);
+    let mut ends = markers.clone();
+    ends.sort_unstable_by_key(|range| range.end);
+    let holds_pill =
+        |range: &Range<usize>| pills.iter().any(|(pill, _)| range.start < pill.end && pill.start < range.end);
+    let mut escaped = matrix_core::markdown::address_escapes(&source);
+    for styled in &styles {
+        let range = styled.range.clone();
+        for line in touched(&range) {
+            syntax[line].bounds.extend([range.start, range.end]);
+        }
+        match styled.style {
+            Style::Marker => {
+                for line in touched(&range) {
+                    syntax[line].markers.push(clip(&range, line));
+                }
+            }
+            Style::Code | Style::CodeBlock if holds_pill(&range) => {
+                let from = markers.partition_point(|marker| marker.start < range.start);
+                for marker in markers[from..].iter().take_while(|marker| marker.start < range.end) {
+                    let typed = source[marker.clone()].char_indices();
+                    escaped.extend(typed.filter(|(_, c)| matches!(c, '`' | '~')).map(|(at, _)| marker.start + at));
+                }
+            }
+            Style::Code | Style::CodeBlock | Style::Table => {
+                for line in touched(&range) {
+                    syntax[line].literal.push(clip(&range, line));
+                }
+            }
+            Style::Strong | Style::Emphasis | Style::Strike | Style::Link => {
+                // Its words: after a marker opening it, before one closing it.
+                let opening = markers.binary_search_by_key(&range.start, |marker| marker.start).ok();
+                let closing = ends.binary_search_by_key(&range.end, |marker| marker.end).ok();
+                let words =
+                    opening.map_or(range.start, |at| markers[at].end)..closing.map_or(range.end, |at| ends[at].start);
+                for line in touched(&range) {
+                    let line = &mut syntax[line];
+                    line.elements.push((range.clone(), words.clone()));
+                    if styled.style == Style::Link {
+                        line.links.push(range.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
     }
+    escaped.sort_unstable();
+    escaped.dedup();
+    for at in escaped {
+        for line in touched(&(at..at)) {
+            syntax[line].escaped.push(at);
+        }
+    }
+    for line in &mut syntax {
+        for ranges in [&mut line.literal, &mut line.markers, &mut line.links] {
+            ranges.sort_unstable_by_key(|range| range.start);
+        }
+        line.bounds.sort_unstable();
+        line.bounds.dedup();
+    }
+    syntax
 }
 
-/// A line's words as Markdown: typed as they are, the toolbar's bold, italic, strikethrough,
-/// code and links written around them (not in typed code), each pill as its [`pill_mark`] (its
-/// HTML put in `pills`).
-fn inline_markdown(
-    edit: &TextEdit,
-    line: std::ops::Range<usize>,
-    literal: &Literal,
-    pills: &mut Vec<String>,
-) -> String {
-    let text = &edit.text;
-    // Each mark within the line, without the blank space at its edges, which Markdown's
-    // emphasis can't hold.
-    let mut marks: Vec<(std::ops::Range<usize>, &Mark)> = edit
-        .marks()
+/// A field's text as its Markdown reads, byte for byte: each pill as the punctuation-bounded
+/// piece it goes as ([`piece_mark`]), so nothing in its words counts, and each line of a code
+/// block made with the toolbar as letters, since it goes in a fence of its own.
+pub fn markdown_source(edit: &TextEdit) -> String {
+    let mut masked = edit.text.clone();
+    let code = edit.paragraphs().into_iter().filter(|line| line.block == Block::Code).map(|line| (line.range, 'x'));
+    let pills = edit.pills().map(|(range, _)| (range, ','));
+    for (range, edge) in code.chain(pills) {
+        let fill = match range.len() {
+            0 | 1 => edge.to_string().repeat(range.len()),
+            length => format!("{edge}{}{edge}", "x".repeat(length - 2)),
+        };
+        masked.replace_range(range, &fill);
+    }
+    masked
+}
+
+/// `range` without the stretches in `out` (sorted by start), each part that's left on its own.
+fn without(range: Range<usize>, out: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut parts = Vec::new();
+    let mut at = range.start;
+    for cut in out.iter().take_while(|cut| cut.start < range.end) {
+        if cut.end <= at {
+            continue;
+        }
+        if at < cut.start {
+            parts.push(at..cut.start);
+        }
+        at = cut.end;
+    }
+    if at < range.end {
+        parts.push(at..range.end);
+    }
+    parts
+}
+
+/// `part` widened over each element whose words it covers, and those elements.
+fn covering(mut part: Range<usize>, elements: &[(Range<usize>, Range<usize>)]) -> (Range<usize>, Vec<Range<usize>>) {
+    loop {
+        let wider = elements
+            .iter()
+            .filter(|(_, words)| words.start < words.end && part.start <= words.start && words.end <= part.end)
+            .fold(part.clone(), |part, (element, _)| part.start.min(element.start)..part.end.max(element.end));
+        if wider == part {
+            break;
+        }
+        part = wider;
+    }
+    let covered = elements
         .iter()
-        .filter(|mark| matches!(mark.mark, Mark::Pill(_)) || !literal.in_code(&mark.range()))
-        .filter_map(|mark| {
-            let (start, end) = (mark.start.max(line.start), mark.end.min(line.end));
-            let words = text.get(start..end)?;
-            let start = start + (words.len() - words.trim_start().len());
-            let end = end - (words.len() - words.trim_end().len());
-            (start < end).then_some((start..end, &mark.mark))
-        })
+        .map(|(element, _)| element.clone())
+        .filter(|e| part.start <= e.start && e.end <= part.end)
         .collect();
-    // Outer marks open first.
-    marks.sort_by_key(|(range, _)| (range.start, std::cmp::Reverse(range.end)));
-    let mut out = String::new();
-    let mut open: Vec<(usize, String)> = Vec::new();
-    let mut at = line.start;
-    let mut marks = marks.into_iter().peekable();
-    while at < line.end {
-        // Close what ends here, innermost first.
-        while let Some(index) = open.iter().rposition(|(end, _)| *end <= at) {
-            let (_, close) = open.remove(index);
-            out.push_str(&close);
+    (part, covered)
+}
+
+/// A line's words as Markdown: typed as they are, the toolbar's inline formatting around them as
+/// [`piece_mark`]s of HTML tags (nested, closed and opened again where they cross), each pill as
+/// its own. The formatting keeps out of typed code, tables and Markdown's syntax, goes around
+/// an element whose words it covers, breaks where Markdown's other elements do, and leaves out
+/// the blank space at its edges; a link keeps out of typed links, code made with the toolbar
+/// keeps out of pills, and Markdown reads nothing in it.
+fn inline_markdown(text: &str, line: Range<usize>, syntax: &LineSyntax<'_>, pieces: &mut Vec<Piece>) -> String {
+    let pill_ranges: Vec<Range<usize>> = syntax.pills.iter().map(|(range, _)| range.clone()).collect();
+    // Each stretch of formatting, as (range, opening tag, closing tag, code).
+    let mut spans: Vec<(Range<usize>, String, &str, bool)> = Vec::new();
+    for mark in &syntax.marks {
+        let (open, close, code) = match &mark.mark {
+            Mark::Bold => ("<strong>".to_owned(), "</strong>", false),
+            Mark::Italic => ("<em>".to_owned(), "</em>", false),
+            Mark::Underline => ("<u>".to_owned(), "</u>", false),
+            Mark::Strike => ("<del>".to_owned(), "</del>", false),
+            Mark::Code => ("<code>".to_owned(), "</code>", true),
+            Mark::Link(url) => (format!("<a href=\"{}\">", matrix_core::html::escape(url)), "</a>", false),
+            _ => continue,
+        };
+        let range = mark.start.max(line.start)..mark.end.min(line.end);
+        if range.start >= range.end {
+            continue;
         }
-        match marks.peek() {
-            Some((range, _)) if range.start <= at => {
-                let Some((range, mark)) = marks.next() else { break };
-                let words = &text[range.clone()];
-                match mark {
-                    Mark::Pill(id) => {
-                        out.push_str(&pill_mark(pills.len()));
-                        pills.push(matrix_core::html::pill(id, words));
-                        at = range.end;
+        let mut out = syntax.literal.clone();
+        if code {
+            out.extend(pill_ranges.iter().cloned());
+        }
+        if matches!(mark.mark, Mark::Link(_)) {
+            out.extend(syntax.links.iter().cloned());
+        }
+        out.sort_unstable_by_key(|range| range.start);
+        for part in without(range, &out) {
+            // Code reads nothing as Markdown: it goes inside the elements it meets.
+            let (part, covered) = if code { (part, Vec::new()) } else { covering(part, &syntax.elements) };
+            let inside = |at: &Range<usize>| covered.iter().any(|e| e.start <= at.start && at.end <= e.end);
+            let markers: Vec<Range<usize>> = syntax.markers.iter().filter(|m| !inside(m)).cloned().collect();
+            for piece in without(part, &markers) {
+                let from = syntax.bounds.partition_point(|at| *at <= piece.start);
+                let to = syntax.bounds.partition_point(|at| *at < piece.end);
+                let cuts = syntax.bounds[from..to.max(from)]
+                    .iter()
+                    .copied()
+                    .filter(|at| !covered.iter().any(|e| e.start <= *at && *at <= e.end));
+                let mut start = piece.start;
+                for end in cuts.chain([piece.end]) {
+                    let words = &text[start..end];
+                    let (first, last) = (
+                        start + (words.len() - words.trim_start().len()),
+                        end - (words.len() - words.trim_end().len()),
+                    );
+                    if first < last {
+                        spans.push((first..last, open.clone(), close, code));
                     }
-                    Mark::Code => {
-                        let ticks = "`".repeat(words.split(|c| c != '`').map(str::len).max().unwrap_or(0) + 1);
-                        let pad = if words.starts_with('`') || words.ends_with('`') { " " } else { "" };
-                        out.push_str(&format!("{ticks}{pad}{words}{pad}{ticks}"));
-                        at = range.end;
-                    }
-                    Mark::Bold | Mark::Italic | Mark::Strike | Mark::Link(_) => {
-                        let (opening, closing) = match mark {
-                            Mark::Bold => ("**", "**".to_owned()),
-                            Mark::Italic => ("*", "*".to_owned()),
-                            Mark::Link(url) => ("[", format!("]({})", url.replace(' ', "%20").replace(')', "%29"))),
-                            _ => ("~~", "~~".to_owned()),
-                        };
-                        out.push_str(opening);
-                        open.push((range.end, closing));
-                    }
-                    _ => {}
+                    start = end;
                 }
-            }
-            next => {
-                let until = next.map_or(line.end, |(range, _)| range.start).min(line.end);
-                let until = open.iter().map(|(end, _)| *end).filter(|end| *end > at).fold(until, usize::min);
-                for (offset, c) in text[at..until].char_indices() {
-                    if literal.escaped.contains(&(at + offset)) {
-                        out.push('\\');
-                    }
-                    out.push(c);
-                }
-                at = until;
             }
         }
     }
-    for (_, close) in open.into_iter().rev() {
-        out.push_str(&close);
+    let inside_pill = |at: &usize| pill_ranges.iter().any(|pill| pill.start < *at && *at < pill.end);
+    let mut bounds: Vec<usize> = spans
+        .iter()
+        .flat_map(|(range, ..)| [range.start, range.end])
+        .chain(pill_ranges.iter().flat_map(|range| [range.start, range.end]))
+        .chain([line.start, line.end])
+        .filter(|at| !inside_pill(at))
+        .collect();
+    bounds.sort_unstable();
+    bounds.dedup();
+    let mut out = String::new();
+    let put = |out: &mut String, pieces: &mut Vec<Piece>, html: String, words: &str| {
+        out.push_str(&piece_mark(pieces.len()));
+        pieces.push(Piece { html, words: words.to_owned() });
+    };
+    // The spans open now, outermost first.
+    let mut open: Vec<usize> = Vec::new();
+    let mut opened = vec![false; spans.len()];
+    for pair in bounds.windows(2) {
+        let (from, to) = (pair[0], pair[1]);
+        let active = |span: &usize| spans[*span].0.start <= from && to <= spans[*span].0.end;
+        // Close back to the first that ends here, then open what starts, longest first.
+        if let Some(depth) = open.iter().position(|span| !active(span)) {
+            for span in open.drain(depth..).rev() {
+                opened[span] = false;
+                put(&mut out, pieces, spans[span].2.to_owned(), "");
+            }
+        }
+        let mut starting: Vec<usize> = (0..spans.len()).filter(|span| !opened[*span] && active(span)).collect();
+        starting.sort_by_key(|span| (spans[*span].0.start, std::cmp::Reverse(spans[*span].0.end)));
+        for span in starting {
+            put(&mut out, pieces, spans[span].1.clone(), "");
+            opened[span] = true;
+            open.push(span);
+        }
+        if let Some((range, id)) = syntax.pills.iter().find(|(range, _)| range.start == from) {
+            let label = &text[range.clone()];
+            // Where it can't go as a pill (a link's address), a spoiler still hides its words.
+            let words = if *id == "spoiler" { SPOILER_FALLBACK } else { label };
+            put(&mut out, pieces, matrix_core::html::pill(id, label), words);
+            continue;
+        }
+        let code = open.iter().any(|span| spans[*span].3);
+        for (offset, c) in text[from..to].char_indices() {
+            if syntax.escaped.binary_search(&(from + offset)).is_ok() || (code && c.is_ascii_punctuation()) {
+                out.push('\\');
+            }
+            // The characters marking a piece are never words.
+            out.push(if matches!(c, '\u{e000}' | '\u{e001}') { '\u{fffd}' } else { c });
+        }
+    }
+    for span in open.into_iter().rev() {
+        put(&mut out, pieces, spans[span].2.to_owned(), "");
     }
     out
 }
 
-/// A Markdown code fence typed in a field: the line opening it (three or more backticks and,
+/// A Markdown code fence typed in a field: the line opening it (three or more backticks or tildes and,
 /// optionally, a language) and the line closing it (as many backticks or more, nothing else),
 /// `None` while it is still open. Indices are the field's `\n`-separated lines; only plain
 /// paragraph lines count.
@@ -391,23 +611,31 @@ pub(super) fn in_code_fence(edit: &TextEdit) -> bool {
 fn code_fences(edit: &TextEdit) -> Vec<CodeFence> {
     let command = command_len(edit);
     let mut fences = Vec::new();
-    let mut open: Option<(usize, usize)> = None;
+    // The opening line's index, and its fence: backticks or tildes, how many.
+    let mut open: Option<(usize, char, usize)> = None;
     for line in edit.paragraphs() {
         if line.block != Block::Paragraph {
             continue;
         }
-        let text = edit.text[line.range.start.max(command).min(line.range.end)..line.range.end].trim();
-        let ticks = text.len() - text.trim_start_matches('`').len();
+        let mut text = edit.text[line.range.start.max(command).min(line.range.end)..line.range.end].trim();
+        // A fence in a typed quote (`> ```) is one too.
+        while let Some(quoted) = text.strip_prefix('>') {
+            text = quoted.trim_start();
+        }
+        let mark = if text.starts_with('~') { '~' } else { '`' };
+        let ticks = text.len() - text.trim_start_matches(mark).len();
         match open {
-            None if ticks >= 3 && !text[ticks..].contains('`') => open = Some((line.index, ticks)),
-            Some((start, opened)) if ticks >= opened && ticks == text.len() => {
+            None if ticks >= 3 && !(mark == '`' && text[ticks..].contains('`')) => {
+                open = Some((line.index, mark, ticks));
+            }
+            Some((start, opened_with, opened)) if mark == opened_with && ticks >= opened && ticks == text.len() => {
                 fences.push(CodeFence { open: start, close: Some(line.index) });
                 open = None;
             }
             _ => {}
         }
     }
-    fences.extend(open.map(|(start, _)| CodeFence { open: start, close: None }));
+    fences.extend(open.map(|(start, ..)| CodeFence { open: start, close: None }));
     fences
 }
 
@@ -529,7 +757,8 @@ pub(super) fn body_of(edit: &TextEdit) -> String {
         .paragraphs()
         .into_iter()
         .find(|line| !edit.text[line.range.clone()].trim().is_empty())
-        .is_some_and(|line| line.block == Block::Code);
+        .is_some_and(|line| line.block == Block::Code)
+        || matrix_core::markdown::opening_code(&edit.text).is_some();
     let mut body = edit.text.clone();
     let mut spoilers: Vec<_> = edit.pills().filter(|(_, id)| *id == "spoiler").map(|(range, _)| range).collect();
     spoilers.sort_by_key(|range| std::cmp::Reverse(range.start));
@@ -572,21 +801,73 @@ fn paste_matrix_html(field: &mut TextEdit, html: &str, body: &str) {
 /// (read as a field reads it, so how a server or sanitiser spells HTML doesn't matter). `None`
 /// for HTML written another way (a rich-text editor's, or the toolbar's before Markdown).
 fn typed_field(body: &str, html: &str) -> Option<TextEdit> {
-    let read = |html: &str| TextEdit::from_html(&matrix_core::html::to_pills(html, matrix_core::html::Pills::Compose));
-    let sent = read(html);
+    // A pill's words in an address or other syntax aren't the pill.
+    let syntax: Vec<Range<usize>> = matrix_core::markdown::styles(body)
+        .into_iter()
+        .filter(|styled| styled.style == matrix_core::markdown::Style::Marker)
+        .map(|styled| styled.range)
+        .collect();
+    let field = with_pills(body, &sent_field(html), &syntax, |id, label| {
+        Some(if id == "spoiler" { SPOILER_FALLBACK } else { label }.to_owned())
+    })?;
+    matrix_core::html::same(&html_of(&field)?, html).then_some(field)
+}
+
+/// `html` as a field reads it, its mentions, spoilers, maths and custom emoji as pills.
+fn sent_field(html: &str) -> TextEdit {
+    TextEdit::from_html(&matrix_core::html::to_pills(html, matrix_core::html::Pills::Compose))
+}
+
+/// A field holding `text`, each of `sent`'s pills in place of how `text` spells it
+/// (`spelling(id, label)`; a pill without one stays words). Pills are found in order: the same
+/// words before a pill that aren't one come before it in `text` too, and spellings overlapping
+/// `syntax` don't count. `None` when a pill's spelling isn't there.
+fn with_pills(
+    text: &str,
+    sent: &TextEdit,
+    syntax: &[Range<usize>],
+    spelling: impl Fn(&str, &str) -> Option<String>,
+) -> Option<TextEdit> {
     let mut field = new_edit();
-    let mut rest = body;
+    let mut at = 0;
+    // Where the last pill ended in `sent`'s words.
+    let mut after = 0;
     for (range, id) in sent.pills() {
-        let label = &sent.text[range];
-        let words = if id == "spoiler" { SPOILER_FALLBACK } else { label };
-        let at = rest.find(words)?;
-        field.insert(&rest[..at]);
+        let label = &sent.text[range.clone()];
+        let Some(words) = spelling(id, label).filter(|words| !words.is_empty()) else { continue };
+        let before = sent.text.get(after..range.start).map_or(0, |text| text.matches(words.as_str()).count());
+        let found = text[at..]
+            .match_indices(words.as_str())
+            .map(|(offset, _)| at + offset)
+            .filter(|start| !syntax.iter().any(|range| range.start < start + words.len() && *start < range.end))
+            .nth(before)?;
+        field.insert(&text[at..found]);
         field.insert_pill(id, label);
-        rest = &rest[at + words.len()..];
+        at = found + words.len();
+        after = range.end;
     }
-    field.insert(rest);
-    let again = read(&html_of(&field)?);
-    (again.text == sent.text && again.marks() == sent.marks() && again.blocks() == sent.blocks()).then_some(field)
+    field.insert(&text[at..]);
+    Some(field)
+}
+
+/// `html` as the Markdown a field keeps for what it can't hold (a table, a heading), its
+/// mentions and custom emoji as pills again.
+fn markdown_field(markdown: &str, html: &str) -> TextEdit {
+    let pills = with_pills(markdown, &sent_field(html), &[], |id, label| {
+        matrix_core::html::to_markdown(&matrix_core::html::pill(id, label))
+    });
+    pills.unwrap_or_else(|| {
+        let mut field = new_edit();
+        field.insert(markdown);
+        field
+    })
+}
+
+/// Whether `html` holds what a field can't (a table, a heading), which editing keeps as
+/// Markdown.
+fn holds_markdown_only(html: &str) -> bool {
+    let html = html.to_ascii_lowercase();
+    ["<table", "<h1", "<h2", "<h3", "<h4", "<h5", "<h6"].into_iter().any(|tag| html.contains(tag))
 }
 
 /// Which message an edit changes: the account's message `event_id` in the timeline `key`.
@@ -909,6 +1190,13 @@ impl Composer {
         match html {
             // A message written in Markdown comes back as it was typed.
             Some(html) if let Some(typed) = typed_field(body, html) => field = typed,
+            // A table or heading a field can't hold stays Markdown, as written now.
+            Some(html)
+                if holds_markdown_only(html)
+                    && let Some(markdown) = matrix_core::html::to_markdown(html) =>
+            {
+                field = markdown_field(&markdown, html);
+            }
             Some(html) => {
                 paste_matrix_html(&mut field, html, body);
                 fence_code_blocks(&mut field, &matrix_core::html::code_blocks(html));
@@ -1601,6 +1889,12 @@ let x = 1;</code></pre><p>done</p>"#;
     }
 
     #[test]
+    fn enter_should_not_send_inside_a_fence_in_a_typed_quote() {
+        assert!(!composer("> ~~~\n> code").enter_sends());
+        assert!(composer("> ~~~\n> code\n> ~~~").enter_sends());
+    }
+
+    #[test]
     fn inline_backticks_should_not_hold_back_enter() {
         assert!(composer("run ```ls``` now").enter_sends());
     }
@@ -1693,6 +1987,240 @@ let x = 1;</code></pre><p>done</p>"#;
         c.start_edit(target(), "**hi** Bob", Some(html));
         assert_eq!(c.edit.text, "**hi** Bob");
         assert_eq!(c.edit.pills().count(), 1);
+    }
+
+    fn html_sent(c: Composer) -> String {
+        match sent(c) {
+            Outgoing::Text { html, .. } => html.unwrap_or_default(),
+            other => panic!("expected text, got {other:?}"),
+        }
+    }
+
+    fn formatted(text: &str, marks: &[(std::ops::Range<usize>, Format)]) -> Composer {
+        let mut c = composer(text);
+        for (range, format) in marks {
+            c.edit.set_selection(range.start, range.end);
+            c.format(*format);
+        }
+        c
+    }
+
+    #[test]
+    fn toolbar_formatting_beside_punctuation_should_still_be_sent() {
+        assert_eq!(html_sent(formatted("A(hi)B", &[(1..5, Format::Italic)])), "<p>A<em>(hi)</em>B</p>");
+        assert_eq!(html_sent(formatted("wichtig!", &[(7..8, Format::Bold)])), "<p>wichtig<strong>!</strong></p>");
+    }
+
+    #[test]
+    fn crossing_toolbar_formatting_should_be_sent_nested() {
+        let html = html_sent(formatted("abcd", &[(0..3, Format::Bold), (2..4, Format::Italic)]));
+        assert_eq!(html, "<p><strong>ab<em>c</em></strong><em>d</em></p>");
+    }
+
+    #[test]
+    fn toolbar_formatting_over_typed_code_should_keep_to_the_words_around_it() {
+        let html = html_sent(formatted("run `make` now", &[(0..14, Format::Bold)]));
+        assert_eq!(html, "<p><strong>run</strong> <code>make</code> <strong>now</strong></p>");
+    }
+
+    #[test]
+    fn toolbar_code_over_a_spoiler_should_keep_its_words_hidden() {
+        let mut c = composer("see ");
+        c.edit.insert_pill("spoiler", "secret");
+        c.edit.insert(" now");
+        let end = c.edit.text.len();
+        c.edit.set_selection(0, end);
+        c.format(Format::Code);
+        let html = html_sent(c);
+        assert_eq!(html.matches("secret").count(), 1, "{html}");
+        assert!(html.contains("data-mx-spoiler") && !html.contains("<code>see secret"), "{html}");
+    }
+
+    #[test]
+    fn a_mention_typed_into_a_links_address_should_go_as_its_words() {
+        let mut c = composer("[docs](https://x.org/");
+        c.edit.insert_pill("user:@bob:x.org", "Bob");
+        c.edit.insert(")");
+        let html = html_sent(c);
+        assert_eq!(html, "<p><a href=\"https://x.org/Bob\">docs</a></p>");
+    }
+
+    #[test]
+    fn a_pill_whose_words_look_like_markdown_should_go_once_as_itself() {
+        let mut c = composer("hi ");
+        c.edit.insert_pill("user:@ada:x.org", "Ada **B");
+        c.edit.insert(" c**");
+        let html = html_sent(c);
+        assert_eq!(html, "<p>hi <a href=\"https://matrix.to/#/@ada:x.org\">Ada **B</a> c**</p>");
+    }
+
+    #[test]
+    fn a_spoiler_typed_into_a_links_address_should_keep_its_words_hidden() {
+        let mut c = composer("[docs](https://x.org/");
+        c.edit.insert_pill("spoiler", "secret");
+        c.edit.insert(")");
+        let html = html_sent(c);
+        assert!(!html.contains("secret"), "{html}");
+    }
+
+    #[test]
+    fn toolbar_formatting_over_a_markdown_element_should_go_around_it() {
+        let html = html_sent(formatted("A**bold**B", &[(0..10, Format::Italic)]));
+        assert_eq!(html, "<p><em>A<strong>bold</strong>B</em></p>");
+    }
+
+    #[test]
+    fn a_toolbar_link_over_a_markdown_link_should_keep_out_of_it() {
+        let mut c = composer("see [x](https://a.org) y");
+        let end = c.edit.text.len();
+        c.edit.set_selection(0, end);
+        c.edit.set_link(Some("https://b.org"));
+        let html = html_sent(c);
+        assert_eq!(
+            html,
+            "<p><a href=\"https://b.org\">see</a> <a href=\"https://a.org\">x</a> <a href=\"https://b.org\">y</a></p>"
+        );
+    }
+
+    #[test]
+    fn a_pasted_address_with_underscores_should_link_as_written() {
+        let mut c = composer("see ");
+        c.paste_link("https://x.org/a_b_c");
+        let end = c.edit.text.len();
+        c.edit.set_selection(0, end);
+        c.format(Format::Bold);
+        let html = html_sent(c);
+        assert!(html.contains(">https://x.org/a_b_c</a>"), "{html}");
+    }
+
+    #[test]
+    fn a_fence_typed_in_a_toolbar_code_block_should_leave_the_words_after_it_formatted() {
+        let html = html_sent(formatted("```\nb\nbold words", &[(0..5, Format::CodeBlock), (6..10, Format::Bold)]));
+        assert!(html.ends_with("<p><strong>bold</strong> words</p>"), "{html}");
+    }
+
+    #[test]
+    fn an_empty_bullet_after_words_should_not_make_them_a_heading() {
+        let html = html_sent(formatted("Title\n", &[(6..6, Format::BulletList)]));
+        assert!(!html.contains("<h2>"), "{html}");
+    }
+
+    #[test]
+    fn toolbar_formatting_over_typed_emphasis_beside_words_should_keep_both() {
+        let html = html_sent(formatted("x**bold**y", &[(3..7, Format::Italic)]));
+        assert_eq!(html, "<p>x<em><strong>bold</strong></em>y</p>");
+    }
+
+    #[test]
+    fn a_pieces_mark_pasted_into_a_toolbar_code_block_should_stay_words() {
+        let mut c = composer("hi ");
+        c.edit.insert_pill("user:@ada:x.org", "Ada");
+        c.edit.insert("\n\u{2e28}\u{e000}0\u{e001}\u{2e29}");
+        let end = c.edit.text.len();
+        c.edit.set_selection(end - 3, end - 3);
+        c.format(Format::CodeBlock);
+        let html = html_sent(c);
+        assert_eq!(html.matches("matrix.to").count(), 1, "{html}");
+    }
+
+    #[test]
+    fn a_long_formatted_message_should_be_written_quickly() {
+        let line = "some **typed** words and `code` with https://x.org/a_b ";
+        let text = line.repeat(200);
+        let mut c = composer(&text);
+        for at in (0..text.len() - 4).step_by(7) {
+            c.edit.set_selection(at, at + 3);
+            c.format(Format::Bold);
+        }
+        let started = std::time::Instant::now();
+        let _ = html_sent(c);
+        assert!(started.elapsed() < std::time::Duration::from_millis(300), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_pasted_address_with_parentheses_should_link_all_of_it() {
+        let mut c = Composer::default();
+        c.paste_link("https://en.wikipedia.org/wiki/Rust_(programming_language)");
+        let html = html_sent(c);
+        assert!(html.contains("href=\"https://en.wikipedia.org/wiki/Rust_(programming_language)\""), "{html}");
+        assert!(html.contains(">https://en.wikipedia.org/wiki/Rust_(programming_language)</a>"), "{html}");
+    }
+
+    #[test]
+    fn a_typed_address_with_underscores_should_go_as_typed() {
+        let Outgoing::Text { html, .. } = sent(composer("see https://x.org/src/__tests__/app_test_.ts")) else {
+            panic!("expected text")
+        };
+        assert_eq!(html, None);
+    }
+
+    #[test]
+    fn a_bullet_under_a_numbered_item_should_be_sent_nested() {
+        let mut c = composer("one\ntwo");
+        c.edit.set_blocks(vec![Block::Numbered(0), Block::Bullet(1)]);
+        assert_eq!(html_sent(c), "<ol><li>one<ul><li>two</li></ul></li></ol>");
+    }
+
+    #[test]
+    fn a_message_opening_with_indented_code_should_keep_its_indentation_in_the_body() {
+        assert_eq!(sent_body(composer("    let x = 1;\n    x")), "    let x = 1;\n    x");
+    }
+
+    #[test]
+    fn enter_should_not_send_inside_an_open_tilde_fence() {
+        assert!(!composer("~~~").enter_sends());
+        assert!(composer("~~~\ncode\n~~~").enter_sends());
+    }
+
+    #[test]
+    fn editing_a_message_with_a_mention_should_put_it_where_it_was() {
+        let mut c = Composer::default();
+        let html = "<p><strong>Bob</strong> then <a href=\"https://matrix.to/#/@bob:x.org\">Bob</a></p>";
+        c.start_edit(target(), "**Bob** then Bob", Some(html));
+        assert_eq!(c.edit.text, "**Bob** then Bob");
+        assert_eq!(c.edit.pills().map(|(range, _)| range.start).collect::<Vec<_>>(), [13]);
+    }
+
+    #[test]
+    fn editing_a_code_block_in_a_language_its_body_doesnt_name_should_keep_the_language() {
+        let mut c = Composer::default();
+        c.start_edit(target(), "```\nx\n```", Some("<pre><code class=\"language-rust\">x</code></pre>"));
+        assert_eq!(c.edit.text, "```rust\nx\n```");
+    }
+
+    #[test]
+    fn editing_a_table_with_toolbar_formatting_should_keep_the_table() {
+        let mut c = formatted("Scores\n\n| a | b |\n|---|---|\n| 1 | 2 |", &[(0..6, Format::Bold)]);
+        let Outgoing::Text { body, html, .. } = sent(std::mem::take(&mut c)) else { panic!("expected text") };
+        let mut c = Composer::default();
+        c.start_edit(target(), &body, html.as_deref());
+        let end = c.edit.text.len();
+        c.edit.set_selection(end, end);
+        c.edit.insert("!");
+        let edit = c.take_edit(Emoticons::AsEmoji).unwrap_or_else(|| panic!("no edit"));
+        let html = edit.html.unwrap_or_default();
+        assert!(html.contains("<table>") && html.contains("<strong>Scores</strong>"), "{html}");
+    }
+
+    #[test]
+    fn editing_a_message_whose_address_spells_a_mention_should_put_the_mention_after_it() {
+        let mut c = Composer::default();
+        let body = "[docs](https://x.org/Bob) for Bob";
+        let html =
+            "<p><a href=\"https://x.org/Bob\">docs</a> for <a href=\"https://matrix.to/#/@bob:x.org\">Bob</a></p>";
+        c.start_edit(target(), body, Some(html));
+        assert_eq!(c.edit.text, body);
+        assert_eq!(c.edit.pills().map(|(range, _)| range.start).collect::<Vec<_>>(), [30]);
+    }
+
+    #[test]
+    fn editing_another_clients_table_should_keep_its_mentions() {
+        let mut c = Composer::default();
+        let html =
+            "<table><tr><th>Who</th></tr><tr><td><a href=\"https://matrix.to/#/@bob:x.org\">Bob</a></td></tr></table>";
+        c.start_edit(target(), "Who: Bob", Some(html));
+        assert_eq!(c.edit.text, "| Who |\n| --- |\n| Bob |");
+        assert_eq!(c.edit.pills().map(|(_, id)| id.to_owned()).collect::<Vec<_>>(), ["user:@bob:x.org"]);
     }
 
     fn target() -> EditTarget {

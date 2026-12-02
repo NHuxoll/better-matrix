@@ -17,17 +17,29 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     strike, code, links, lists, quotes, code blocks.
   - **Markdown is how the app writes and shows messages** (`matrix_core::markdown`, CommonMark
     with strikethrough, tables and task lists, as rune-kit reads it). The field holds Markdown as
-    typed beside the toolbar's formatting; sending writes the field out as Markdown
-    (`composer::markdown_of`: toolbar marks and blocks become their Markdown, pills stand in as
-    placeholders) and sends it as the plain body, as typed, so clients without HTML read
-    Markdown. The HTML beside it is made from that Markdown (`markdown::to_html`, the pills put
-    back as Matrix HTML) for every other client, so they see the same formatting: tables, task
-    lists (as ☑/☐), headings and code blocks in their language each as its own `<pre>`. Raw HTML
-    typed in the field shows as typed, never as markup, and every line break stays one: chat
-    text isn't wrapped by hand the way Markdown files are. Text without formatting goes plain.
+    typed beside the toolbar's formatting. The plain body is the field's words as typed
+    (`composer::body_of`), so clients without HTML read Markdown. The HTML beside it is made from
+    that Markdown for every other client, so they see the same formatting: tables, task lists
+    (as ☑/☐), headings and code blocks in their language each as its own `<pre>`
+    (`markdown::to_html`). The toolbar's lists, quotes and code blocks are written into it as
+    Markdown; its inline formatting and the pills go in as HTML tags, through private-use
+    placeholders between punctuation that Markdown leaves alone (`composer::markdown_of`,
+    `inline_markdown`): Markdown's rules for emphasis can't say everything the toolbar can
+    (bold beside punctuation, crossing marks, a link whose address holds parentheses). That
+    formatting keeps out of typed code, tables and Markdown's syntax, goes around an element
+    whose words it covers (italic over `A**bold**B`), breaks where Markdown's other elements do
+    so the tags nest, a toolbar link keeps out of typed links, and toolbar code keeps out of
+    pills (a spoiler's words never show in code). The Markdown is read with each pill as the
+    punctuation it goes as, so a pill's words never count as syntax; a pill typed into a link's
+    address goes as its words, a spoiler as its fallback. Raw HTML typed in the
+    field shows as typed, never as markup, as do bare web addresses (`…/__tests__/…` isn't
+    emphasis, `&copy` isn't an entity, `markdown::addresses_as_typed`; emphasis closing on an
+    address's last characters still closes), and every line break stays one: chat text isn't
+    wrapped by hand the way Markdown files are. Text without formatting goes plain.
     Code fences are Markdown's: the lines inside go as typed (toolbar marks there don't apply),
     blank lines at a fence's edges go (HTML readers drop a code block's first line break), a
-    fence still open runs to the end, and `/plain` sends everything as typed.
+    fence still open runs to the end, and `/plain` sends everything as typed, with its words
+    escaped as HTML so no client, this one included, reads Markdown in them.
   - What one send carries goes in order: the words, then each attachment. Each is its own
     `Command::Send`, so the engine runs a room's sends one after another in the order they came
     (`Running::sends`). The SDK sends an attachment straight to the server, past the room's send
@@ -41,8 +53,11 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     composer adds lines. A slash command's name isn't part of its line, so `/plain ```` opens a
     fence for Enter like any other.
   - **Editing** a message puts back what was typed: its body, with the HTML's pills, when the
-    field rebuilt from it gives the same HTML again (`composer::typed_field`); else (a message
-    from another client, or one sent before Markdown) the HTML in the field as rich text, each
+    field rebuilt from it gives the same HTML again, as the SDK's sanitiser writes both out
+    (`composer::typed_field`, `html::same`; a pill's words inside an address aren't the pill);
+    else a message holding what a field can't (a table, a heading) as its Markdown
+    (`html::to_markdown`), its mentions and custom emoji pills again, and otherwise (a message from another
+    client, or one sent before Markdown) the HTML in the field as rich text, each
     code block with a language, and each right beside another block, as the fence it came from,
     longer than any line of backticks in its code. An edit counts as unchanged when its field is
     as it opened (text and formatting), so opening a message and sending it as it was sends no
@@ -53,23 +68,34 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
   - **The composer previews Markdown in place** (`ui::composer::markdown_preview`): the syntax
     stays visible and editable, dimmed, while what it formats shows formatted: bold, italic,
     strike, inline code on a tint, links in the accent, headings larger, quotes with a bar,
-    fenced code in the monospace face on a tint. Tables stay as typed (no preview).
+    fenced and indented code in the monospace face on a tint. Tables stay as typed (no preview).
+    Fences of backticks or tildes, in a typed quote too, hold Enter alike.
   - **The timeline draws messages with rune-kit's Markdown renderer**, the app's own and every
     other client's: a message's Markdown is its body when it came without HTML but with Markdown
     in it (its raw HTML escaped to show as typed, `markdown::html_as_typed`), else its HTML read back as Markdown
     (`matrix_core::html::to_markdown`: mentions as matrix.to links drawn as chips, custom emoji as
     their short code drawn as the picture, tables as pipe tables, code blocks as fences in their
     language, the reply fallback dropped, ☑/☐ list items as tasks). HTML Markdown can't hold
-    (spoilers, formulas) keeps the classic layout below. Line breaks stay line breaks; links
+    keeps the classic layout below: spoilers, formulas, underline, a custom emoji without an
+    ASCII short code (or two pictures under one), a table too large to fill out or wider than
+    the renderer's 128 columns, and anything whose Markdown, read back, shows other words, other
+    spacing between them or other inline formatting than the HTML (`<b>Note:</b>text`, which
+    Markdown's emphasis can't hug). Lists in a row alternate their markers (`-`/`*`, `.`/`)`)
+    so Markdown keeps them apart. A body without HTML draws as
+    Markdown only when it uses Markdown, its addresses as typed; plain words with a link keep the
+    classic layout. A link opens only to a web or mail address or a permalink, never the app's
+    own scheme (a spoiler's), which a sender could write to uncover one. Line breaks stay line breaks; links
     open as the app opens them. Received HTML is also parsed once on arrival with
     `TextEdit::from_html` (a sanitising parser) for what reads the message's words (previews,
     notifications, quotes, search, the classic layout). Every bare web address in a message,
     plain or formatted, becomes a link there too (`links::link_ranges`), except inside code and
-    where the sender already linked the words. Pressing a link opens it in the browser
+    where the sender already linked the words. Mention links are named in the reader's name
+    format where Markdown reads them as links (`markdown::mentions`), never in code. Pressing a link opens it in the browser
     (`on_link`, `State::open_link`). Blocks are keyed by where they start in the Markdown, as the
     classic layout keys its lines.
-  - **A code block** is a card: a header with its language (or "Code") on the left and a button
-    copying its code on the right, over its lines in the language's colours. A block opening a
+  - **A code block** (a diff or patch too, labelled with its own fence's language, read as
+    renderers read it: first word, any case, `rust,ignore` is `rust`) is a card: a header with its language (or "Code") on the left
+    and a button copying its code on the right, over its lines in the language's colours. A block opening a
     message starts below the reach of the message's hover toolbar (`TOOLBAR_OVERLAP`), which
     would otherwise cover that button.
   - A pasted lone web address goes into the draft as a link, and pasted over a selection links

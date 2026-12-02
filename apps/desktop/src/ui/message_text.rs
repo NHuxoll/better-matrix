@@ -187,19 +187,39 @@ fn markdown(key: &str, source: &str, edit: &TextEdit, look: Look<'_>, color: Col
     // Blocks keyed by where they start, as the classic layout keys its lines.
     let blocks: Vec<_> =
         matrix_core::markdown::block_starts(&source).into_iter().map(|at| (at, format!("{key}-{at}"))).collect();
-    let opens_with_code = matrix_core::markdown::opens_with_code(&source);
+    // A block opening the message, a diff or other code, keeps clear of the hover toolbar.
+    let is_diff = |language: &str| matches!(language, "diff" | "patch");
+    let opening = matrix_core::markdown::opening_code(&source);
+    let opens_with_diff = opening.as_deref().is_some_and(is_diff);
+    let opens_with_code = opening.is_some() && !opens_with_diff;
+    let diff_key = key.to_owned();
+    // The renderer counts diffs apart from other code: each is labelled with its own language.
+    let diffs: Vec<String> =
+        matrix_core::markdown::fence_languages(&source).into_iter().filter(|language| is_diff(language)).collect();
     let mut document = rune_kit::Markdown::new(source)
         .block_keys(blocks)
         .selectable(true)
         .hard_breaks(true)
         .wrap_anywhere(true)
-        .on_link_tx(|s: &mut State, url, tx| s.open_link(url, tx))
+        // Only addresses a link may lead to: never the app's own (a spoiler's), which a sender
+        // could otherwise write to uncover a spoiler for the reader.
+        .on_link_tx(|s: &mut State, url, tx| {
+            if openable(url) {
+                s.open_link(url, tx);
+            }
+        })
         .link_style(move |url| mention_look(url, &me, &palette))
         .code_frame(move |card, frame| {
             let key = format!("{frame_key}-code-{}", frame.index);
             // The renderer keys the frame as its block: the card inside keeps its own key.
             let opens = opens_with_code && frame.index == 0;
             col().w_full().child(code_card(&key, frame.language, frame.source.to_owned(), card, opens, &palette))
+        })
+        .diff_frame(move |card, frame| {
+            let key = format!("{diff_key}-diff-{}", frame.index);
+            let opens = opens_with_diff && frame.index == 0;
+            let language = diffs.get(frame.index).map_or("diff", String::as_str);
+            col().w_full().child(code_card(&key, Some(language), frame.source.to_owned(), card, opens, &palette))
         });
     let pictures = custom_emoji(edit, look);
     if !pictures.is_empty() {
@@ -219,34 +239,26 @@ fn markdown(key: &str, source: &str, edit: &TextEdit, look: Look<'_>, color: Col
 /// writes it: `[words](https://matrix.to/#/@id)`) named as the reader's name format names people
 /// ([`mention_name`]), as mention pills are.
 fn named_mentions<'a>(source: &'a str, names: &NameFormat) -> std::borrow::Cow<'a, str> {
-    const LINK: &str = "](https://matrix.to/#/@";
-    if *names == NameFormat::AsSet || !source.contains(LINK) {
+    if *names == NameFormat::AsSet {
         return std::borrow::Cow::Borrowed(source);
     }
-    let mut out = String::with_capacity(source.len());
+    let mut out = String::new();
     let mut at = 0;
-    for (close, _) in source.match_indices(LINK) {
-        // The link's words start after the last `[` before it that no backslash escapes.
-        let Some(open) = source[at..close]
-            .char_indices()
-            .rev()
-            .find(|&(i, c)| c == '[' && !source[..at + i].ends_with('\\'))
-            .map(|(i, _)| at + i)
-        else {
+    for (words, id) in matrix_core::markdown::mentions(source) {
+        let std::borrow::Cow::Owned(name) = mention_name(&unescaped(&source[words.clone()]), &id, names) else {
             continue;
         };
-        let id_start = close + LINK.len() - 1;
-        let Some(id_end) = source[id_start..].find(')').map(|end| id_start + end) else { continue };
-        let words = unescaped(&source[open + 1..close]);
-        let std::borrow::Cow::Owned(name) = mention_name(&words, &source[id_start..id_end], names) else { continue };
-        out.push_str(&source[at..=open]);
+        out.push_str(&source[at..words.start]);
         for c in name.chars() {
             if c.is_ascii_punctuation() {
                 out.push('\\');
             }
             out.push(c);
         }
-        at = close;
+        at = words.end;
+    }
+    if at == 0 {
+        return std::borrow::Cow::Borrowed(source);
     }
     out.push_str(&source[at..]);
     std::borrow::Cow::Owned(out)
@@ -295,13 +307,21 @@ fn markdown_style(color: Color, p: &Palette) -> rune_kit::MarkdownStyle {
 /// A mention's look in Markdown, as a mention pill's ([`pill`]): a link to a person or room on
 /// matrix.to draws as a chip, filled when it names the reader. Other links keep the link look.
 fn mention_look(url: &str, me: &str, p: &Palette) -> Option<(Span, rune::LinkPaint)> {
-    let id = url.strip_prefix("https://matrix.to/#/")?;
-    // A link to a message (`#/!room/$event`) is a link, not a mention.
-    if id.contains('/') || !matches!(id.chars().next(), Some('@' | '#' | '!')) {
-        return None;
-    }
-    let (bg, fg) = if id == me { (p.accent, p.on_accent) } else { (p.accent.alpha(0.14), p.accent) };
+    use matrix_core::LinkTarget;
+    let own = match matrix_core::Permalink::parse(url)?.target {
+        LinkTarget::User(id) => id == me,
+        LinkTarget::Room { event: None, .. } => false,
+        // A link to a message is a link, not a mention.
+        LinkTarget::Room { .. } => return None,
+    };
+    let (bg, fg) = if own { (p.accent, p.on_accent) } else { (p.accent.alpha(0.14), p.accent) };
     Some((Span::new(0, 0).bg(bg, 2.0).color(fg), rune::LinkPaint::new().bg(bg.alpha(bg.a * 0.8))))
+}
+
+/// Whether a link in a message may be opened: a web or mail address, or a permalink.
+fn openable(url: &str) -> bool {
+    let scheme = url.split_once(':').map(|(scheme, _)| scheme.to_ascii_lowercase());
+    matches!(scheme.as_deref(), Some("http" | "https" | "mailto")) || matrix_core::Permalink::is_permalink(url)
 }
 
 /// The pictures of `edit`'s custom emoji, by their short code without its colons, as Markdown
@@ -784,6 +804,56 @@ mod tests {
     }
 
     #[test]
+    fn a_link_in_a_message_should_open_only_web_mail_and_matrix_addresses() {
+        assert!(openable("https://x.org") && openable("mailto:a@x.org") && openable("matrix:u/bob:x.org"));
+        assert!(!openable("better-matrix:spoiler/$e/0") && !openable("file:///etc/passwd"));
+    }
+
+    #[test]
+    fn a_mention_link_written_in_code_should_stay_as_written() {
+        let source = "`[Doe, Jane](https://matrix.to/#/@jane:x.org)`";
+        assert_eq!(named_mentions(source, &NameFormat::CommaToSpace), source);
+    }
+
+    #[test]
+    fn the_readers_own_mention_should_stand_out_however_its_link_is_spelled() {
+        let p = super::super::theme::palette(true);
+        let own = |url: &str| mention_look(url, "@a=b:x.org", &p).map(|(span, _)| span);
+        assert_eq!(own("https://matrix.to/#/%40a%3Db%3Ax.org"), own("https://matrix.to/#/@a=b:x.org"));
+        assert_ne!(own("https://matrix.to/#/@a=b:x.org"), own("https://matrix.to/#/@c:x.org"));
+        assert!(mention_look("https://matrix.to/#/!r:x.org/$e", "@a=b:x.org", &p).is_none());
+    }
+
+    fn diff_block(s: &State, _: &mut rune::Cx<State>) -> El {
+        let rich = crate::state::rich_body("```diff\n-a\n+b\n```", None).unwrap_or_default();
+        formatted("message", &rich, test_look(s), &super::super::theme::palette(true))
+    }
+
+    #[test]
+    fn a_diff_should_get_a_code_header_too() {
+        let mut rt = Runtime::new(State::detached(), diff_block, (500.0, 300.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("message-diff-0-copy").is_some());
+    }
+
+    fn patch_after_diff(s: &State, _: &mut rune::Cx<State>) -> El {
+        let rich = crate::state::rich_body("```diff\n-a\n```\n\n```Patch,x\n+b\n```", None).unwrap_or_default();
+        formatted("message", &rich, test_look(s), &super::super::theme::palette(true))
+    }
+
+    #[test]
+    fn each_diff_should_be_labelled_with_its_own_language() {
+        let mut rt = Runtime::new(State::detached(), patch_after_diff, (500.0, 300.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let labels: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter_map(|e| e.text.filter(|text| matches!(text.as_str(), "diff" | "patch")))
+            .collect();
+        assert_eq!(labels, ["diff", "patch"]);
+    }
+
+    #[test]
     fn a_mention_in_markdown_should_show_in_the_readers_name_format() {
         let source = "hi [Doe, Jane](https://matrix.to/#/@jane:x.org) and [Ops](https://matrix.to/#/#ops:x.org)";
         assert_eq!(
@@ -791,6 +861,12 @@ mod tests {
             "hi [Jane Doe](https://matrix.to/#/@jane:x.org) and [Ops](https://matrix.to/#/#ops:x.org)"
         );
         assert_eq!(named_mentions(source, &NameFormat::AsSet), source);
+    }
+
+    #[test]
+    fn a_mention_link_written_in_a_tables_code_should_stay_as_written() {
+        let source = "| a |\n| --- |\n| `[Doe, Jane](https://matrix.to/#/@jane:x.org)` |";
+        assert_eq!(named_mentions(source, &NameFormat::CommaToSpace), source);
     }
 
     fn two_blocks(s: &State, _: &mut rune::Cx<State>) -> El {

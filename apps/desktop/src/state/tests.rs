@@ -6535,9 +6535,24 @@ fn plain_should_send_code_fences_as_typed() {
     s.send_message(ComposerTarget::Room, &mut Tx::default());
     let messages = sent(&mut commands);
     assert!(
-        matches!(messages.as_slice(), [Outgoing::Text { body, html: None, .. }] if body == "```\ncode\n```"),
+        matches!(
+            messages.as_slice(),
+            [Outgoing::Text { body, html: Some(html), .. }] if body == "```\ncode\n```" && html == "```<br>code<br>```"
+        ),
         "{messages:?}"
     );
+}
+
+#[test]
+fn plain_markdown_should_show_as_typed() {
+    let (mut s, mut commands) = state();
+    writing(&mut s, &mut commands);
+    s.composer.edit.insert("/plain **a** <b>");
+    s.send_message(ComposerTarget::Room, &mut Tx::default());
+    let messages = sent(&mut commands);
+    let [Outgoing::Text { body, html, .. }] = messages.as_slice() else { panic!("{messages:?}") };
+    let shown = super::accounts::rich_body(body, html.as_deref()).and_then(|rich| rich.markdown);
+    assert_eq!(shown.as_deref(), Some("\\*\\*a\\*\\* \\<b\\>"));
 }
 
 #[test]

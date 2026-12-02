@@ -582,8 +582,22 @@ fn decode(text: &str) -> String {
     out
 }
 
+/// Whether two pieces of Matrix HTML say the same, as the SDK's sanitiser writes them out
+/// (received HTML has been through it).
+///
+/// ```
+/// use matrix_core::html::same;
+/// assert!(same("<p><strong>a</strong></p>", "<p><strong>a</strong></p>"));
+/// assert!(!same("<h2>a</h2>", "<p><strong>a</strong></p>"));
+/// ```
+pub fn same(a: &str, b: &str) -> bool {
+    use matrix_sdk::ruma::html::{HtmlSanitizerMode, RemoveReplyFallback, sanitize_html};
+    let clean = |html: &str| sanitize_html(html, HtmlSanitizerMode::Compat, RemoveReplyFallback::Yes);
+    a == b || clean(a) == clean(b)
+}
+
 /// `text` safe inside HTML text and quoted attributes.
-fn escape(text: &str) -> String {
+pub fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {

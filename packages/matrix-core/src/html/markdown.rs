@@ -6,9 +6,14 @@
 use super::{attribute, decode, link_pill, mention_link, tag_name};
 
 /// `html` (Matrix HTML, as the SDK's sanitiser leaves it) as Markdown, or `None` when it holds
-/// what Markdown can't carry: a spoiler, whose words must stay hidden, or maths. A reply's
-/// quoted fallback is left out. Underline, colours, superscripts and the like keep their words
-/// only; images other than custom emoji, their description.
+/// what Markdown can't carry: a spoiler, whose words must stay hidden, maths, underline, a
+/// custom emoji without a short code the renderer draws (or two pictures under one), or a table
+/// too large to fill out. A reply's quoted fallback is left out. Colours, superscripts and the
+/// like keep their words only; images other than custom emoji, their description.
+///
+/// The Markdown is read back before it is given: when its words or their inline formatting
+/// (bold, italic, strikethrough, code, links) differ from the HTML's, as where Markdown's rules
+/// for emphasis can't say what the HTML does (`<b>Note:</b>text`), it's `None`.
 ///
 /// ```
 /// use matrix_core::html::to_markdown;
@@ -60,6 +65,64 @@ enum Container {
 struct List {
     ordered: bool,
     next: u64,
+    /// Whether an item was written: the first keeps the blank line before the list.
+    started: bool,
+    /// Whether its markers are the other spelling (`*`, `1)`), as a list right after one of its
+    /// kind needs, or Markdown reads the two as one.
+    other: bool,
+}
+
+/// The highest number a Markdown list item can have (nine digits).
+const LIST_MAX: u64 = 999_999_999;
+
+/// The most cells a table may fill out to (its rows by its widest row).
+const TABLE_CELLS: usize = 10_000;
+
+/// The most columns the renderer draws a table with.
+const TABLE_COLUMNS: usize = 128;
+
+/// Inline formatting a character is written in, as [`Writer`] and the read-back compare it.
+const STRONG: u8 = 1;
+const EMPHASIS: u8 = 2;
+const STRIKE: u8 = 4;
+const CODE: u8 = 8;
+const LINK: u8 = 16;
+
+/// Word characters in the inline formatting they show in, and where words part, as the
+/// read-back compares them: a separator is a space between two words of one block.
+#[derive(Default, PartialEq, Debug)]
+struct Words {
+    chars: Vec<(char, u8)>,
+    /// Whether the block has words yet.
+    started: bool,
+    spaced: bool,
+}
+
+impl Words {
+    fn push(&mut self, words: &str, style: u8) {
+        for c in words.chars() {
+            if c.is_whitespace() {
+                self.space();
+            } else {
+                if std::mem::take(&mut self.spaced) {
+                    self.chars.push((' ', 0));
+                }
+                self.started = true;
+                self.chars.push((c, style));
+            }
+        }
+    }
+
+    /// Parts the words before from the words after.
+    fn space(&mut self) {
+        self.spaced |= self.started;
+    }
+
+    /// Ends a block: no space parts it from the next.
+    fn part(&mut self) {
+        self.started = false;
+        self.spaced = false;
+    }
 }
 
 #[derive(Default)]
@@ -90,6 +153,17 @@ struct Writer {
     /// A code block being gathered: its language and code.
     pre: Option<(Option<String>, String)>,
     table: Option<Table>,
+    /// How many of each inline formatting are open: strong, emphasis, strikethrough.
+    open: [usize; 3],
+    /// The words written, in the formatting they're in, for the read-back.
+    written: Words,
+    /// The level and kind of the list closed last, and whether its markers were the other
+    /// spelling ([`List::other`]).
+    closed: Option<(usize, bool, bool)>,
+    /// Each custom emoji's short code and picture: one short code names one picture.
+    emoji: Vec<(String, String)>,
+    /// Why the HTML can't be written: something Markdown can't carry.
+    refused: bool,
 }
 
 impl Writer {
@@ -105,6 +179,27 @@ impl Writer {
         self.table.as_ref().is_some_and(|table| table.cell.is_some())
     }
 
+    /// The inline formatting open now.
+    fn style(&self) -> u8 {
+        let [strong, emphasis, strike] = self.open;
+        let mut style = 0;
+        for (count, flag) in [(strong, STRONG), (emphasis, EMPHASIS), (strike, STRIKE)] {
+            if count > 0 {
+                style |= flag;
+            }
+        }
+        if self.links.iter().any(Option::is_some) {
+            style |= LINK;
+        }
+        style
+    }
+
+    /// Notes `words`, written in `extra` beside the formatting open, for the read-back.
+    fn note(&mut self, words: &str, extra: u8) {
+        let style = self.style() | extra;
+        self.written.push(words, style);
+    }
+
     /// Words, as HTML shows them: runs of white space as one space, none at a line's start.
     fn text(&mut self, words: &str) {
         if let Some((_, code)) = &mut self.pre {
@@ -118,6 +213,7 @@ impl Writer {
         let in_cell = self.in_cell();
         for c in words.chars() {
             if c.is_ascii_whitespace() {
+                self.written.space();
                 let buffer = self.buffer();
                 if !buffer.is_empty() && !buffer.ends_with([' ', '\n']) {
                     buffer.push(' ');
@@ -125,6 +221,8 @@ impl Writer {
                 continue;
             }
             self.words_start();
+            let style = self.style();
+            self.written.push(c.encode_utf8(&mut [0; 4]), style);
             let buffer = self.buffer();
             if matches!(c, '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '&' | '~' | '|') || (c == '#' && in_cell) {
                 buffer.push('\\');
@@ -141,13 +239,25 @@ impl Writer {
         }
     }
 
-    /// Opens emphasis written as `marker`.
-    fn open_mark(&mut self, marker: &str) {
+    /// Opens emphasis written as `marker`, the `kind`th of [`Self::open`]. Right after the same
+    /// emphasis closed, it carries that on instead (`<b>a</b><b>b</b>` is `**ab**`).
+    fn open_mark(&mut self, kind: usize, marker: &str) {
+        self.open[kind] += 1;
+        if self.pending.is_empty() {
+            let buffer = self.buffer();
+            if let Some(kept) = buffer.strip_suffix(marker).filter(|kept| !kept.ends_with('\\')) {
+                let kept = kept.len();
+                buffer.truncate(kept);
+                return;
+            }
+        }
         self.pending.push_str(marker);
     }
 
-    /// Closes emphasis written as `marker`: right after its words, a space it swallowed after it.
-    fn close_mark(&mut self, marker: &str) {
+    /// Closes emphasis written as `marker`, the `kind`th of [`Self::open`]: right after its
+    /// words, a space it swallowed after it.
+    fn close_mark(&mut self, kind: usize, marker: &str) {
+        self.open[kind] = self.open[kind].saturating_sub(1);
         if let Some(kept) = self.pending.strip_suffix(marker) {
             // Nothing was written inside it.
             self.pending = kept.to_owned();
@@ -164,7 +274,7 @@ impl Writer {
     }
 
     fn open(&mut self, name: &str, tag: &str) -> Option<()> {
-        if attribute(tag, "data-mx-spoiler").is_some() || attribute(tag, "data-mx-maths").is_some() {
+        if attribute(tag, "data-mx-spoiler").is_some() || attribute(tag, "data-mx-maths").is_some() || name == "u" {
             return None;
         }
         if self.pre.is_some() {
@@ -184,9 +294,12 @@ impl Writer {
             return Some(());
         }
         match name {
+            // Blocks in a cell are parted by a space: a cell is one line.
+            "p" | "div" if self.in_cell() => self.text(" "),
             "p" | "div" => self.flush(),
             "br" if self.in_cell() => self.text(" "),
             "br" => {
+                self.written.space();
                 let buffer = self.buffer();
                 let trimmed = buffer.trim_end_matches(' ').len();
                 buffer.truncate(trimmed);
@@ -204,20 +317,35 @@ impl Writer {
             }
             "ul" | "ol" => {
                 self.flush();
-                let next = attribute(tag, "start").and_then(|start| start.trim().parse().ok()).unwrap_or(1);
-                self.lists.push(List { ordered: name == "ol", next });
+                let next = attribute(tag, "start").and_then(|start| start.trim().parse().ok()).unwrap_or(1u64);
+                let ordered = name == "ol";
+                let other = self
+                    .closed
+                    .is_some_and(|(level, kind, other)| level == self.lists.len() && kind == ordered && !other);
+                self.lists.push(List { ordered, next: next.min(LIST_MAX), started: false, other });
             }
             "li" => {
                 self.flush();
+                let first = self.lists.last().is_none_or(|list| !list.started);
                 let marker = match self.lists.last_mut() {
-                    Some(List { ordered: true, next }) => {
-                        *next += 1;
-                        format!("{}. ", *next - 1)
+                    Some(list) => {
+                        list.started = true;
+                        let number = list.next;
+                        list.next = (number + 1).min(LIST_MAX);
+                        match (list.ordered, list.other) {
+                            (true, false) => format!("{number}. "),
+                            (true, true) => format!("{number}) "),
+                            (false, false) => "- ".to_owned(),
+                            (false, true) => "* ".to_owned(),
+                        }
                     }
-                    _ => "- ".to_owned(),
+                    None => "- ".to_owned(),
                 };
                 self.containers.push(Container::Item { indent: marker.len(), marker: Some(marker) });
-                self.parted = false;
+                // The first item keeps the blank line a paragraph before the list needs.
+                if !first {
+                    self.parted = false;
+                }
             }
             "pre" => {
                 self.flush();
@@ -227,9 +355,9 @@ impl Writer {
                 self.words_start();
                 self.code = Some(String::new());
             }
-            "strong" | "b" => self.open_mark("**"),
-            "em" | "i" => self.open_mark("*"),
-            "del" | "s" | "strike" => self.open_mark("~~"),
+            "strong" | "b" => self.open_mark(0, "**"),
+            "em" | "i" => self.open_mark(1, "*"),
+            "del" | "s" | "strike" => self.open_mark(2, "~~"),
             "a" => {
                 let href = attribute(tag, "href").filter(|href| !href.is_empty()).map(|href| {
                     // A mention in any spelling (`matrix:` URIs too) as its matrix.to link.
@@ -244,9 +372,16 @@ impl Writer {
             "img" => {
                 let words = attribute(tag, "alt").or_else(|| attribute(tag, "title")).unwrap_or_default();
                 match attribute(tag, "src") {
-                    // A custom emoji, as its short code (`:blobcat:`), which the renderer draws.
-                    Some(src) if src.starts_with("mxc://") && is_short_code(&words) => {
+                    // A custom emoji, as its short code (`:blobcat:`), which the renderer draws;
+                    // one it can't name keeps the classic renderer, which draws any picture.
+                    Some(src) if src.starts_with("mxc://") => {
+                        let named = self.emoji.iter().find(|(name, _)| *name == words);
+                        if !is_short_code(&words) || named.is_some_and(|(_, picture)| *picture != src) {
+                            return None;
+                        }
+                        self.emoji.push((words.clone(), src));
                         self.words_start();
+                        self.note(&words, 0);
                         self.buffer().push_str(&words);
                     }
                     _ => self.text(&words),
@@ -273,6 +408,7 @@ impl Writer {
                         table.rows.push((name == "th", Vec::new()));
                     }
                     table.cell = Some(String::new());
+                    self.written.part();
                 }
             }
             _ => {}
@@ -291,6 +427,7 @@ impl Writer {
             return;
         }
         match name {
+            "p" | "div" if self.in_cell() => self.text(" "),
             "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => self.flush(),
             "blockquote" => {
                 self.flush();
@@ -301,7 +438,9 @@ impl Writer {
             }
             "ul" | "ol" => {
                 self.flush();
-                self.lists.pop();
+                if let Some(list) = self.lists.pop() {
+                    self.closed = Some((self.lists.len(), list.ordered, list.other));
+                }
                 self.parted = !matches!(self.containers.last(), Some(Container::Item { .. }));
             }
             "li" => {
@@ -316,7 +455,8 @@ impl Writer {
                 }
             }
             "code" => {
-                if let Some(code) = self.code.take() {
+                if let Some(code) = self.code.take().filter(|code| !code.is_empty()) {
+                    self.note(&code, CODE);
                     let in_cell = self.in_cell();
                     let code = if in_cell { code.replace('|', "\\|") } else { code };
                     let ticks = "`".repeat(longest_run(&code, '`') + 1);
@@ -324,16 +464,21 @@ impl Writer {
                     self.buffer().push_str(&format!("{ticks}{pad}{code}{pad}{ticks}"));
                 }
             }
-            "strong" | "b" => self.close_mark("**"),
-            "em" | "i" => self.close_mark("*"),
-            "del" | "s" | "strike" => self.close_mark("~~"),
+            "strong" | "b" => self.close_mark(0, "**"),
+            "em" | "i" => self.close_mark(1, "*"),
+            "del" | "s" | "strike" => self.close_mark(2, "~~"),
             "a" => {
                 if let Some(Some(href)) = self.links.pop() {
-                    let href = href.replace(' ', "%20").replace('(', "%28").replace(')', "%29");
+                    let href = crate::markdown::destination(&href);
                     let buffer = self.buffer();
+                    // A space ending its words goes after it, still parting them from the next.
+                    let spaced = buffer.ends_with(' ');
                     let trimmed = buffer.trim_end_matches(' ').len();
                     buffer.truncate(trimmed);
                     buffer.push_str(&format!("]({href})"));
+                    if spaced {
+                        buffer.push(' ');
+                    }
                 }
             }
             "th" | "td" => {
@@ -346,6 +491,11 @@ impl Writer {
             }
             "table" => {
                 if let Some(table) = self.table.take() {
+                    let columns = table.rows.iter().map(|(_, cells)| cells.len()).max().unwrap_or(0);
+                    if columns > TABLE_COLUMNS || table.rows.len().saturating_mul(columns) > TABLE_CELLS {
+                        self.refused = true;
+                        return;
+                    }
                     let lines = table_lines(table);
                     if !lines.is_empty() {
                         self.write_block(lines);
@@ -358,6 +508,7 @@ impl Writer {
 
     fn code_block(&mut self, language: Option<String>, code: &str) {
         let code = code.strip_suffix('\n').unwrap_or(code);
+        self.note(code, CODE);
         let fence = "`".repeat(longest_run(code, '`').max(2) + 1);
         let language = language.filter(|language| !language.contains(['`', ' '])).unwrap_or_default();
         let mut lines = vec![format!("{fence}{language}")];
@@ -369,6 +520,7 @@ impl Writer {
     /// Ends the block being written, as lines in its containers.
     fn flush(&mut self) {
         self.pending.clear();
+        self.written.part();
         let line = std::mem::take(&mut self.line);
         let lead = std::mem::take(&mut self.lead);
         let text = line.trim();
@@ -425,6 +577,7 @@ impl Writer {
             self.out.push('\n');
         }
         self.parted = !matches!(self.containers.last(), Some(Container::Item { .. }));
+        self.written.part();
     }
 
     fn finish(mut self) -> Option<String> {
@@ -435,8 +588,78 @@ impl Writer {
             self.text(&code);
         }
         self.flush();
-        Some(self.out.trim_end().to_owned())
+        let markdown = self.out.trim_end().to_owned();
+        (!self.refused && read_back(&markdown) == self.written).then_some(markdown)
     }
+}
+
+/// `markdown`'s words, each character in the inline formatting it shows in, as [`Writer`]
+/// notes the HTML's. A task's box reads as the ballot box the app sends it as.
+fn read_back(markdown: &str) -> Words {
+    use pulldown_cmark::{Event, Parser, TagEnd};
+    // How many of each are open, in the order of `FLAGS`.
+    const FLAGS: [u8; 5] = [STRONG, EMPHASIS, STRIKE, CODE, LINK];
+    let mut open = [0usize; 5];
+    let mut written = Words::default();
+    let flag = |tag: &TagEnd| match tag {
+        TagEnd::Strong => Some(0),
+        TagEnd::Emphasis => Some(1),
+        TagEnd::Strikethrough => Some(2),
+        TagEnd::CodeBlock => Some(3),
+        TagEnd::Link => Some(4),
+        _ => None,
+    };
+    let inline = |tag: &TagEnd| {
+        matches!(
+            tag,
+            TagEnd::Strong
+                | TagEnd::Emphasis
+                | TagEnd::Strikethrough
+                | TagEnd::Link
+                | TagEnd::Image
+                | TagEnd::Superscript
+                | TagEnd::Subscript
+        )
+    };
+    let style = |open: &[usize; 5], code: bool| {
+        let open =
+            FLAGS.into_iter().zip(open).filter(|(_, count)| **count > 0).fold(0, |style, (flag, _)| style | flag);
+        if code { open | CODE } else { open }
+    };
+    for event in Parser::new_ext(markdown, crate::markdown::OPTIONS) {
+        let (words, code) = match event {
+            Event::Start(tag) => {
+                let tag = tag.to_end();
+                if let Some(at) = flag(&tag) {
+                    open[at] += 1;
+                }
+                if !inline(&tag) {
+                    written.part();
+                }
+                continue;
+            }
+            Event::End(tag) => {
+                if let Some(at) = flag(&tag) {
+                    open[at] = open[at].saturating_sub(1);
+                }
+                if !inline(&tag) {
+                    written.part();
+                }
+                continue;
+            }
+            Event::SoftBreak | Event::HardBreak => {
+                written.space();
+                continue;
+            }
+            // The space after the box is the marker's.
+            Event::TaskListMarker(checked) => (if checked { "\u{2611} " } else { "\u{2610} " }.into(), false),
+            Event::Code(code) => (code, true),
+            Event::Text(words) | Event::Html(words) | Event::InlineHtml(words) => (words, false),
+            _ => continue,
+        };
+        written.push(&words, style(&open, code));
+    }
+    written
 }
 
 /// A line's words with what would start a block there escaped: a heading's `#`, a quote's `>`
@@ -465,12 +688,13 @@ fn table_lines(table: Table) -> Vec<String> {
     lines
 }
 
-/// Whether `words` is a custom emoji's short code: `:name:` with nothing Markdown would read.
+/// Whether `words` is a custom emoji's short code as the renderer names them: `:name:`, the name
+/// ASCII letters, digits, `_`, `+` and `-`.
 fn is_short_code(words: &str) -> bool {
     words.len() > 2
         && words.starts_with(':')
         && words.ends_with(':')
-        && words[1..words.len() - 1].chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '+'))
+        && words[1..words.len() - 1].chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+'))
 }
 
 /// The longest run of `c` in `text`.
@@ -487,9 +711,88 @@ mod tests {
     }
 
     #[test]
+    fn emphasis_markdown_cant_hug_should_keep_the_classic_renderer() {
+        assert_eq!(to_markdown("<strong>Note:</strong>text"), None);
+        assert_eq!(to_markdown("foo<b>(bar)</b>"), None);
+    }
+
+    #[test]
+    fn the_same_emphasis_twice_in_a_row_should_read_as_one() {
+        assert_eq!(md("<b>a</b><b>b</b> and <em>c</em><em>d</em>"), "**ab** and *cd*");
+    }
+
+    #[test]
+    fn underline_should_keep_the_classic_renderer() {
+        assert_eq!(to_markdown("<u>under</u>"), None);
+    }
+
+    #[test]
+    fn a_custom_emoji_the_renderer_cant_name_should_keep_the_classic_renderer() {
+        for html in [
+            "<img data-mx-emoticon src=\"mxc://x/a\">",
+            "<img data-mx-emoticon src=\"mxc://x/a\" alt=\":caf\u{e9}:\">",
+            "<img data-mx-emoticon src=\"mxc://x/a\" alt=\":_cat_:\">",
+            "<img data-mx-emoticon src=\"mxc://x/a\" alt=\":cat:\"><img data-mx-emoticon src=\"mxc://x/b\" alt=\":cat:\">",
+        ] {
+            assert_eq!(to_markdown(html), None, "{html}");
+        }
+    }
+
+    #[test]
+    fn a_table_too_large_to_fill_out_should_keep_the_classic_renderer() {
+        let wide = format!("<tr>{}</tr>", "<td>x</td>".repeat(200));
+        let html = format!("<table>{wide}{}</table>", "<tr><td>y</td></tr>".repeat(100));
+        assert_eq!(to_markdown(&html), None);
+    }
+
+    #[test]
+    fn a_list_after_a_paragraph_should_stay_a_list() {
+        assert_eq!(md("<p>x</p><ol start=\"3\"><li>c</li></ol>"), "x\n\n3. c");
+    }
+
+    #[test]
+    fn a_list_starting_past_what_markdown_numbers_should_count_from_its_largest_number() {
+        assert_eq!(md("<ol start=\"18446744073709551615\"><li>a</li><li>b</li></ol>"), "999999999. a\n999999999. b");
+    }
+
+    #[test]
+    fn a_link_should_keep_its_address_as_written() {
+        let html = "<a href=\"https://en.wikipedia.org/wiki/Rust_(language)?a&amp;copy;=1\">Rust</a>";
+        assert_eq!(md(html), "[Rust](<https://en.wikipedia.org/wiki/Rust_(language)?a\\&copy;=1>)");
+    }
+
+    #[test]
     fn ballot_boxes_opening_list_items_should_read_as_tasks() {
         let html = "<ul><li>\u{2611} Benchmarks</li><li>\u{2610} Changelog</li><li>Plain \u{2610}</li></ul>";
         assert_eq!(to_markdown(html).as_deref(), Some("- [x] Benchmarks\n- [ ] Changelog\n- Plain \u{2610}"));
+    }
+
+    #[test]
+    fn a_space_ending_a_links_words_should_still_part_them_from_the_next() {
+        assert_eq!(md("<a href=\"https://x.org\">read </a>more"), "[read](https://x.org) more");
+    }
+
+    #[test]
+    fn words_markdown_would_run_together_should_keep_the_classic_renderer() {
+        // Markdown drops the space at the start of a code span spaced on both sides.
+        assert_eq!(to_markdown("a<code> b </code>c"), None);
+    }
+
+    #[test]
+    fn two_lists_in_a_row_should_stay_two_lists() {
+        assert_eq!(md("<ul><li>a</li></ul><ul><li>b</li></ul>"), "- a\n\n* b");
+        assert_eq!(md("<ol><li>a</li></ol><ol><li>b</li></ol><ol><li>c</li></ol>"), "1. a\n\n1) b\n\n1. c");
+    }
+
+    #[test]
+    fn a_table_wider_than_the_renderer_draws_should_keep_the_classic_renderer() {
+        let html = format!("<table><tr>{}</tr></table>", "<td>x</td>".repeat(129));
+        assert_eq!(to_markdown(&html), None);
+    }
+
+    #[test]
+    fn paragraphs_in_a_table_cell_should_stay_apart() {
+        assert_eq!(md("<table><tr><td><p>a</p><p>b</p></td></tr></table>"), "| a b |\n| --- |");
     }
 
     #[test]
