@@ -82,10 +82,12 @@ fn convert(html: &str, hold: bool) -> Option<String> {
 /// A block holding others, outermost first.
 enum Container {
     Quote,
-    /// A list item: how far its lines are indented, and its marker until its first line takes it.
+    /// A list item: how far its lines are indented, its marker until its first line takes it,
+    /// and whether it's its list's first.
     Item {
         indent: usize,
         marker: Option<String>,
+        first: bool,
     },
 }
 
@@ -384,7 +386,7 @@ impl Writer {
                     }
                     None => "- ".to_owned(),
                 };
-                self.containers.push(Container::Item { indent: marker.len(), marker: Some(marker) });
+                self.containers.push(Container::Item { indent: marker.len(), marker: Some(marker), first });
                 // The first item keeps the blank line a paragraph before the list needs.
                 if !first {
                     self.parted = false;
@@ -490,8 +492,10 @@ impl Writer {
             }
             "li" => {
                 self.flush();
-                // An empty item still holds its place: without it the next renumbers.
-                if let Some(Container::Item { marker: Some(_), .. }) = self.containers.last() {
+                // An empty item still holds its place: without it the next renumbers. Opening its
+                // list, it can't follow a paragraph's line: it'd go on with it, or underline it.
+                if let Some(Container::Item { marker: Some(_), first, .. }) = self.containers.last() {
+                    self.parted |= *first;
                     self.write_block(vec![String::new()]);
                     let line = self.out.trim_end().len();
                     self.out.truncate(line);
@@ -607,7 +611,7 @@ impl Writer {
                 opens_item = false;
                 match container {
                     Container::Quote => self.out.push_str("> "),
-                    Container::Item { indent, marker } => match marker.take() {
+                    Container::Item { indent, marker, .. } => match marker.take() {
                         Some(marker) => {
                             self.out.push_str(&marker);
                             opens_item = true;
@@ -909,6 +913,21 @@ mod tests {
         let markdown = md("<ol><li>one</li><li></li><li>three</li></ol>");
         assert_eq!(markdown, "1. one\n2.\n3. three");
         assert_eq!(crate::markdown::to_html(&markdown).unwrap_or_default().matches("<li").count(), 3);
+    }
+
+    #[test]
+    fn an_empty_first_item_in_a_nested_list_should_leave_its_parent_a_list_item() {
+        for (source, items) in [
+            ("<ul><li>parent<ul><li></li><li>child</li></ul></li></ul>", 3),
+            ("<ul><li>parent<ul><li></li></ul></li></ul>", 2),
+            ("<ol><li>parent<ul><li></li></ul></li></ol>", 2),
+            ("<ul><li>parent<ol><li></li><li>child</li></ol></li></ul>", 3),
+        ] {
+            let markdown = md(source);
+            let html = crate::markdown::to_html(&markdown).unwrap_or_default();
+            assert!(!html.contains("<h2"), "{markdown:?} {html}");
+            assert_eq!(html.matches("<li").count(), items, "{markdown:?} {html}");
+        }
     }
 
     #[test]

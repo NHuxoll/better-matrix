@@ -89,7 +89,8 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     of backticks in its code. An edit counts as unchanged when its field is as it opened (text and
     formatting), so opening a message and sending it as it was sends no edit.
   - **Pasting** text that is Markdown (`markdown::is_formatted`) puts it in as written (line
-    breaks folded to `\n`); when its HTML holds the same words with formatting besides (a draft
+    breaks folded to `\n`), without the formatting it replaces (a selected link would make its
+    syntax the link's words); when its HTML holds the same words with formatting besides (a draft
     copied from a composer: toolbar bold beside typed `**`), that formatting goes over the text
     as written, matched character for character past the blank space HTML collapses, links and
     inline code too, its blocks line by line (each on the line holding its first character when a

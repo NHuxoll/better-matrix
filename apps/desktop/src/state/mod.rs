@@ -6064,7 +6064,7 @@ impl State {
         // Markdown pastes as it is written, as the composer writes Markdown (ADR 0007): the HTML
         // an editor or page puts beside it would lose what a field can't hold (a table, say).
         if markdown && !code && !linked {
-            composer.edit.paste(content.text());
+            composer.paste_markdown(content.text());
             return true;
         }
         if matrix_core::links::is_link(content.text())

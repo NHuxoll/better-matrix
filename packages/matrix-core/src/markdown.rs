@@ -532,7 +532,13 @@ fn markup_edits(text: &str, images: bool, all: bool) -> Vec<(Range<usize>, Strin
             // An image shows as the link it's sent as: pictures aren't fetched from anywhere. In
             // a link, it's its words, as links don't nest.
             Event::Start(Tag::Image { .. }) if images && links > 0 => image = Some((range.clone(), String::new())),
-            Event::Start(Tag::Image { .. }) if images => edits.push((range.start..range.start + 1, String::new())),
+            Event::Start(Tag::Image { .. }) if images => {
+                // A `!` before it stays one, not the next image's marker once this one's is gone.
+                if text[..range.start].ends_with('!') && !text[..range.start].ends_with("\\!") {
+                    edits.push(escape(range.start - 1));
+                }
+                edits.push((range.start..range.start + 1, String::new()));
+            }
             Event::End(TagEnd::Image) => {
                 if let Some((source, words)) = image.take() {
                     edits.push((source, words));
@@ -1054,6 +1060,12 @@ mod tests {
         let shown = super::html(&html_as_typed(text));
         assert_eq!(shown, super::html(text), "{shown}");
         assert!(!shown.contains('!'), "{shown}");
+    }
+
+    #[test]
+    fn an_exclamation_mark_before_an_image_in_a_plain_body_should_stay() {
+        let text = "wow!![cat](https://img.org/cat)";
+        assert_eq!(super::html(&html_as_typed(text)), super::html(text));
     }
 
     #[test]

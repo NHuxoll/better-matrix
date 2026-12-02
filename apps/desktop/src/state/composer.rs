@@ -1153,27 +1153,52 @@ fn with_pills(
     Some(field)
 }
 
+/// Pastes `text` holding none of the formatting it replaces: a link selected and pasted over
+/// would spread over it, making its Markdown the link's words.
+fn paste_bare(edit: &mut TextEdit, text: &str) {
+    let start = edit.anchor.min(edit.focus);
+    let kept = edit.text.len() - (edit.anchor.max(edit.focus) - start);
+    edit.paste(text);
+    let pasted = start..start + (edit.text.len() - kept);
+    let marks = edit
+        .marks()
+        .iter()
+        .flat_map(|mark| {
+            [mark.start..mark.end.min(pasted.start), mark.start.max(pasted.end)..mark.end]
+                .into_iter()
+                .filter(|range| range.start < range.end)
+                .map(|range| rune::MarkRange::new(range, mark.mark.clone()))
+        })
+        .collect();
+    edit.set_marks(marks);
+}
+
 /// Whether `html` styles an element (another app's copy): a tag with a `style` attribute, not
 /// `style=` in words or in an attribute's value.
 fn styled(html: &str) -> bool {
-    html.to_ascii_lowercase().split('<').skip(1).any(|tag| {
-        let tag = tag.split('>').next().unwrap_or_default();
-        // The tag outside its quoted values.
-        let mut quote = None;
-        let names: String = tag
-            .chars()
-            .filter(|&c| {
-                match quote {
-                    Some(open) if c == open => quote = None,
-                    Some(_) => {}
-                    None if matches!(c, '"' | '\'') => quote = Some(c),
-                    None => return true,
+    // Whether in a tag, the quote its value is in, and the word so far.
+    let (mut tag, mut quote, mut word) = (false, None, String::new());
+    for c in html.chars().map(|c| c.to_ascii_lowercase()) {
+        match (tag, quote) {
+            (false, _) => tag = c == '<',
+            (true, Some(open)) => {
+                if c == open {
+                    quote = None;
                 }
-                false
-            })
-            .collect();
-        names.split(|c: char| c.is_whitespace() || c == '/').any(|word| word.split('=').next() == Some("style"))
-    })
+            }
+            (true, None) => match c {
+                '"' | '\'' => quote = Some(c),
+                '>' => tag = false,
+                '=' if word == "style" => return true,
+                c if c.is_whitespace() || matches!(c, '/' | '=') => word.clear(),
+                c => word.push(c),
+            },
+        }
+        if !tag {
+            word.clear();
+        }
+    }
+    false
 }
 
 /// Each line of `text` with the block (and soft break) its `field` copy gives it: line for line
@@ -1882,6 +1907,11 @@ impl Composer {
         });
     }
 
+    /// A paste of Markdown `text` as written; one step to undo.
+    pub fn paste_markdown(&mut self, text: &str) {
+        self.edit.undo_group(|edit| paste_bare(edit, text));
+    }
+
     /// A paste of Markdown `text` whose `html` holds its words with formatting besides (a draft
     /// copied from a composer: toolbar bold beside typed `**`): the text goes in as written and
     /// the HTML's formatting over it, its marks matched character for character past the blank
@@ -1922,7 +1952,7 @@ impl Composer {
             return false;
         }
         self.edit.undo_group(|edit| {
-            edit.paste(&text);
+            paste_bare(edit, &text);
             let mapped = marks.iter().filter_map(|mark| {
                 let from = theirs.partition_point(|shown| shown.0 < mark.start);
                 let to = theirs.partition_point(|shown| shown.0 < mark.end);
@@ -1930,15 +1960,7 @@ impl Composer {
                 (from < to)
                     .then(|| rune::MarkRange::new(start + ours[from].0..start + last.0 + last.1, mark.mark.clone()))
             });
-            // The pasted text takes only the copy's formatting: none a replaced link spread over it.
-            let pasted = start..start + text.len();
-            let kept = edit.marks().iter().flat_map(|mark| {
-                [mark.start..mark.end.min(pasted.start), mark.start.max(pasted.end)..mark.end]
-                    .into_iter()
-                    .filter(|range| range.start < range.end)
-                    .map(|range| rune::MarkRange::new(range, mark.mark.clone()))
-            });
-            let all = kept.chain(mapped).collect();
+            let all = edit.marks().iter().cloned().chain(mapped).collect();
             edit.set_marks(all);
             if blocks {
                 let mut kept = edit.blocks().to_vec();
@@ -1997,6 +2019,7 @@ mod tests {
         assert!(styled("<P CLASS=x STYLE='a'>x</P>"));
         assert!(!styled("<a href=\"https://x.org/?style=dark\">x</a>"));
         assert!(!styled("<p>use style=x</p>"));
+        assert!(styled("<span title=\"3 > 2\" style=\"font-weight: bold\">x</span>"));
     }
 
     fn composer(text: &str) -> Composer {

@@ -9356,3 +9356,20 @@ fn a_copied_draft_pasted_over_a_link_should_not_take_on_its_address() {
     assert!(!html.contains("old.org"), "{html}");
     assert!(html.contains("<strong>today</strong>"), "{html}");
 }
+
+#[test]
+fn markdown_pasted_over_a_link_should_not_take_on_its_address() {
+    let (mut s, _) = state();
+    s.composer.edit.insert("see guide");
+    s.composer.edit.set_selection(4, 9);
+    s.composer.edit.set_link(Some("https://old.org"));
+    s.composer.edit.set_selection(4, 9);
+    let content = rune::clipboard::ClipboardContent::new("**today**");
+    assert!(s.paste_into_composer(ComposerTarget::Room, &content));
+    let (_, sent) = s.composer.take_outgoing(crate::state::Emoticons::AsEmoji);
+    let html = match sent.as_slice() {
+        [Outgoing::Text { html, .. }] => html.clone().unwrap_or_default(),
+        _ => String::new(),
+    };
+    assert_eq!(html, "<p>see <strong>today</strong></p>");
+}
