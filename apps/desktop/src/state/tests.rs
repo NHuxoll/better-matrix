@@ -9301,3 +9301,58 @@ fn a_toolbar_list_pasted_after_words_should_leave_their_line_a_paragraph() {
     assert_eq!(s.composer.edit.text, "see a **b**\nc");
     assert_eq!(s.composer.edit.blocks(), [rune::Block::Paragraph, rune::Block::Bullet(0)]);
 }
+
+#[test]
+fn a_copied_draft_linking_an_address_with_style_in_it_should_keep_its_markdown() {
+    let (mut s, _) = state();
+    s.composer.edit.insert("Notes\n\n- parent\n  - child");
+    s.composer.edit.set_selection(0, 5);
+    s.composer.edit.set_link(Some("https://example.com/?style=dark"));
+    let (before, after) = sent_before_and_after_a_copy(&mut s);
+    assert_eq!(after, before);
+}
+
+#[test]
+fn a_copied_draft_with_two_toolbar_quotes_parted_by_blank_lines_should_keep_them_apart() {
+    let (mut s, _) = state();
+    s.composer.edit.insert("one **a**\n\n\nq1\n\n\nq2");
+    s.composer.edit.set_blocks(vec![
+        rune::Block::Paragraph,
+        rune::Block::Paragraph,
+        rune::Block::Paragraph,
+        rune::Block::Quote,
+        rune::Block::Paragraph,
+        rune::Block::Paragraph,
+        rune::Block::Quote,
+    ]);
+    s.composer.edit.set_soft_breaks(vec![1, 2, 4, 5]);
+    let (before, after) = sent_before_and_after_a_copy(&mut s);
+    assert_eq!(before.matches("<blockquote>").count(), 2, "{before}");
+    assert_eq!(after, before);
+}
+
+#[test]
+fn a_copied_draft_pasted_over_a_link_should_not_take_on_its_address() {
+    let mut copied = Composer::default();
+    copied.edit.insert("guide **today**");
+    copied.edit.set_selection(0, 5);
+    copied.edit.set_link(Some("https://new.org"));
+    copied.edit.set_selection(0, copied.edit.text.len());
+    let html = copied.edit.selected_html();
+    let (mut s, _) = state();
+    s.composer.edit.insert("see link");
+    s.composer.edit.set_selection(4, 8);
+    s.composer.edit.set_link(Some("https://old.org"));
+    s.composer.edit.set_selection(4, 8);
+    let content = rune::clipboard::ClipboardContent::new("guide **today**").with_html(&html);
+    if !s.paste_into_composer(ComposerTarget::Room, &content) {
+        s.composer.edit.paste_html(&html, "guide **today**");
+    }
+    let (_, sent) = s.composer.take_outgoing(crate::state::Emoticons::AsEmoji);
+    let html = match sent.as_slice() {
+        [Outgoing::Text { html, .. }] => html.clone().unwrap_or_default(),
+        _ => String::new(),
+    };
+    assert!(!html.contains("old.org"), "{html}");
+    assert!(html.contains("<strong>today</strong>"), "{html}");
+}

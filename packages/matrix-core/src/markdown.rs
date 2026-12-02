@@ -297,7 +297,7 @@ fn language(info: &str) -> String {
 /// assert_eq!(html_as_typed("<alice> **hi**"), "\\<alice> **hi**");
 /// assert_eq!(html_as_typed("see <https://x.org>"), "see <https://x.org>");
 /// assert_eq!(html_as_typed("https://x.org/__init__"), "https://x.org/\\_\\_init\\_\\_");
-/// assert_eq!(html_as_typed("![cat](https://x.org/c.png)"), "\\![cat](https://x.org/c.png)");
+/// assert_eq!(html_as_typed("![cat](https://x.org/c.png)"), "[cat](https://x.org/c.png)");
 /// ```
 pub fn html_as_typed(text: &str) -> std::borrow::Cow<'_, str> {
     as_typed(text, true)
@@ -532,7 +532,7 @@ fn markup_edits(text: &str, images: bool, all: bool) -> Vec<(Range<usize>, Strin
             // An image shows as the link it's sent as: pictures aren't fetched from anywhere. In
             // a link, it's its words, as links don't nest.
             Event::Start(Tag::Image { .. }) if images && links > 0 => image = Some((range.clone(), String::new())),
-            Event::Start(Tag::Image { .. }) if images => edits.push(escape(range.start)),
+            Event::Start(Tag::Image { .. }) if images => edits.push((range.start..range.start + 1, String::new())),
             Event::End(TagEnd::Image) => {
                 if let Some((source, words)) = image.take() {
                     edits.push((source, words));
@@ -1046,6 +1046,14 @@ mod tests {
             to_html("<p>Use `Vec<T>` here</p>").as_deref(),
             Some("<p>&lt;p&gt;Use <code>Vec&lt;T&gt;</code> here&lt;/p&gt;</p>")
         );
+    }
+
+    #[test]
+    fn an_image_in_a_plain_body_should_show_as_the_link_it_is_sent_as() {
+        let text = "see ![diagram](https://img.org/d.png)";
+        let shown = super::html(&html_as_typed(text));
+        assert_eq!(shown, super::html(text), "{shown}");
+        assert!(!shown.contains('!'), "{shown}");
     }
 
     #[test]

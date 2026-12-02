@@ -1153,17 +1153,33 @@ fn with_pills(
     Some(field)
 }
 
-/// Whether `html` styles an element (another app's copy), not merely mentions `style=` in words.
+/// Whether `html` styles an element (another app's copy): a tag with a `style` attribute, not
+/// `style=` in words or in an attribute's value.
 fn styled(html: &str) -> bool {
-    html.to_ascii_lowercase()
-        .split('<')
-        .skip(1)
-        .any(|tag| tag.split('>').next().is_some_and(|inside| inside.contains("style=")))
+    html.to_ascii_lowercase().split('<').skip(1).any(|tag| {
+        let tag = tag.split('>').next().unwrap_or_default();
+        // The tag outside its quoted values.
+        let mut quote = None;
+        let names: String = tag
+            .chars()
+            .filter(|&c| {
+                match quote {
+                    Some(open) if c == open => quote = None,
+                    Some(_) => {}
+                    None if matches!(c, '"' | '\'') => quote = Some(c),
+                    None => return true,
+                }
+                false
+            })
+            .collect();
+        names.split(|c: char| c.is_whitespace() || c == '/').any(|word| word.split('=').next() == Some("style"))
+    })
 }
 
 /// Each line of `text` with the block (and soft break) its `field` copy gives it: line for line
-/// when the line counts match, else each field line on the text line holding its first shown
-/// character, and a blank line between two placed ones going on in the block before it.
+/// when the line counts match, else each field line with words on the text line holding its
+/// first shown character, the blank ones between filling the gap from its end, and a blank line
+/// left over going on in the block before it.
 fn placed_blocks(
     field: &TextEdit,
     text: &str,
@@ -1176,7 +1192,9 @@ fn placed_blocks(
         return lines.iter().map(|line| Some((line.block, line.soft_break))).collect();
     }
     let mut placed = vec![None; starts.len()];
-    for line in &lines {
+    // Each field line with words and the text line it's placed on, in order.
+    let mut anchors: Vec<(usize, usize)> = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
         let shown = theirs.partition_point(|shown| shown.0 < line.range.start);
         if theirs.get(shown).is_some_and(|shown| shown.0 < line.range.end)
             && let Some(ours) = ours.get(shown)
@@ -1184,7 +1202,16 @@ fn placed_blocks(
             let at = starts.partition_point(|start| *start <= ours.0).saturating_sub(1);
             if let Some(slot) = placed.get_mut(at) {
                 *slot = Some((line.block, line.soft_break));
+                anchors.push((index, at));
             }
+        }
+    }
+    // The field's blank lines between two placed ones fill the gap from its end: the `<br>`s
+    // that go missing end the block before it.
+    for pair in anchors.windows(2) {
+        let [(from, above), (to, below)] = [pair[0], pair[1]];
+        for (line, at) in lines[from + 1..to].iter().rev().zip((above + 1..below).rev()) {
+            placed[at] = Some((line.block, line.soft_break));
         }
     }
     let mut before = None;
@@ -1903,7 +1930,15 @@ impl Composer {
                 (from < to)
                     .then(|| rune::MarkRange::new(start + ours[from].0..start + last.0 + last.1, mark.mark.clone()))
             });
-            let all = edit.marks().iter().cloned().chain(mapped).collect();
+            // The pasted text takes only the copy's formatting: none a replaced link spread over it.
+            let pasted = start..start + text.len();
+            let kept = edit.marks().iter().flat_map(|mark| {
+                [mark.start..mark.end.min(pasted.start), mark.start.max(pasted.end)..mark.end]
+                    .into_iter()
+                    .filter(|range| range.start < range.end)
+                    .map(|range| rune::MarkRange::new(range, mark.mark.clone()))
+            });
+            let all = kept.chain(mapped).collect();
             edit.set_marks(all);
             if blocks {
                 let mut kept = edit.blocks().to_vec();
@@ -1955,6 +1990,14 @@ impl Composer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_style_attribute_should_count_as_another_apps_styles() {
+        assert!(styled("<span style=\"color: red\">x</span>"));
+        assert!(styled("<P CLASS=x STYLE='a'>x</P>"));
+        assert!(!styled("<a href=\"https://x.org/?style=dark\">x</a>"));
+        assert!(!styled("<p>use style=x</p>"));
+    }
 
     fn composer(text: &str) -> Composer {
         let mut c = Composer::default();

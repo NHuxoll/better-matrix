@@ -490,6 +490,13 @@ impl Writer {
             }
             "li" => {
                 self.flush();
+                // An empty item still holds its place: without it the next renumbers.
+                if let Some(Container::Item { marker: Some(_), .. }) = self.containers.last() {
+                    self.write_block(vec![String::new()]);
+                    let line = self.out.trim_end().len();
+                    self.out.truncate(line);
+                    self.out.push('\n');
+                }
                 if let Some(at) = self.containers.iter().rposition(|c| matches!(c, Container::Item { .. })) {
                     self.containers.truncate(at);
                 }
@@ -895,6 +902,13 @@ mod tests {
     #[test]
     fn nested_lists_should_keep_their_levels() {
         assert_eq!(md("<ul><li>one<ul><li>inner</li></ul></li><li>two</li></ul>"), "- one\n  - inner\n- two");
+    }
+
+    #[test]
+    fn an_empty_list_item_should_keep_its_place() {
+        let markdown = md("<ol><li>one</li><li></li><li>three</li></ol>");
+        assert_eq!(markdown, "1. one\n2.\n3. three");
+        assert_eq!(crate::markdown::to_html(&markdown).unwrap_or_default().matches("<li").count(), 3);
     }
 
     #[test]

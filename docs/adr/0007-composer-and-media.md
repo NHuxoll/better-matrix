@@ -119,10 +119,12 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     definition is syntax, which the toolbar's formatting keeps out of.
   - **The timeline draws messages with rune-kit's Markdown renderer**, the app's own and every other
     client's: a message's Markdown is its body when it came without HTML but with Markdown in it
-    (its raw HTML escaped to show as typed, `markdown::html_as_typed`), else its HTML read back as
+    (its raw HTML escaped to show as typed, its images as the links they're sent as,
+    `markdown::html_as_typed`), else its HTML read back as
     Markdown (`matrix_core::html::to_markdown`: mentions as matrix.to links drawn as chips, custom
     emoji as their short code drawn as the picture, tables as pipe tables, code blocks as fences in
-    their language, the reply fallback dropped, ☑/☐ list items as tasks). HTML Markdown can't hold
+    their language, the reply fallback dropped, ☑/☐ list items as tasks, an empty item keeping its
+    place). HTML Markdown can't hold
     keeps the classic layout below: spoilers, formulas, underline, a custom emoji without an ASCII
     short code (or two pictures under one, or words spelling its short code), a table too large to
     fill out or wider than the renderer's 128 columns, and anything whose Markdown, read back, shows
