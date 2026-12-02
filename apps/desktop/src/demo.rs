@@ -1311,9 +1311,9 @@ pub fn search(s: &mut State) {
         .flat_map(|(room, messages)| {
             messages.into_iter().filter_map(move |message| {
                 let body = message.content.plain().split_whitespace().collect::<Vec<_>>().join(" ");
-                let matched = matrix_core::search::fuzzy_match(&body, "gr")?;
+                let matched = matrix_core::search::word_match(&body, "gr")?;
                 Some((
-                    matched.rank,
+                    matched.fit,
                     matrix_core::MessageHit {
                         room_id: room.room_id.clone(),
                         event_id: message.event_id,
@@ -1691,7 +1691,7 @@ pub fn image_packs(s: &mut State) {
     demo_pack_pictures(s);
 }
 
-/// Markdown: a message with a heading, a list, a task list and a table, the next opening with a
+/// Markdown: a message with a heading, a list, a task list, a table and a rule, the next opening with a
 /// code block, and Markdown typed in the composer, previewed as it's written.
 pub fn markdown(s: &mut State) {
     seed(s);
@@ -1711,7 +1711,7 @@ pub fn markdown(s: &mut State) {
     let notes = "## Release notes\n\nThe **sync** loop is *faster*, and ~~flaky~~ tests are gone. See \
                  [the plan](https://example.org/plan).\n\n- Faster start\n- Fewer redraws\n  - in the \
                  timeline\n\n- [x] Benchmarks\n- [ ] Changelog\n\n| Platform | Start | Memory |\n\
-                 |---|---:|---:|\n| Linux | 180 ms | 92 MB |\n| macOS | 210 ms | 104 MB |\n\n\
+                 |---|---:|---:|\n| Linux | 180 ms | 92 MB |\n| macOS | 210 ms | 104 MB |\n\n---\n\n\
                  > Measured on the demo account.";
     let messages = vec![
         message("$notes", 20, notes),

@@ -2718,7 +2718,6 @@ impl State {
         }
     }
 
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
     pub fn settle_tray(&mut self) {
         self.shell.settle_tray();
     }
@@ -2738,7 +2737,6 @@ impl State {
             self.write_drafts(std::time::Instant::now(), true);
             return;
         }
-        self.shell.dismiss_tray();
         self.breath.ask();
         for (account, key) in self.open_timelines.clone() {
             self.unmark(&account, &key.room_id);

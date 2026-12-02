@@ -365,7 +365,7 @@ const styles = StyleSheet.create({
   item: { flexDirection: 'row', gap: 6 },
   bullet: { minWidth: 16, textAlign: 'right' },
   itemBody: { flex: 1 },
-  rule: { height: StyleSheet.hairlineWidth, marginVertical: 6 },
+  rule: { height: 2, borderRadius: 1, marginVertical: 6 },
   math: { fontFamily: Platform.select({ ios: 'Times New Roman', default: 'serif' }), fontSize: 17 },
   emote: { width: EMOTE, height: EMOTE },
 });

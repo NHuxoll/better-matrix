@@ -1,4 +1,4 @@
-//! Local message search and the fuzzy matcher used by search result highlights.
+//! Local message search, and the matchers behind search results and their highlights.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -65,62 +65,179 @@ pub struct FuzzyMatch {
     pub positions: Vec<usize>,
     /// Prefer consecutive characters, word starts and earlier matches.
     pub rank: usize,
+    /// How well the term that fits worst sits in its word.
+    pub fit: Fit,
 }
 
-/// Match each query word as a case-insensitive subsequence, preferring a contiguous match.
-/// Whitespace separates independent terms; all must match. The phones run the same vectors.
+/// How a matched term sits in the text's words, best first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Fit {
+    /// A whole word: `bot` in "a bot here".
+    Word,
+    /// The start of a word: `bot` in "bots".
+    Start,
+    /// Inside a word: `bot` in "robot".
+    Inside,
+}
+
+/// Match each query word as a case- and accent-insensitive subsequence, preferring a contiguous
+/// match. Whitespace separates independent terms; all must match. The phones run the same
+/// vectors.
 pub fn fuzzy_match(text: &str, query: &str) -> Option<FuzzyMatch> {
+    find_terms(text, query.split_whitespace(), Spread::Scattered)
+}
+
+/// Match each query word as a case- and accent-insensitive run of characters, as message search
+/// does: in a long message nearly any word's letters turn up in order, so scattered letters
+/// find noise. Words in double quotes match together as one phrase. Each term takes its best
+/// fit (a whole word, then a word's start) before its earliest place.
+pub fn word_match(text: &str, query: &str) -> Option<FuzzyMatch> {
+    find_terms(text, phrases(query).iter().map(String::as_str), Spread::Contiguous)
+}
+
+/// `query`'s terms: its words, and the words in double quotes (straight or typographic) as one
+/// term with single spaces. A quote left open runs to the end, as while typing.
+fn phrases(query: &str) -> Vec<String> {
+    let mut terms = Vec::new();
+    for (i, part) in query.split(['"', '\u{201c}', '\u{201d}', '\u{201e}']).enumerate() {
+        if i % 2 == 0 {
+            terms.extend(part.split_whitespace().map(str::to_owned));
+        } else {
+            let phrase = part.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !phrase.is_empty() {
+                terms.push(phrase);
+            }
+        }
+    }
+    terms
+}
+
+/// How a term's characters may lie in the text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Spread {
+    /// In order, with anything between.
+    Scattered,
+    /// Side by side.
+    Contiguous,
+}
+
+fn find_terms<'a>(text: &str, terms: impl Iterator<Item = &'a str>, spread: Spread) -> Option<FuzzyMatch> {
     let chars: Vec<char> = text.chars().collect();
-    // Keep an original position for every folded character (lowercase can expand one scalar).
-    let folded: Vec<(char, usize)> =
-        chars.iter().enumerate().flat_map(|(i, c)| fold(*c).map(move |c| (c, i))).collect();
+    // Keep an original position for every folded character (folding can expand one scalar).
+    let mut folded: Vec<(char, usize)> = Vec::with_capacity(chars.len());
+    for (i, &c) in chars.iter().enumerate() {
+        fold(c, |c| folded.push((c, i)));
+    }
     let mut occurrences: HashMap<char, Vec<usize>> = HashMap::new();
     for (i, &(c, _)) in folded.iter().enumerate() {
         occurrences.entry(c).or_default().push(i);
     }
     let mut positions = BTreeSet::new();
     let mut rank = 0;
-    for term in query.split_whitespace() {
-        let needle: Vec<char> = term.chars().flat_map(fold).collect();
-        let mut best: Option<(usize, Vec<usize>)> = None;
+    let mut fit = Fit::Word;
+    for term in terms {
+        let mut needle = Vec::new();
+        for c in term.chars() {
+            fold(c, |c| needle.push(c));
+        }
+        // A term of accents alone asks for nothing.
+        let Some(head) = needle.first() else { continue };
         if needle.iter().any(|c| !occurrences.contains_key(c)) {
             return None;
         }
-        for &start in occurrences.get(&needle[0])? {
-            let mut at = start;
-            let mut found = vec![folded[start].1];
-            for c in &needle[1..] {
-                let candidates = occurrences.get(c)?;
-                let next = candidates.partition_point(|&i| i <= at);
-                let Some(&index) = candidates.get(next) else { break };
-                at = index;
-                found.push(folded[at].1);
-            }
-            if found.len() != needle.len() {
-                continue;
-            }
+        let mut best: Option<(Fit, usize, Vec<usize>)> = None;
+        for &start in occurrences.get(head)? {
+            let found = match spread {
+                Spread::Scattered => scattered(&folded, &occurrences, &needle, start),
+                Spread::Contiguous => contiguous(&folded, &needle, start),
+            };
+            let Some(found) = found else { continue };
             let first = found[0];
             let last = found[found.len() - 1];
             let gaps = (last - first + 1).saturating_sub(needle.len());
             let boundary = first == 0 || !chars[first - 1].is_alphanumeric();
+            let ends = chars.get(last + 1).is_none_or(|c| !c.is_alphanumeric());
+            let here = match (boundary, gaps == 0 && ends) {
+                (false, _) => Fit::Inside,
+                (true, false) => Fit::Start,
+                (true, true) => Fit::Word,
+            };
             let score = gaps * 100 + usize::from(!boundary) * 10 + first;
-            if best.as_ref().is_none_or(|(score_before, _)| score < *score_before) {
-                best = Some((score, found));
+            // Names rank by score alone (the phones rank the same); message terms by fit first.
+            let better = best.as_ref().is_none_or(|(fit_before, score_before, _)| match spread {
+                Spread::Scattered => score < *score_before,
+                Spread::Contiguous => (here, score) < (*fit_before, *score_before),
+            });
+            if better {
+                best = Some((here, score, found));
             }
-            // A consecutive word-start match cannot improve enough to justify scanning on.
-            if gaps == 0 && boundary {
+            // Nothing later can beat a consecutive word start (a whole word, for messages).
+            let settled = match spread {
+                Spread::Scattered => gaps == 0 && boundary,
+                Spread::Contiguous => here == Fit::Word,
+            };
+            if settled {
                 break;
             }
         }
-        let (score, found) = best?;
+        let (here, score, found) = best?;
         rank += score;
+        fit = fit.max(here);
         positions.extend(found);
     }
-    Some(FuzzyMatch { positions: positions.into_iter().collect(), rank })
+    Some(FuzzyMatch { positions: positions.into_iter().collect(), rank, fit })
 }
 
-fn fold(c: char) -> impl Iterator<Item = char> {
-    c.to_lowercase().map(|c| if c == 'ς' { 'σ' } else { c })
+/// `needle`'s characters in order from folded index `start`, each at its first place after the
+/// one before; their original positions.
+fn scattered(
+    folded: &[(char, usize)],
+    occurrences: &HashMap<char, Vec<usize>>,
+    needle: &[char],
+    start: usize,
+) -> Option<Vec<usize>> {
+    let mut at = start;
+    let mut found = vec![folded[start].1];
+    for c in &needle[1..] {
+        let candidates = occurrences.get(c)?;
+        let next = candidates.partition_point(|&i| i <= at);
+        at = *candidates.get(next)?;
+        found.push(folded[at].1);
+    }
+    Some(found)
+}
+
+/// `needle` side by side from folded index `start`, if it is there; its original positions.
+fn contiguous(folded: &[(char, usize)], needle: &[char], start: usize) -> Option<Vec<usize>> {
+    let run = folded.get(start..start + needle.len())?;
+    run.iter().map(|&(c, _)| c).eq(needle.iter().copied()).then(|| run.iter().map(|&(_, i)| i).collect())
+}
+
+/// `c` as search compares it, to `emit`: lowercase, without accents (`é` is `e`), and a final
+/// sigma as any other. Only Latin, Greek and Cyrillic accents go (U+0300–U+036F): other
+/// scripts' marks change the letter.
+fn fold(c: char, mut emit: impl FnMut(char)) {
+    if c.is_ascii() {
+        return emit(c.to_ascii_lowercase());
+    }
+    let mut push = |c: char| {
+        for c in c.to_lowercase() {
+            if !is_accent(c) {
+                emit(if c == 'ς' { 'σ' } else { c });
+            }
+        }
+    };
+    let mut accented = false;
+    unicode_normalization::char::decompose_canonical(c, |part| accented |= is_accent(part));
+    if accented {
+        unicode_normalization::char::decompose_canonical(c, push);
+    } else {
+        push(c);
+    }
+}
+
+fn is_accent(c: char) -> bool {
+    ('\u{300}'..='\u{36f}').contains(&c)
 }
 
 /// The event types search reads: those with a [`message_body`] (whose edits share their type),
@@ -130,8 +247,9 @@ const SEARCHED_TYPES: [&str; 4] = ["m.room.message", "m.sticker", "org.matrix.ms
 impl Account {
     /// Search only joined rooms' locally stored, decrypted history within `scope`; never fetch
     /// or paginate. Reads the SDK's encrypted-at-rest cache, including closed rooms and
-    /// thread-only events. Results are bounded, ranked by local interaction frequency, then
-    /// match quality and recency.
+    /// thread-only events. Each word of `term` must appear as typed ([`word_match`]). Results
+    /// are bounded: whole words first, then words' starts, then inside words; within each, by
+    /// local interaction frequency, then recency.
     pub async fn search_messages(
         &self,
         term: &str,
@@ -159,11 +277,10 @@ impl Account {
             .await
             .map_err(|e| Error::Account(e.to_string()))?;
             found.extend(hits);
+            // Where in a message its words are doesn't make it a better hit: recency does.
             found.sort_by(|(a, x), (b, y)| {
-                usage
-                    .message(&y.room_id, &y.sender)
-                    .cmp(&usage.message(&x.room_id, &x.sender))
-                    .then(a.cmp(b))
+                a.cmp(b)
+                    .then(usage.message(&y.room_id, &y.sender).cmp(&usage.message(&x.room_id, &x.sender)))
                     .then(y.timestamp_ms.cmp(&x.timestamp_ms))
                     .then(x.room_id.cmp(&y.room_id))
                     .then(x.event_id.cmp(&y.event_id))
@@ -190,7 +307,8 @@ impl Account {
     }
 }
 
-fn search_events(room: &str, events: &[TimelineEvent], term: &str) -> Vec<(usize, MessageHit)> {
+/// Each hit with how well its terms fit their words.
+fn search_events(room: &str, events: &[TimelineEvent], term: &str) -> Vec<(Fit, MessageHit)> {
     let events: Vec<Value> = events.iter().filter_map(|e| e.raw().deserialize_as_unchecked().ok()).collect();
     let mut redacted = HashSet::new();
     let mut edits: HashMap<&str, BTreeMap<(u64, &str), &Value>> = HashMap::new();
@@ -233,10 +351,10 @@ fn search_events(room: &str, events: &[TimelineEvent], term: &str) -> Vec<(usize
         // Matched and quoted as it shows: a hidden spoiler's words neither find it nor show.
         let body = crate::html::shown_text(body, content["formatted_body"].as_str());
         let body = body.split_whitespace().collect::<Vec<_>>().join(" ");
-        let Some(matched) = fuzzy_match(&body, term) else { continue };
+        let Some(matched) = word_match(&body, term) else { continue };
         let (body, highlights) = excerpt(&body, &matched.positions);
         found.push((
-            matched.rank,
+            matched.fit,
             MessageHit {
                 room_id: room.to_owned(),
                 event_id: id.to_owned(),

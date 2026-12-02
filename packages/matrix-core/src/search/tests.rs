@@ -25,6 +25,51 @@ fn fuzzy_matches_should_follow_the_shared_unicode_vectors() {
     }
 }
 
+fn found(events: &[Value], term: &str) -> Vec<String> {
+    let events: Vec<_> = events.iter().cloned().map(event).collect();
+    let mut hits = search_events("!room:example.org", &events, term);
+    hits.sort_by_key(|(fit, _)| *fit);
+    hits.into_iter().map(|(_, hit)| hit.event_id).collect()
+}
+
+#[test]
+fn a_word_match_should_prefer_a_whole_word_to_an_earlier_words_start() {
+    let matched = word_match("Bots, eine Art Bot", "bot").unwrap();
+    assert_eq!((matched.positions, matched.fit), (vec![15, 16, 17], Fit::Word));
+}
+
+#[test]
+fn message_search_should_not_find_a_words_letters_scattered_through_a_message() {
+    let messages = [message("$about", "kiwi-about.html"), message("$bot", "eine Art Bot, der hilft")];
+    assert_eq!(found(&messages, "bot"), ["$bot"]);
+}
+
+#[test]
+fn message_search_should_put_whole_words_before_starts_and_starts_before_inside_words() {
+    let messages = [message("$inside", "ein Angebot"), message("$start", "die Bots"), message("$word", "ein Bot")];
+    assert_eq!(found(&messages, "bot"), ["$word", "$start", "$inside"]);
+}
+
+#[test]
+fn message_search_should_ignore_accents_both_ways() {
+    let messages = [message("$accented", "ein Café über dem Fluss"), message("$plain", "cafe uber alles")];
+    assert_eq!(found(&messages, "cafe").len(), 2);
+    assert_eq!(found(&messages, "Über").len(), 2);
+}
+
+#[test]
+fn message_search_should_match_quoted_words_only_together() {
+    let messages = [message("$apart", "the bot has art"), message("$phrase", "eine Art Bot")];
+    assert_eq!(found(&messages, "art bot").len(), 2);
+    assert_eq!(found(&messages, "\"art bot\""), ["$phrase"]);
+    assert_eq!(found(&messages, "\u{201e}art bot\u{201c}"), ["$phrase"]);
+}
+
+#[test]
+fn an_open_quote_should_match_its_words_together_while_typing() {
+    assert_eq!(phrases("deploy \"art  bo"), ["deploy", "art bo"]);
+}
+
 #[test]
 fn an_edit_should_replace_the_original_searchable_text() {
     let mut edit = message("$edit", "* replacement text");
@@ -186,6 +231,29 @@ async fn frequent_senders_should_be_ranked_before_newer_equal_message_matches() 
         account.search_messages("device", &MessageScope::default(), &usage).await.unwrap()[0].event_id,
         "$frequent"
     );
+}
+
+#[tokio::test]
+async fn a_hit_starting_a_word_should_rank_before_a_frequent_senders_hit_inside_a_word() {
+    let server = crate::test_server::Server::new(crate::test_server::thread_response);
+    let account = Account::for_test(&server.url()).await;
+    account
+        .client()
+        .sync_once(matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::ZERO))
+        .await
+        .unwrap();
+    let room = RoomId::parse("!room:example.org").unwrap();
+    {
+        let lock = account.client().event_cache_store().lock().await.unwrap();
+        let store = lock.as_clean().unwrap();
+        let mut inside = message("$inside", "ein gutes Angebot");
+        inside["sender"] = json!("@grace:example.org");
+        store.save_event(&room, event(inside)).await.unwrap();
+        store.save_event(&room, event(message("$word", "eine Art Bot"))).await.unwrap();
+    }
+    let usage = SearchUsage { people: BTreeMap::from([("@grace:example.org".into(), 10)]), ..SearchUsage::default() };
+    let hits = account.search_messages("bot", &MessageScope::default(), &usage).await.unwrap();
+    assert_eq!(hits.iter().map(|hit| hit.event_id.as_str()).collect::<Vec<_>>(), ["$word", "$inside"]);
 }
 
 #[tokio::test]

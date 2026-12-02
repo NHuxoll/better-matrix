@@ -162,6 +162,26 @@ pub fn fence_languages(text: &str) -> Vec<(Range<usize>, String)> {
         .collect()
 }
 
+/// Where each of `text`'s thematic breaks (`---`, `***`, `___`) is written: from its first mark
+/// to the end of its line. A setext heading's underline isn't one.
+///
+/// ```
+/// use matrix_core::markdown::rules;
+/// assert_eq!(rules("a\n\n---\n> * * *\nTitle\n---"), [3..6, 9..14]);
+/// ```
+pub fn rules(text: &str) -> Vec<Range<usize>> {
+    Parser::new_ext(text, OPTIONS)
+        .into_offset_iter()
+        .filter_map(|(event, range)| {
+            let Event::Rule = event else { return None };
+            let line = text.get(range.start..)?;
+            let start = range.start + line.find(|c: char| !matches!(c, ' ' | '\t'))?;
+            let rest = &text[start..];
+            Some(start..start + rest.find(['\n', '\r']).unwrap_or(rest.len()))
+        })
+        .collect()
+}
+
 /// Each person `text`'s links mention (`[words](https://matrix.to/#/@id)`, written inline): the
 /// byte range of the link's words in `text`, and the person's ID. Links in code aren't links.
 ///

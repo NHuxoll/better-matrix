@@ -59,5 +59,25 @@
     "query": "a",
     "positions": [2],
     "rank": 12
+  },
+  {
+    "text": "Café crème",
+    "query": "cafe CREME",
+    "positions": [0, 1, 2, 3, 5, 6, 7, 8, 9]
+  },
+  {
+    "text": "cafe",
+    "query": "café",
+    "positions": [0, 1, 2, 3]
+  },
+  {
+    "text": "Ελλάδα",
+    "query": "ελλαδα",
+    "positions": [0, 1, 2, 3, 4, 5]
+  },
+  {
+    "text": "한국",
+    "query": "하",
+    "positions": null
   }
 ]

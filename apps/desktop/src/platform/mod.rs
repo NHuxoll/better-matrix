@@ -37,8 +37,12 @@ pub struct Shell {
     updates: Option<std::sync::mpsc::Sender<updates::Release>>,
     notifier: Box<dyn notify::Notifier>,
     taskbar: Taskbar,
-    /// The user can reach the app here while its window is closed.
+    /// The tray icon, shown while the app runs: the user reaches the app here while its window
+    /// is minimized or closed.
     tray: Option<tray::Tray>,
+    /// The tray was shown once the window first came on screen: a tray lost later shows again
+    /// only as the window closes, not on every turn.
+    tray_shown: bool,
     #[cfg(all(unix, not(target_os = "macos")))]
     file_dialog: files::DialogScope,
     /// Whether the system shows the jump list: macOS only (see `taskbar`'s notes on Windows).
@@ -100,6 +104,7 @@ impl Shell {
             notifier,
             taskbar,
             tray: None,
+            tray_shown: false,
             #[cfg(all(unix, not(target_os = "macos")))]
             file_dialog: files::DialogScope::default(),
             offers_jump_list: cfg!(target_os = "macos"),
@@ -124,6 +129,7 @@ impl Shell {
             notifier: Box::new(notify::Silent),
             taskbar: Taskbar::default(),
             tray: None,
+            tray_shown: false,
             #[cfg(all(unix, not(target_os = "macos")))]
             file_dialog: files::DialogScope::default(),
             offers_jump_list: true,
@@ -153,6 +159,7 @@ impl Shell {
                 notifier: Box::new(notify::Recording(posted.clone())),
                 taskbar: Taskbar::default(),
                 tray: None,
+                tray_shown: false,
                 #[cfg(all(unix, not(target_os = "macos")))]
                 file_dialog: files::DialogScope::default(),
                 offers_jump_list: true,
@@ -282,31 +289,61 @@ impl Shell {
         self.settings_save = save(&self.prefs, &self.saves, "settings", move |prefs| write_settings(prefs, &settings));
     }
 
-    /// Keep the closed window reachable. Linux finishes registration off the UI thread and
-    /// quits through the app handle if its tray is unavailable while the window is closed.
+    /// Show the tray icon unless it is up, on the UI thread (the native trays belong to it).
+    /// Linux finishes registration off the UI thread.
+    fn show_tray(&mut self) {
+        if self.tray_lost()
+            && let Some(app) = &self.app
+        {
+            self.tray = tray::show(app.clone());
+        }
+    }
+
+    /// Keep the closed window reachable through the tray, showing it again if it was lost, or
+    /// quit. Linux quits through the app handle if its tray is unavailable while the window is
+    /// closed ([`Shell::settle_tray`]).
     pub fn close_window(&mut self, close_to_tray: bool, tx: &mut rune::Tx) {
         #[cfg(all(unix, not(target_os = "macos")))]
         self.file_dialog.cancel();
-        self.tray = None;
-        if close_to_tray && let Some(app) = &self.app {
-            self.tray = tray::show(app.clone());
+        if close_to_tray {
+            self.show_tray();
         }
-        if self.tray.is_none() {
+        if !close_to_tray || self.tray.is_none() {
             tx.quit();
         }
     }
 
-    pub fn dismiss_tray(&mut self) {
-        self.tray = None;
+    /// No tray icon, or one the system no longer shows.
+    fn tray_lost(&mut self) -> bool {
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        return self.tray.as_mut().is_none_or(|tray| tray.unavailable());
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+        self.tray.is_none()
     }
 
-    /// Rune has now applied this turn's window requests and published the visibility.
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    /// Rune has now applied this turn's window requests and published the visibility. The tray
+    /// icon shows once the window first does, and stays while the app runs, as Discord's does.
+    /// A tray lost while the window shows is let go (closing the window tries again); lost
+    /// while it is closed, nothing reaches the app, so it quits.
     pub fn settle_tray(&mut self) {
-        let (Some(app), Some(tray)) = (&self.app, &mut self.tray) else { return };
-        if app.is_visible() {
-            self.dismiss_tray();
-        } else if !rune::quitting() && tray.unavailable() {
+        let Some(app) = self.app.clone() else { return };
+        if rune::quitting() {
+            return;
+        }
+        let visible = app.is_visible();
+        if !self.tray_shown {
+            if visible {
+                self.tray_shown = true;
+                self.show_tray();
+            }
+            return;
+        }
+        if self.tray.is_none() || !self.tray_lost() {
+            return;
+        }
+        if visible {
+            self.tray = None;
+        } else {
             app.quit();
         }
     }

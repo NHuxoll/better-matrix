@@ -21,6 +21,9 @@ export function fuzzyMatch(text: string, query: string): FuzzyMatch | null {
     const needle = Array.from(term).flatMap(fold);
     let best: FuzzyMatch | null = null;
 
+    // A term of accents alone asks for nothing.
+    if (needle.length === 0) continue;
+
     if (needle.some((c) => !occurrences.has(c))) return null;
 
     for (const start of occurrences.get(needle[0] ?? '') ?? []) {
@@ -66,6 +69,14 @@ export function fuzzyMatch(text: string, query: string): FuzzyMatch | null {
   return { positions: [...positions].sort((a, b) => a - b), rank };
 }
 
+// Lowercase, without Latin, Greek and Cyrillic accents (U+0300–U+036F), as matrix-core folds.
+const ACCENT = /[\u0300-\u036f]/u;
+
 function fold(char: string): string[] {
-  return Array.from(char.toLowerCase(), (c) => (c === 'ς' ? 'σ' : c));
+  const decomposed = char.normalize('NFD');
+  const base = ACCENT.test(decomposed) ? decomposed : char;
+
+  return Array.from(base.toLowerCase())
+    .filter((c) => !ACCENT.test(c))
+    .map((c) => (c === 'ς' ? 'σ' : c));
 }
