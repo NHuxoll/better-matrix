@@ -365,7 +365,18 @@ impl Shell {
         match tray_step(app.is_visible(), lost, self.tray_due.is_none_or(|due| now >= due)) {
             TrayStep::Stay => {}
             TrayStep::Quit => app.quit(),
-            TrayStep::LetGo => self.tray = None,
+            TrayStep::LetGo => {
+                self.tray = None;
+                // An idle app may have no other turn when the next try is due: wake it then.
+                let wait = self.tray_due.map_or(TRAY_RETRY, |due| due.saturating_duration_since(now));
+                let spawned = std::thread::Builder::new().name("tray-retry".into()).spawn(move || {
+                    std::thread::sleep(wait);
+                    app.wake();
+                });
+                if let Err(error) = spawned {
+                    eprintln!("better-matrix: could not schedule the tray's next try: {error}");
+                }
+            }
             TrayStep::Show => {
                 self.tray_due = Some(now + TRAY_RETRY);
                 self.show_tray();

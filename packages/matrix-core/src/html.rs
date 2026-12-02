@@ -367,6 +367,7 @@ pub fn shown_text(body: &str, html: Option<&str>) -> String {
 ///
 /// ```
 /// assert_eq!(matrix_core::html::plain_text("the <b>bot</b> works<br>ok"), "the bot works\nok");
+/// assert_eq!(matrix_core::html::plain_text("hello<div>bot</div><hr>end"), "hello\nbot\nend");
 /// ```
 pub fn plain_text(html: &str) -> String {
     // Read as the timeline reads it: sanitised, so names are lower case, comments gone and a
@@ -400,11 +401,17 @@ pub fn plain_text(html: &str) -> String {
             }
             continue;
         }
+        let block = matches!(
+            name.as_str(),
+            "p" | "div" | "li" | "pre" | "blockquote" | "tr" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+        );
+        // A block (or a rule) starts on a line of its own, so it can't run into the words
+        // before it ("hello<div>bot</div>" is "hello\nbot").
+        if !closing && (block || matches!(name.as_str(), "hr" | "ul" | "ol" | "table")) && !out.ends_with('\n') {
+            out.push('\n');
+        }
         if closing {
-            if matches!(
-                name.as_str(),
-                "p" | "div" | "li" | "pre" | "blockquote" | "tr" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
-            ) {
+            if block {
                 out.push('\n');
             } else if matches!(name.as_str(), "td" | "th") {
                 // A table's cells stay apart: "Linux 180 ms", not "Linux180 ms".

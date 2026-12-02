@@ -87,6 +87,16 @@ fn a_match_in_a_script_without_spaces_should_count_as_a_whole_word() {
 }
 
 #[test]
+fn a_term_opening_with_punctuation_should_bring_its_own_word_edge() {
+    assert_eq!(word_match("about.html", ".html").unwrap().fit, Fit::Word);
+}
+
+#[test]
+fn a_letter_after_a_virama_should_be_inside_its_word() {
+    assert_eq!(word_match("हिन्दी", "दी").unwrap().fit, Fit::Inside);
+}
+
+#[test]
 fn guillemets_should_quote_a_phrase() {
     assert_eq!(phrases("«art bot» now"), ["art bot", "now"]);
 }
@@ -94,6 +104,19 @@ fn guillemets_should_quote_a_phrase() {
 #[test]
 fn a_sharp_s_should_be_found_as_double_s() {
     assert_eq!(word_match("die Straße", "strasse").unwrap().fit, Fit::Word);
+}
+
+#[test]
+fn markdown_sent_without_html_should_be_found_by_the_words_it_shows() {
+    assert_eq!(found(&[message("$plain", "a B**o**t here")], "bot"), ["$plain"]);
+}
+
+#[test]
+fn words_in_separate_blocks_should_stay_separate_words() {
+    let mut blocks = message("$blocks", "hello\n\nbot");
+    blocks["content"]["format"] = json!("org.matrix.custom.html");
+    blocks["content"]["formatted_body"] = json!("hello<div>bot</div>");
+    assert_eq!(found(&[blocks], "\"hello bot\""), ["$blocks"]);
 }
 
 #[test]

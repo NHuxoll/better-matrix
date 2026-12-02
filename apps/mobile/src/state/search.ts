@@ -69,8 +69,12 @@ function findTerms(text: string, terms: string[], contiguous: boolean): FuzzyMat
       const first = found[0] ?? 0;
       const last = found[found.length - 1] ?? first;
       const gaps = Math.max(0, last - first + 1 - needle.length);
-      const boundary = first === 0 || !inWord(folded[first - 1]?.c ?? '');
-      const ends = !inWord(folded[last + 1]?.c ?? '');
+
+      // A term opening or closing with punctuation (`.html`) brings its own word edge.
+      const boundary =
+        !inWord(needle[0] ?? '') || first === 0 || !inWord(folded[first - 1]?.c ?? '');
+
+      const ends = !inWord(needle[needle.length - 1] ?? '') || !inWord(folded[last + 1]?.c ?? '');
       const here: Fit = !boundary ? 'inside' : gaps === 0 && ends ? 'word' : 'start';
       const score = gaps * 100 + (boundary ? 0 : 10) + (folded[first]?.i ?? 0);
 
@@ -154,5 +158,6 @@ function fold(char: string): string[] {
 const SPACELESS = /[฀-໿က-႟ក-៿぀-ヿㇰ-ㇿ㐀-䶿一-鿿豈-﫿ｦ-ﾟ\u{20000}-\u{3134f}]/u;
 
 function inWord(c: string): boolean {
-  return /[\p{Alphabetic}\p{N}]/u.test(c) && !SPACELESS.test(c);
+  // Marks (a virama, a vowel sign) belong to the letters they join.
+  return /[\p{Alphabetic}\p{N}\p{M}]/u.test(c) && !SPACELESS.test(c);
 }

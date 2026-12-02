@@ -157,8 +157,9 @@ fn find_terms<'a>(text: &str, terms: impl Iterator<Item = &'a str>, spread: Spre
             // Measured on the folded text, so a dropped accent is no gap and no word's edge.
             let (first, last) = (found[0], found[found.len() - 1]);
             let gaps = (last - first + 1).saturating_sub(needle.len());
-            let boundary = first == 0 || !in_word(folded[first - 1].0);
-            let ends = folded.get(last + 1).is_none_or(|&(c, _)| !in_word(c));
+            // A term opening or closing with punctuation (`.html`) brings its own word edge.
+            let boundary = !in_word(*head) || first == 0 || !in_word(folded[first - 1].0);
+            let ends = !in_word(needle[needle.len() - 1]) || folded.get(last + 1).is_none_or(|&(c, _)| !in_word(c));
             let first = folded[first].1;
             let here = match (boundary, gaps == 0 && ends) {
                 (false, _) => Fit::Inside,
@@ -246,7 +247,8 @@ fn fold(c: char, mut emit: impl FnMut(char)) {
 /// (Chinese, Japanese, Thai, Lao, Khmer, Myanmar) have no word edges to find: each of their
 /// characters counts as one, or every match in them would rank as inside a word.
 fn in_word(c: char) -> bool {
-    c.is_alphanumeric()
+    // Marks (a virama, a vowel sign) belong to the letters they join.
+    (c.is_alphanumeric() || unicode_normalization::char::is_combining_mark(c))
         && !matches!(
             c as u32,
             0x0e00..=0x0eff
@@ -378,6 +380,11 @@ fn search_events(room: &str, events: &[TimelineEvent], term: &str) -> Vec<(Fit, 
         // and a hidden spoiler's words neither find it nor show.
         let body = match content["formatted_body"].as_str() {
             Some(html) if content["format"] == "org.matrix.custom.html" => crate::html::plain_text(html),
+            // Markdown sent without HTML shows as Markdown too (`B**o**t` is "Bot"); only marks
+            // that can split a word are worth the parse.
+            _ if body.contains(['*', '_', '`', '~', '[', '\\', '&', '<']) => {
+                crate::markdown::to_html(body).map_or_else(|| body.to_owned(), |html| crate::html::plain_text(&html))
+            }
             _ => body.to_owned(),
         };
         let body = body.split_whitespace().collect::<Vec<_>>().join(" ");

@@ -311,8 +311,22 @@ fn rules_as_code(source: std::borrow::Cow<'_, str>) -> std::borrow::Cow<'_, str>
     let mut marked = source.into_owned();
     for at in rules.into_iter().rev() {
         let line = marked[..at.start].rfind(['\n', '\r']).map_or(0, |end| end + 1);
-        let within: String =
-            marked[line..at.start].chars().map(|c| if c == '>' || c.is_whitespace() { c } else { ' ' }).collect();
+        let mut within = String::new();
+        let mut prefix = marked[line..at.start].chars().peekable();
+        while let Some(c) = prefix.next() {
+            match c {
+                // A quote marker takes one space after it: give it one of its own, so the
+                // spaces standing for a list marker after it (`>- `) all stay indent.
+                '>' => {
+                    within.push('>');
+                    if prefix.peek().is_some_and(|next| !next.is_whitespace()) {
+                        within.push(' ');
+                    }
+                }
+                c if c.is_whitespace() => within.push(c),
+                _ => within.push(' '),
+            }
+        }
         marked.replace_range(at, &format!("```{RULE}\n{within}```"));
     }
     std::borrow::Cow::Owned(marked)
@@ -994,6 +1008,13 @@ mod tests {
     fn a_rule_between_carriage_returns_should_take_no_earlier_line() {
         let source = std::borrow::Cow::Borrowed("before\r\r> ***\rafter");
         assert_eq!(rules_as_code(source), "before\r\r> ```\u{200b}\n> ```\rafter");
+    }
+
+    #[test]
+    fn a_rule_in_a_list_right_after_a_quote_marker_should_leave_the_quote_as_words() {
+        let rewritten = rules_as_code(std::borrow::Cow::Borrowed(">- ***\n> after"));
+        assert_eq!(rewritten, ">- ```\u{200b}\n>   ```\n> after");
+        assert_eq!(matrix_core::markdown::fence_languages(&rewritten).len(), 1);
     }
 
     #[test]
