@@ -415,7 +415,17 @@ impl Source {
     fn new(edit: &TextEdit, lines: &[rune::ParagraphInfo], command: usize) -> Self {
         let masked = markdown_source(edit);
         let ranges: Vec<Range<usize>> = lines.iter().map(|line| line_range(&edit.text, line, command)).collect();
-        let line = |index: usize| masked[ranges[index].clone()].to_owned();
+        // A toolbar code line keeps the `>`s and indent it's typed with: in a typed fence, they
+        // put it in that fence's quote or list item.
+        let line = |index: usize| {
+            let range = ranges[index].clone();
+            let typed = &edit.text[range.clone()];
+            let lead = match lines[index].block {
+                Block::Code => typed.len() - typed.trim_start_matches(['>', ' ', '\t']).len(),
+                _ => 0,
+            };
+            format!("{}{}", &typed[..lead], &masked[range.start + lead..range.end])
+        };
         // A toolbar code block's lines in a typed fence: found with every such line read as
         // words, where the fences are as typed.
         let mut fenced = Vec::new();
@@ -745,7 +755,8 @@ fn inline_markdown(text: &str, line: Range<usize>, syntax: &LineSyntax<'_>, piec
     bounds.dedup();
     let mut out = String::new();
     // A piece of formatting at `at`, its ends read as what's beside it ([`piece_mark`]); a pill
-    // (no `at`) and a pill beside a piece read as punctuation, as they're read for the preview.
+    // or code's piece (no `at`) and a pill beside a piece read as punctuation, as they're read
+    // for the preview ([`markdown_source`]).
     let put = |out: &mut String, pieces: &mut Vec<Piece>, at: Option<usize>, html: String, words: Option<&str>| {
         let pill = |at: usize, edge: fn(&Range<usize>) -> usize| pill_ranges.iter().any(|pill| edge(pill) == at);
         let before = at.and_then(|at| text[line.start..at].chars().next_back().filter(|_| !pill(at, |pill| pill.end)));
@@ -763,13 +774,13 @@ fn inline_markdown(text: &str, line: Range<usize>, syntax: &LineSyntax<'_>, piec
         if let Some(depth) = open.iter().position(|span| !active(span)) {
             for span in open.drain(depth..).rev() {
                 opened[span] = false;
-                put(&mut out, pieces, Some(from), spans[span].2.to_owned(), None);
+                put(&mut out, pieces, (!spans[span].3).then_some(from), spans[span].2.to_owned(), None);
             }
         }
         let mut starting: Vec<usize> = (0..spans.len()).filter(|span| !opened[*span] && active(span)).collect();
         starting.sort_by_key(|span| (spans[*span].0.start, std::cmp::Reverse(spans[*span].0.end)));
         for span in starting {
-            put(&mut out, pieces, Some(from), spans[span].1.clone(), None);
+            put(&mut out, pieces, (!spans[span].3).then_some(from), spans[span].1.clone(), None);
             opened[span] = true;
             open.push(span);
         }
@@ -790,7 +801,7 @@ fn inline_markdown(text: &str, line: Range<usize>, syntax: &LineSyntax<'_>, piec
         }
     }
     for span in open.into_iter().rev() {
-        put(&mut out, pieces, Some(line.end), spans[span].2.to_owned(), None);
+        put(&mut out, pieces, (!spans[span].3).then_some(line.end), spans[span].2.to_owned(), None);
     }
     out
 }
@@ -825,12 +836,18 @@ pub fn markdown_styles(edit: &TextEdit) -> Vec<matrix_core::markdown::Styled> {
 /// What starts each line of the fence the caret is in, as typed on its opening line: its quote
 /// markers and its list item's indent (`> - ```` goes on with `>   `).
 fn fence_prefix(edit: &TextEdit, fence: matrix_core::markdown::Fence) -> String {
-    let Some(open) = edit.paragraphs().into_iter().nth(fence.open) else { return String::new() };
+    let paragraphs = edit.paragraphs();
+    let Some(open) = paragraphs.get(fence.open).cloned() else { return String::new() };
     let typed = line_text(&edit.text, &open, command_len(edit));
     let mut before = typed.find(['`', '~']).map_or("", |at| &typed[..at]);
-    // On a toolbar list item's first line, the spaces before its words are its marker's
+    // On a toolbar list item's first line with words, the spaces before them are its marker's
     // ([`lay_out`]): its later lines are indented by them already.
-    if matches!(open.block, Block::Bullet(_) | Block::Numbered(_)) && !open.soft_break {
+    let mut item = fence.open;
+    while item > 0 && paragraphs[item].soft_break && paragraphs[item - 1].block == open.block {
+        item -= 1;
+    }
+    let wordless = paragraphs[item..fence.open].iter().all(|line| edit.text[line.range.clone()].trim().is_empty());
+    if matches!(open.block, Block::Bullet(_) | Block::Numbered(_)) && wordless {
         before = before.trim_start_matches(' ');
     }
     before.chars().map(|c| if c == '>' || c.is_whitespace() { c } else { ' ' }).collect()
@@ -2391,6 +2408,34 @@ let x = 1;</code></pre><p>done</p>"#;
     fn toolbar_code_in_a_typed_fence_should_stay_in_it() {
         let c = formatted("```rust\ndemo\n```", &[(8..12, Format::CodeBlock)]);
         assert_eq!(html_sent(c), "<pre><code class=\"language-rust\">demo</code></pre>");
+    }
+
+    #[test]
+    fn toolbar_code_in_a_quoted_typed_fence_should_stay_in_it() {
+        let c = formatted("> ```rust\n> demo\n> ```", &[(10..16, Format::CodeBlock)]);
+        assert_eq!(html_sent(c), "<blockquote><pre><code class=\"language-rust\">demo</code></pre></blockquote>");
+    }
+
+    #[test]
+    fn toolbar_code_in_a_typed_fence_in_a_typed_list_should_stay_in_it() {
+        let c = formatted("- ```rust\n  demo\n  ```", &[(10..16, Format::CodeBlock)]);
+        assert_eq!(html_sent(c), "<ul><li><pre><code class=\"language-rust\">demo</code></pre></li></ul>");
+    }
+
+    #[test]
+    fn toolbar_code_inside_intraword_bold_should_go_as_it_previews() {
+        let c = formatted("a**foo**", &[(3..6, Format::Code)]);
+        assert!(!markdown_styles(&c.edit).iter().any(|styled| styled.style == matrix_core::markdown::Style::Strong));
+        assert!(!html_sent(c).contains("<strong>"));
+    }
+
+    #[test]
+    fn a_fence_on_a_toolbar_items_first_line_with_words_should_keep_its_code_as_typed() {
+        let mut c = composer("\n ```");
+        c.edit.set_blocks(vec![Block::Bullet(0), Block::Bullet(0)]);
+        c.edit.set_soft_breaks(vec![1]);
+        let c = typed_in_fence(c, &["code"]);
+        assert_eq!(html_sent(c), "<ul><li><pre><code>code</code></pre></li></ul>");
     }
 
     #[test]

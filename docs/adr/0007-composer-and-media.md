@@ -31,7 +31,8 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     so the tags nest, a toolbar link keeps out of typed links, and toolbar code keeps out of
     pills (a spoiler's words never show in code). A formatting placeholder's ends read to
     Markdown as the characters beside it would (`composer::piece_mark`: as a letter beside a
-    letter or digit, else as punctuation), so `un**` before one still opens bold. The Markdown is
+    letter or digit, else as punctuation; code's and pills' as punctuation, as the preview reads
+    them), so `un**` before one still opens bold. The Markdown is
     read with each pill as the
     punctuation it goes as, so a pill's words never count as syntax; a pill that lands in a
     link's address, in a link or in code goes as its words (a spoiler as its fallback), and a
@@ -48,7 +49,8 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     indents go as typed after the toolbar's `> ` and list markers, so Markdown reads them as it
     would anywhere (four spaces past an item's marker are code, as the preview shows; one to three
     before an item's first words start its content there, so what's under it is indented as far),
-    a toolbar code block's line in a typed fence goes as a line of that fence, a fence
+    a toolbar code block's line in a typed fence (its own `>`s and indent read as typed) goes as a
+    line of that fence, a fence
     still open runs to the end (a blank last line doesn't close it), and `/plain` sends everything
     as typed, with its words escaped as HTML so no client, this
     one included, reads Markdown in them. Typed HTML is escaped before addresses, so an address
