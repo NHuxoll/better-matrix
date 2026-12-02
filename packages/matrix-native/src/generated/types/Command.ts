@@ -877,7 +877,7 @@ kind: DirectoryKind, } } | { "type": "SearchMessages", "data": {
  */
 account: AccountId, 
 /**
- * Fuzzy search terms.
+ * The words to find, each as typed, or together in double quotes (`search::word_match`).
  */
 term: string, 
 /**

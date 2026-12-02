@@ -66,6 +66,42 @@ fn message_search_should_match_quoted_words_only_together() {
 }
 
 #[test]
+fn an_accent_written_apart_should_fit_a_word_as_one_written_together() {
+    let apart = word_match("re\u{301}sume\u{301} attached", "resume").unwrap();
+    let together = word_match("résumé attached", "resume").unwrap();
+    assert_eq!((apart.fit, together.fit), (Fit::Word, Fit::Word));
+    assert_eq!(apart.positions, [0, 1, 3, 4, 5, 6]);
+}
+
+#[test]
+fn a_formatted_message_should_be_found_by_the_words_it_shows() {
+    let mut bold = message("$bold", "the **bot** works");
+    bold["content"]["format"] = json!("org.matrix.custom.html");
+    bold["content"]["formatted_body"] = json!("the <strong>bot</strong> works");
+    assert_eq!(found(&[bold], "\"the bot\""), ["$bold"]);
+}
+
+#[test]
+fn a_match_in_a_script_without_spaces_should_count_as_a_whole_word() {
+    assert_eq!(word_match("このボットです", "ボット").unwrap().fit, Fit::Word);
+}
+
+#[test]
+fn guillemets_should_quote_a_phrase() {
+    assert_eq!(phrases("«art bot» now"), ["art bot", "now"]);
+}
+
+#[test]
+fn a_sharp_s_should_be_found_as_double_s() {
+    assert_eq!(word_match("die Straße", "strasse").unwrap().fit, Fit::Word);
+}
+
+#[test]
+fn a_lone_quote_should_find_no_message() {
+    assert!(found(&[message("$any", "anything at all")], "\"").is_empty());
+}
+
+#[test]
 fn an_open_quote_should_match_its_words_together_while_typing() {
     assert_eq!(phrases("deploy \"art  bo"), ["deploy", "art bo"]);
 }

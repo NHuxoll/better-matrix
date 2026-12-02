@@ -33,7 +33,7 @@ import { messageText } from '../state/messages';
 import { demoGifPage, DEMO_GIFS, editedPacks, editedPlace, packsFor } from './stickers';
 import { DEFAULT_SAFETY, withChange } from '../state/safety';
 import { roleLevel } from '../state/people';
-import { fuzzyMatch } from '../state/search';
+import { FIT_ORDER, type Fit, wordMatch } from '../state/search';
 import {
   DEMO_DAY_MS,
   DEMO_LINKED_ROOM,
@@ -173,7 +173,7 @@ export function answer(
     case 'ListSessions':
       return [{ type: 'Sessions', data: { account: command.data, sessions: demoSessions() } }];
     case 'SearchMessages': {
-      const messages = new Map<string, { hit: MessageHit; rank: number }>();
+      const messages = new Map<string, { hit: MessageHit; fit: Fit }>();
 
       for (const event of seedEvents()) {
         if (event.type !== 'TimelineChanged' || event.data.account !== command.data.account)
@@ -188,11 +188,11 @@ export function answer(
 
             if (message.content.type !== 'Text') continue;
             const body = message.content.data.body.replace(/\s+/g, ' ').trim();
-            const match = fuzzyMatch(body, command.data.term);
+            const match = wordMatch(body, command.data.term);
 
             if (!match) continue;
             messages.set(message.event_id, {
-              rank: match.rank,
+              fit: match.fit,
               hit: {
                 room_id: event.data.key.room_id,
                 event_id: message.event_id,
@@ -213,7 +213,10 @@ export function answer(
           data: {
             request,
             messages: [...messages.values()]
-              .sort((a, b) => a.rank - b.rank || b.hit.timestamp_ms - a.hit.timestamp_ms)
+              .sort(
+                (a, b) =>
+                  FIT_ORDER[a.fit] - FIT_ORDER[b.fit] || b.hit.timestamp_ms - a.hit.timestamp_ms,
+              )
               .slice(0, 30)
               .map(({ hit }) => hit),
           },

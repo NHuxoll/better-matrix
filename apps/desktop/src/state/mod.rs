@@ -5396,6 +5396,7 @@ impl State {
     pub fn set_language(&mut self, language: Language) {
         self.settings.language = language;
         language.apply();
+        self.shell.relabel_tray();
         self.shell.save_settings(self.settings.clone());
     }
 

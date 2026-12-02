@@ -117,6 +117,11 @@ Results have sections, with **message hits** from this device beneath the people
 Names match fuzzily (letters in order); messages must hold every typed word, or a quoted
 phrase, as typed. Both ignore case and accents. Results highlight the characters matching.
 
+**Word match**
+: How message search matches (`search::word_match`): every typed word appears as typed, in any
+order, or together when quoted; case, accents and `ß`/`ss` don't matter. Its **fit** (`Fit`)
+says how the worst word sits: a whole word, a word's start, or inside a word, best first.
+
 **Search limit**
 : A room, direct chat or person the desktop's search is limited to, a pill in its field
 (`in #general`, `from Grace Hopper`): picked from what an `@` (or `#`, rooms only) word offers,

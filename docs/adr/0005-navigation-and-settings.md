@@ -224,7 +224,8 @@ Date: 2026-11-22
   if minimized, or quits the app. It shows from `State::settle_tray`, the end of each turn,
   once the window is visible: `App::on_visibility` reports only changes after the first frame.
   By default, closing the main window leaves the engine and app state running with the icon;
-  a tray lost while the window shows is let go, and closing tries it again. Closing counts as losing focus
+  a tray lost while the window shows (a panel started late, or restarting) is let go and
+  tried again every 30 seconds and on closing (`platform::tray_step`). Closing counts as losing focus
   (drafts are written, GIFs hold, new messages stay unread), and the window coming back on screen
   (`App::on_visibility`) counts as regaining it: Rune reports only changes of focus, and a window
   closed while focused never reported losing it, so its return would otherwise never report focus.

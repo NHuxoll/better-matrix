@@ -170,3 +170,27 @@ fn a_key_should_round_trip_through_the_system_keychain() {
     secrets.delete(&name).unwrap();
     assert_eq!(secrets.get(&name).unwrap(), None);
 }
+
+#[test]
+fn the_tray_should_show_once_the_window_does() {
+    assert_eq!(tray_step(false, None, true), TrayStep::Stay);
+    assert_eq!(tray_step(true, None, true), TrayStep::Show);
+}
+
+#[test]
+fn a_shown_tray_should_stay_while_the_window_is_open_minimized_or_closed() {
+    assert_eq!(tray_step(true, Some(false), true), TrayStep::Stay);
+    assert_eq!(tray_step(false, Some(false), true), TrayStep::Stay);
+}
+
+#[test]
+fn a_tray_lost_while_the_window_shows_should_be_tried_again_when_due() {
+    assert_eq!(tray_step(true, Some(true), false), TrayStep::LetGo);
+    assert_eq!(tray_step(true, None, false), TrayStep::Stay);
+    assert_eq!(tray_step(true, None, true), TrayStep::Show);
+}
+
+#[test]
+fn a_tray_lost_while_the_window_is_closed_should_quit() {
+    assert_eq!(tray_step(false, Some(true), true), TrayStep::Quit);
+}

@@ -215,7 +215,8 @@ fn markdown(key: &str, source: &str, edit: &TextEdit, look: Look<'_>, color: Col
         })
         .link_style(move |url| mention_look(url, &me, &palette))
         .code_frame(move |card, frame| {
-            if frame.language == Some(RULE) {
+            // Only the empty blocks breaks become: a sender's code in this language stays code.
+            if frame.language == Some(RULE) && frame.source.is_empty() {
                 return rule(format!("{frame_key}-rule-{}", frame.index), &palette);
             }
             let key = format!("{frame_key}-code-{}", frame.index);
@@ -309,7 +310,7 @@ fn rules_as_code(source: std::borrow::Cow<'_, str>) -> std::borrow::Cow<'_, str>
     }
     let mut marked = source.into_owned();
     for at in rules.into_iter().rev() {
-        let line = marked[..at.start].rfind('\n').map_or(0, |end| end + 1);
+        let line = marked[..at.start].rfind(['\n', '\r']).map_or(0, |end| end + 1);
         let within: String =
             marked[line..at.start].chars().map(|c| if c == '>' || c.is_whitespace() { c } else { ' ' }).collect();
         marked.replace_range(at, &format!("```{RULE}\n{within}```"));
@@ -974,6 +975,25 @@ mod tests {
         let heights: Vec<f32> = ["message-rule-0", "message-rule-1"].iter().map(|key| rect(&rt, key)[3]).collect();
         assert_eq!(heights, [2.0, 2.0]);
         assert!(copy_buttons(&rt).is_empty());
+    }
+
+    fn code_in_the_rule_language(s: &State, _: &mut rune::Cx<State>) -> El {
+        let rich = crate::state::rich_body("```\u{200b}\nhidden?\n```", None).unwrap_or_default();
+        formatted("message", &rich, test_look(s), &super::super::theme::palette(true))
+    }
+
+    #[test]
+    fn a_senders_code_in_the_rule_language_should_stay_code() {
+        let mut rt = Runtime::new(State::detached(), code_in_the_rule_language, (500.0, 300.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert_eq!(copy_buttons(&rt).len(), 1);
+        assert!(rt.find("message-rule-0").is_none());
+    }
+
+    #[test]
+    fn a_rule_between_carriage_returns_should_take_no_earlier_line() {
+        let source = std::borrow::Cow::Borrowed("before\r\r> ***\rafter");
+        assert_eq!(rules_as_code(source), "before\r\r> ```\u{200b}\n> ```\rafter");
     }
 
     #[test]

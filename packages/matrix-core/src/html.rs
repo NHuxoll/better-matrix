@@ -356,7 +356,19 @@ pub const SPOILER_FALLBACK: &str = "[Spoiler]";
 /// assert_eq!(matrix_core::html::shown_text("plain", Some("<b>plain</b>")), "plain");
 /// ```
 pub fn shown_text(body: &str, html: Option<&str>) -> String {
-    let Some(html) = html.filter(|html| holds_spoiler(html)) else { return body.to_owned() };
+    match html.filter(|html| holds_spoiler(html)) {
+        Some(html) => plain_text(html),
+        None => body.to_owned(),
+    }
+}
+
+/// Matrix HTML as the plain words it shows: each spoiler as [`SPOILER_FALLBACK`], a reply's
+/// quoted fallback left out, blocks on lines of their own, a picture as its alt text.
+///
+/// ```
+/// assert_eq!(matrix_core::html::plain_text("the <b>bot</b> works<br>ok"), "the bot works\nok");
+/// ```
+pub fn plain_text(html: &str) -> String {
     // Read as the timeline reads it: sanitised, so names are lower case, comments gone and a
     // `>` in an attribute escaped, whatever the event's raw HTML says.
     use matrix_sdk::ruma::html::{HtmlSanitizerMode, RemoveReplyFallback, sanitize_html};
@@ -394,6 +406,9 @@ pub fn shown_text(body: &str, html: Option<&str>) -> String {
                 "p" | "div" | "li" | "pre" | "blockquote" | "tr" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
             ) {
                 out.push('\n');
+            } else if matches!(name.as_str(), "td" | "th") {
+                // A table's cells stay apart: "Linux 180 ms", not "Linux180 ms".
+                out.push(' ');
             }
             continue;
         }

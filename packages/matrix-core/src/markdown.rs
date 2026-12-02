@@ -170,6 +170,10 @@ pub fn fence_languages(text: &str) -> Vec<(Range<usize>, String)> {
 /// assert_eq!(rules("a\n\n---\n> * * *\nTitle\n---"), [3..6, 9..14]);
 /// ```
 pub fn rules(text: &str) -> Vec<Range<usize>> {
+    // A break takes three of one mark: most messages have none to parse for.
+    if !['-', '*', '_'].into_iter().any(|mark| text.matches(mark).nth(2).is_some()) {
+        return Vec::new();
+    }
     Parser::new_ext(text, OPTIONS)
         .into_offset_iter()
         .filter_map(|(event, range)| {

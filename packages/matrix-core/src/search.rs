@@ -95,11 +95,11 @@ pub fn word_match(text: &str, query: &str) -> Option<FuzzyMatch> {
     find_terms(text, phrases(query).iter().map(String::as_str), Spread::Contiguous)
 }
 
-/// `query`'s terms: its words, and the words in double quotes (straight or typographic) as one
+/// `query`'s terms: its words, and the words in double quotes (straight, typographic or «») as one
 /// term with single spaces. A quote left open runs to the end, as while typing.
 fn phrases(query: &str) -> Vec<String> {
     let mut terms = Vec::new();
-    for (i, part) in query.split(['"', '\u{201c}', '\u{201d}', '\u{201e}']).enumerate() {
+    for (i, part) in query.split(['"', '\u{201c}', '\u{201d}', '\u{201e}', '«', '»']).enumerate() {
         if i % 2 == 0 {
             terms.extend(part.split_whitespace().map(str::to_owned));
         } else {
@@ -135,6 +135,7 @@ fn find_terms<'a>(text: &str, terms: impl Iterator<Item = &'a str>, spread: Spre
     let mut positions = BTreeSet::new();
     let mut rank = 0;
     let mut fit = Fit::Word;
+    let mut asked = false;
     for term in terms {
         let mut needle = Vec::new();
         for c in term.chars() {
@@ -142,21 +143,23 @@ fn find_terms<'a>(text: &str, terms: impl Iterator<Item = &'a str>, spread: Spre
         }
         // A term of accents alone asks for nothing.
         let Some(head) = needle.first() else { continue };
+        asked = true;
         if needle.iter().any(|c| !occurrences.contains_key(c)) {
             return None;
         }
         let mut best: Option<(Fit, usize, Vec<usize>)> = None;
         for &start in occurrences.get(head)? {
             let found = match spread {
-                Spread::Scattered => scattered(&folded, &occurrences, &needle, start),
+                Spread::Scattered => scattered(&occurrences, &needle, start),
                 Spread::Contiguous => contiguous(&folded, &needle, start),
             };
             let Some(found) = found else { continue };
-            let first = found[0];
-            let last = found[found.len() - 1];
+            // Measured on the folded text, so a dropped accent is no gap and no word's edge.
+            let (first, last) = (found[0], found[found.len() - 1]);
             let gaps = (last - first + 1).saturating_sub(needle.len());
-            let boundary = first == 0 || !chars[first - 1].is_alphanumeric();
-            let ends = chars.get(last + 1).is_none_or(|c| !c.is_alphanumeric());
+            let boundary = first == 0 || !in_word(folded[first - 1].0);
+            let ends = folded.get(last + 1).is_none_or(|&(c, _)| !in_word(c));
+            let first = folded[first].1;
             let here = match (boundary, gaps == 0 && ends) {
                 (false, _) => Fit::Inside,
                 (true, false) => Fit::Start,
@@ -183,38 +186,35 @@ fn find_terms<'a>(text: &str, terms: impl Iterator<Item = &'a str>, spread: Spre
         let (here, score, found) = best?;
         rank += score;
         fit = fit.max(here);
-        positions.extend(found);
+        positions.extend(found.into_iter().map(|i| folded[i].1));
+    }
+    // A message search for nothing searchable (a lone quote, an accent) finds nothing.
+    if !asked && spread == Spread::Contiguous {
+        return None;
     }
     Some(FuzzyMatch { positions: positions.into_iter().collect(), rank, fit })
 }
 
 /// `needle`'s characters in order from folded index `start`, each at its first place after the
-/// one before; their original positions.
-fn scattered(
-    folded: &[(char, usize)],
-    occurrences: &HashMap<char, Vec<usize>>,
-    needle: &[char],
-    start: usize,
-) -> Option<Vec<usize>> {
-    let mut at = start;
-    let mut found = vec![folded[start].1];
+/// one before; their folded indices.
+fn scattered(occurrences: &HashMap<char, Vec<usize>>, needle: &[char], start: usize) -> Option<Vec<usize>> {
+    let mut found = vec![start];
     for c in &needle[1..] {
         let candidates = occurrences.get(c)?;
-        let next = candidates.partition_point(|&i| i <= at);
-        at = *candidates.get(next)?;
-        found.push(folded[at].1);
+        let next = candidates.partition_point(|&i| i <= found[found.len() - 1]);
+        found.push(*candidates.get(next)?);
     }
     Some(found)
 }
 
-/// `needle` side by side from folded index `start`, if it is there; its original positions.
+/// `needle` side by side from folded index `start`, if it is there; its folded indices.
 fn contiguous(folded: &[(char, usize)], needle: &[char], start: usize) -> Option<Vec<usize>> {
     let run = folded.get(start..start + needle.len())?;
-    run.iter().map(|&(c, _)| c).eq(needle.iter().copied()).then(|| run.iter().map(|&(_, i)| i).collect())
+    run.iter().map(|&(c, _)| c).eq(needle.iter().copied()).then(|| (start..start + needle.len()).collect())
 }
 
-/// `c` as search compares it, to `emit`: lowercase, without accents (`é` is `e`), and a final
-/// sigma as any other. Only Latin, Greek and Cyrillic accents go (U+0300–U+036F): other
+/// `c` as search compares it, to `emit`: lowercase, without accents (`é` is `e`), `ß` as `ss`,
+/// and a final sigma as any other. Only Latin, Greek and Cyrillic accents go (U+0300–U+036F): other
 /// scripts' marks change the letter.
 fn fold(c: char, mut emit: impl FnMut(char)) {
     if c.is_ascii() {
@@ -222,8 +222,14 @@ fn fold(c: char, mut emit: impl FnMut(char)) {
     }
     let mut push = |c: char| {
         for c in c.to_lowercase() {
-            if !is_accent(c) {
-                emit(if c == 'ς' { 'σ' } else { c });
+            match c {
+                _ if is_accent(c) => {}
+                'ß' => {
+                    emit('s');
+                    emit('s');
+                }
+                'ς' => emit('σ'),
+                _ => emit(c),
             }
         }
     };
@@ -234,6 +240,26 @@ fn fold(c: char, mut emit: impl FnMut(char)) {
     } else {
         push(c);
     }
+}
+
+/// Whether `c` joins the letters beside it into one word. Scripts written without spaces
+/// (Chinese, Japanese, Thai, Lao, Khmer, Myanmar) have no word edges to find: each of their
+/// characters counts as one, or every match in them would rank as inside a word.
+fn in_word(c: char) -> bool {
+    c.is_alphanumeric()
+        && !matches!(
+            c as u32,
+            0x0e00..=0x0eff
+                | 0x1000..=0x109f
+                | 0x1780..=0x17ff
+                | 0x3040..=0x30ff
+                | 0x31f0..=0x31ff
+                | 0x3400..=0x4dbf
+                | 0x4e00..=0x9fff
+                | 0xf900..=0xfaff
+                | 0xff66..=0xff9f
+                | 0x20000..=0x3134f
+        )
 }
 
 fn is_accent(c: char) -> bool {
@@ -268,7 +294,7 @@ impl Account {
             let query = term.to_owned();
             let room_id = room.room_id().to_string();
             let senders = scope.clone();
-            // Parsing and fuzzy matching a large history must not occupy a runtime worker.
+            // Parsing and matching a large history must not occupy a runtime worker.
             let hits = tokio::task::spawn_blocking(move || {
                 let mut hits = search_events(&room_id, &events, &query);
                 hits.retain(|(_, hit)| senders.holds_sender(&hit.sender));
@@ -348,8 +374,12 @@ fn search_events(room: &str, events: &[TimelineEvent], term: &str) -> Vec<(Fit, 
             })
             .unwrap_or(&e["content"]);
         let Some(body) = message_body(kind, content) else { continue };
-        // Matched and quoted as it shows: a hidden spoiler's words neither find it nor show.
-        let body = crate::html::shown_text(body, content["formatted_body"].as_str());
+        // Matched and quoted as it shows: Markdown's marks (`**bot**`) are no part of the words,
+        // and a hidden spoiler's words neither find it nor show.
+        let body = match content["formatted_body"].as_str() {
+            Some(html) if content["format"] == "org.matrix.custom.html" => crate::html::plain_text(html),
+            _ => body.to_owned(),
+        };
         let body = body.split_whitespace().collect::<Vec<_>>().join(" ");
         let Some(matched) = word_match(&body, term) else { continue };
         let (body, highlights) = excerpt(&body, &matched.positions);

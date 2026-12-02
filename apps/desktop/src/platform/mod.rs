@@ -40,9 +40,9 @@ pub struct Shell {
     /// The tray icon, shown while the app runs: the user reaches the app here while its window
     /// is minimized or closed.
     tray: Option<tray::Tray>,
-    /// The tray was shown once the window first came on screen: a tray lost later shows again
-    /// only as the window closes, not on every turn.
-    tray_shown: bool,
+    /// When to try the tray icon again while the window shows and it isn't up: at once at
+    /// first, then [`TRAY_RETRY`] after each try, so a panel that starts late still gets it.
+    tray_due: Option<std::time::Instant>,
     #[cfg(all(unix, not(target_os = "macos")))]
     file_dialog: files::DialogScope,
     /// Whether the system shows the jump list: macOS only (see `taskbar`'s notes on Windows).
@@ -72,6 +72,33 @@ pub struct Shell {
     /// The widget windows open, each in a process of its own; headless, none (what was asked is
     /// kept).
     widget_windows: widget_window::Windows,
+}
+
+/// How long after a try the tray icon is tried again while it isn't up.
+const TRAY_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// What the tray icon needs at the end of a turn ([`Shell::settle_tray`]).
+#[derive(Debug, PartialEq, Eq)]
+enum TrayStep {
+    Stay,
+    /// The window is closed and its tray lost: nothing else reaches the app.
+    Quit,
+    /// Lost while the window shows: let go until it is due again.
+    LetGo,
+    /// Show it (again).
+    Show,
+}
+
+/// The step for a window `visible` or not, its tray (`Some(lost)`, or `None` for no tray) and
+/// whether another try is `due`.
+fn tray_step(visible: bool, lost: Option<bool>, due: bool) -> TrayStep {
+    match (visible, lost) {
+        (_, Some(false)) | (false, None) => TrayStep::Stay,
+        (false, Some(true)) => TrayStep::Quit,
+        (true, _) if due => TrayStep::Show,
+        (true, Some(true)) => TrayStep::LetGo,
+        (true, None) => TrayStep::Stay,
+    }
 }
 
 impl std::fmt::Debug for Shell {
@@ -104,7 +131,7 @@ impl Shell {
             notifier,
             taskbar,
             tray: None,
-            tray_shown: false,
+            tray_due: None,
             #[cfg(all(unix, not(target_os = "macos")))]
             file_dialog: files::DialogScope::default(),
             offers_jump_list: cfg!(target_os = "macos"),
@@ -129,7 +156,7 @@ impl Shell {
             notifier: Box::new(notify::Silent),
             taskbar: Taskbar::default(),
             tray: None,
-            tray_shown: false,
+            tray_due: None,
             #[cfg(all(unix, not(target_os = "macos")))]
             file_dialog: files::DialogScope::default(),
             offers_jump_list: true,
@@ -159,7 +186,7 @@ impl Shell {
                 notifier: Box::new(notify::Recording(posted.clone())),
                 taskbar: Taskbar::default(),
                 tray: None,
-                tray_shown: false,
+                tray_due: None,
                 #[cfg(all(unix, not(target_os = "macos")))]
                 file_dialog: files::DialogScope::default(),
                 offers_jump_list: true,
@@ -293,9 +320,12 @@ impl Shell {
     /// Linux finishes registration off the UI thread.
     fn show_tray(&mut self) {
         if self.tray_lost()
-            && let Some(app) = &self.app
+            && let Some(app) = self.app.clone()
         {
-            self.tray = tray::show(app.clone());
+            // A lost tray goes first: on Windows and macOS its drop clears the process-wide menu
+            // handler the new tray sets.
+            self.tray = None;
+            self.tray = tray::show(app);
         }
     }
 
@@ -323,28 +353,30 @@ impl Shell {
 
     /// Rune has now applied this turn's window requests and published the visibility. The tray
     /// icon shows once the window first does, and stays while the app runs, as Discord's does.
-    /// A tray lost while the window shows is let go (closing the window tries again); lost
-    /// while it is closed, nothing reaches the app, so it quits.
+    /// A tray lost while the window shows is let go and tried again a while later; lost while
+    /// it is closed, nothing reaches the app, so it quits.
     pub fn settle_tray(&mut self) {
         let Some(app) = self.app.clone() else { return };
         if rune::quitting() {
             return;
         }
-        let visible = app.is_visible();
-        if !self.tray_shown {
-            if visible {
-                self.tray_shown = true;
+        let lost = if self.tray.is_some() { Some(self.tray_lost()) } else { None };
+        let now = std::time::Instant::now();
+        match tray_step(app.is_visible(), lost, self.tray_due.is_none_or(|due| now >= due)) {
+            TrayStep::Stay => {}
+            TrayStep::Quit => app.quit(),
+            TrayStep::LetGo => self.tray = None,
+            TrayStep::Show => {
+                self.tray_due = Some(now + TRAY_RETRY);
                 self.show_tray();
             }
-            return;
         }
-        if self.tray.is_none() || !self.tray_lost() {
-            return;
-        }
-        if visible {
-            self.tray = None;
-        } else {
-            app.quit();
+    }
+
+    /// Shows the tray icon again, its menu in the language now chosen.
+    pub fn relabel_tray(&mut self) {
+        if self.tray.take().is_some() {
+            self.show_tray();
         }
     }
 
