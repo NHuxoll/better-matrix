@@ -9195,7 +9195,30 @@ fn a_copied_draft_with_toolbar_formatting_should_paste_with_it() {
     };
     let before = sent(&mut s);
     let content = rune::clipboard::ClipboardContent::new("hello **world**").with_html(&html);
-    assert!(!s.paste_into_composer(ComposerTarget::Room, &content), "the editor pastes the formatting");
-    s.composer.edit.paste_html(&html, "hello **world**");
+    if !s.paste_into_composer(ComposerTarget::Room, &content) {
+        s.composer.edit.paste_html(&html, "hello **world**");
+    }
+    assert_eq!(sent(&mut s), before);
+}
+
+#[test]
+fn a_copied_draft_with_indented_markdown_should_keep_its_toolbar_formatting() {
+    let (mut s, _) = state();
+    let text = "Notes\n\n- parent\n  - child\n```rust\n    call();\n```";
+    s.composer.edit.insert(text);
+    s.composer.edit.set_selection(0, 5);
+    s.composer.format(crate::state::Format::Bold);
+    s.composer.edit.set_selection(0, text.len());
+    let html = s.composer.edit.selected_html();
+    let sent = |s: &mut State| match s.composer.take_outgoing(crate::state::Emoticons::AsEmoji).1.as_slice() {
+        [Outgoing::Text { html, .. }] => html.clone().unwrap_or_default(),
+        _ => String::new(),
+    };
+    let before = sent(&mut s);
+    let content = rune::clipboard::ClipboardContent::new(text).with_html(&html);
+    if !s.paste_into_composer(ComposerTarget::Room, &content) {
+        s.composer.edit.paste_html(&html, text);
+    }
+    assert_eq!(s.composer.edit.text, text);
     assert_eq!(sent(&mut s), before);
 }

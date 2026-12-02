@@ -250,8 +250,10 @@ pub fn fences(text: &str) -> Vec<Fence> {
                 // and so the fence's.
                 let rest = &text[block.start + source.len()..];
                 let quotes = containers.iter().filter(|quote| **quote).count();
+                // Four columns in, a `>` is code, not a quote's.
                 let in_quotes = |line: &str| {
-                    line.trim_start().starts_with('>')
+                    line.len() - line.trim_start().len() < 4
+                        && line.trim_start().starts_with('>')
                         && line.matches('>').count() >= quotes
                         && line.trim_matches(|c: char| c == '>' || c.is_whitespace()).is_empty()
                 };
@@ -932,7 +934,7 @@ mod tests {
 
     #[test]
     fn a_last_line_without_its_quotes_should_be_past_a_quoted_fence() {
-        for text in ["> ```\n> x\n", "> > ```\n> > x\n> ", "> - ```\n>   x\n\n"] {
+        for text in ["> ```\n> x\n", "> > ```\n> > x\n> ", "> - ```\n>   x\n\n", "> ```\n> x\n    > "] {
             assert_eq!(super::fences(text), [super::Fence { open: 0, close: Some(2) }], "{text:?}");
         }
     }

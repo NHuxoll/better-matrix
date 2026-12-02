@@ -6053,16 +6053,6 @@ impl State {
         let rich =
             |tag: &str| html.as_deref().is_some_and(|html| html.contains(tag) && !composer::holds_markdown_only(html));
         let (code, linked) = (rich("<code"), rich("<a "));
-        // HTML with the very words of the text and formatting besides (a draft copied from a
-        // composer: toolbar bold beside typed `**`) pastes as it is, formatting and all.
-        let formatted_as_typed = || {
-            content.html().is_some_and(|html| {
-                let field = rune::TextEdit::from_html(html);
-                field.text == content.text().replace("\r\n", "\n")
-                    && (!field.marks().is_empty()
-                        || field.blocks().iter().any(|block| *block != rune::Block::Paragraph))
-            })
-        };
         // Markdown pastes as it is written, as the composer writes Markdown (ADR 0007): the HTML
         // an editor or page puts beside it would lose what a field can't hold (a table, say).
         if !pills
@@ -6070,8 +6060,11 @@ impl State {
             && !linked
             && composer.edit.active_block() != rune::Block::Code
             && matrix_core::markdown::is_formatted(content.text())
-            && !formatted_as_typed()
         {
+            // A draft copied from a composer keeps its toolbar formatting beside its Markdown.
+            if content.html().is_some_and(|html| composer.paste_with_formatting(content.text(), html)) {
+                return true;
+            }
             composer.edit.paste(content.text());
             return true;
         }

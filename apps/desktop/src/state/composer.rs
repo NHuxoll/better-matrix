@@ -582,6 +582,10 @@ fn line_syntax<'a>(edit: &'a TextEdit, lines: &[rune::ParagraphInfo], source: &S
                     let typed = edit.text[marker.clone()].char_indices();
                     escaped.extend(typed.filter(|(_, c)| matches!(c, '`' | '~')).map(|(at, _)| marker.start + at));
                 }
+                // The toolbar's formatting still keeps out of what was typed as code.
+                for line in touched(&range) {
+                    syntax[line].literal.push(clip(&range, line));
+                }
             }
             Style::Code | Style::CodeBlock | Style::Table => {
                 for line in touched(&range) {
@@ -1804,6 +1808,65 @@ impl Composer {
         });
     }
 
+    /// A paste of Markdown `text` whose `html` holds its words with formatting besides (a draft
+    /// copied from a composer: toolbar bold beside typed `**`): the text goes in as written and
+    /// the HTML's formatting over it, its marks matched character for character past the blank
+    /// space HTML collapses, its blocks line for line; one step to undo. `false`, pasting
+    /// nothing, when the HTML holds other words, no formatting, or another app's styles.
+    pub fn paste_with_formatting(&mut self, text: &str, html: &str) -> bool {
+        if html.contains("style=") {
+            return false;
+        }
+        let field = TextEdit::from_html(html);
+        let text = text.replace("\r\n", "\n");
+        // Each character that isn't blank space: where, how long, and which.
+        let shown = |text: &str| -> Vec<(usize, usize, char)> {
+            text.char_indices().filter(|(_, c)| !c.is_whitespace()).map(|(at, c)| (at, c.len_utf8(), c)).collect()
+        };
+        let (theirs, ours) = (shown(&field.text), shown(&text));
+        if theirs.len() != ours.len() || theirs.iter().zip(&ours).any(|(a, b)| a.2 != b.2) {
+            return false;
+        }
+        let marks: Vec<&rune::MarkRange> =
+            field.marks().iter().filter(|mark| !matches!(mark.mark, Mark::Pill(_))).collect();
+        let lines = field.paragraphs();
+        let blocks = lines.len() == text.split('\n').count() && lines.iter().any(|line| line.block != Block::Paragraph);
+        if marks.is_empty() && !blocks {
+            return false;
+        }
+        let start = self.edit.anchor.min(self.edit.focus);
+        let first = self.edit.line_of_byte(start);
+        self.edit.undo_group(|edit| {
+            edit.paste(&text);
+            let mapped = marks.iter().filter_map(|mark| {
+                let from = theirs.partition_point(|shown| shown.0 < mark.start);
+                let to = theirs.partition_point(|shown| shown.0 < mark.end);
+                let last = ours.get(to.checked_sub(1)?)?;
+                (from < to)
+                    .then(|| rune::MarkRange::new(start + ours[from].0..start + last.0 + last.1, mark.mark.clone()))
+            });
+            let all = edit.marks().iter().cloned().chain(mapped).collect();
+            edit.set_marks(all);
+            if blocks {
+                let mut kept = edit.blocks().to_vec();
+                let mut soft = edit.soft_breaks().to_vec();
+                for (at, line) in lines.iter().enumerate() {
+                    if let Some(slot) = kept.get_mut(first + at) {
+                        *slot = line.block;
+                    }
+                    if line.soft_break {
+                        soft.push((first + at) as u32);
+                    }
+                }
+                soft.sort_unstable();
+                soft.dedup();
+                edit.set_blocks(kept);
+                edit.set_soft_breaks(soft);
+            }
+        });
+        true
+    }
+
     /// The field's plain body as typed: what `/plain` sends.
     pub fn typed_body(&self, emoticons: Emoticons) -> String {
         body_of(&with_emoji(&self.edit, emoticons))
@@ -2547,6 +2610,17 @@ let x = 1;</code></pre><p>done</p>"#;
                 .iter()
                 .any(|styled| styled.style == matrix_core::markdown::Style::Marker && styled.range.start == 0)
         );
+    }
+
+    #[test]
+    fn a_toolbar_link_should_keep_out_of_code_holding_a_pill() {
+        let mut c = composer("`a b`");
+        c.edit.set_selection(1, 2);
+        c.format(Format::Spoiler);
+        let end = c.edit.text.len();
+        c.edit.set_selection(end - 2, end - 1);
+        c.edit.set_link(Some("https://x.org"));
+        assert!(!html_sent(c).contains("<a "));
     }
 
     #[test]

@@ -89,9 +89,11 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     of backticks in its code. An edit counts as unchanged when its field is as it opened (text and
     formatting), so opening a message and sending it as it was sends no edit.
   - **Pasting** text that is Markdown (`markdown::is_formatted`) puts it in as written (line
-    breaks folded to `\n`), unless its HTML holds the very same words with formatting besides (a
-    draft copied from a composer: toolbar bold beside typed `**`), not the HTML an editor or page
-    puts beside it: that would lose what a
+    breaks folded to `\n`); when its HTML holds the same words with formatting besides (a draft
+    copied from a composer: toolbar bold beside typed `**`), that formatting goes over the text
+    as written, matched character for character past the blank space HTML collapses
+    (`Composer::paste_with_formatting`; never another app's styled HTML). It isn't the HTML an
+    editor or page puts beside it: that would lose what a
     field can't hold (a table).
     A paste holding the app's own pills, or into a code block, pastes as before, as does one
     whose HTML holds inline code or a link (the composer's own `<code>__init__</code>`, a link
