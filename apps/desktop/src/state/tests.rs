@@ -4879,6 +4879,25 @@ fn copied_inline_code_should_paste_as_code() {
 }
 
 #[test]
+fn a_copied_link_named_like_markdown_should_paste_as_a_link() {
+    let (mut s, _) = state();
+    let content = rune::clipboard::ClipboardContent::new("__init__.py")
+        .with_html("<a href=\"https://x.org/init\">__init__.py</a>");
+    assert!(!s.paste_into_composer(ComposerTarget::Room, &content), "the editor pastes the link");
+}
+
+#[test]
+fn a_copied_address_in_code_should_paste_as_code() {
+    let (mut s, _) = state();
+    s.composer.edit.insert("see this");
+    s.composer.edit.set_selection(4, 8);
+    let content =
+        rune::clipboard::ClipboardContent::new("https://x.org/api").with_html("<code>https://x.org/api</code>");
+    assert!(!s.paste_into_composer(ComposerTarget::Room, &content), "the editor pastes the code");
+    assert!(s.composer.link.is_none() && s.composer.edit.text == "see this");
+}
+
+#[test]
 fn an_address_pasted_in_a_code_block_should_paste_as_text() {
     let (mut s, _) = state();
     s.composer.format(crate::state::Format::CodeBlock);

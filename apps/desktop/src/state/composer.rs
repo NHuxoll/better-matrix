@@ -261,8 +261,32 @@ fn markdown_of(edit: &TextEdit) -> (String, Vec<Piece>) {
     let mut previous: Option<Block> = None;
     // The width of the marker of the last item at each list level.
     let mut widths = [0usize; 8];
+    // Whether the list item being written has had no words yet: its marker goes on its first
+    // line with words (`- ` alone under words would underline them as a heading, and an item
+    // starts with at most one blank line), and an item blank throughout goes nowhere.
+    let mut wordless = false;
+    // The lines of code in Markdown fences, which keep their indent.
+    let fences = code_fences(edit);
+    let in_fence = |index: usize| fences.iter().any(|f| f.open < index && f.close.is_none_or(|close| index < close));
+    let marker = |block: Block| if matches!(block, Block::Numbered(_)) { "1. " } else { "- " };
     let mut index = 0;
     while let Some(line) = lines.get(index) {
+        let listed = matches!(line.block, Block::Bullet(_) | Block::Numbered(_));
+        let continues = line.soft_break && previous == Some(line.block);
+        let blank = edit.text[line.range.clone()].trim().is_empty() && line.block != Block::Code;
+        if listed && blank && (!continues || wordless) {
+            if !continues {
+                let level = usize::from(line.block.list_level().unwrap_or(0)).min(widths.len() - 1);
+                widths[level] = marker(line.block).len();
+            }
+            wordless = true;
+            previous = Some(line.block);
+            index += 1;
+            continue;
+        }
+        // Its first words start the item.
+        let continues = continues && !(listed && wordless);
+        wordless = false;
         if !out.is_empty() {
             out.push('\n');
         }
@@ -281,7 +305,6 @@ fn markdown_of(edit: &TextEdit) -> (String, Vec<Piece>) {
             continue;
         }
         let words = inline_markdown(&edit.text, line.range.clone(), &syntax[index], &mut pieces);
-        let continues = line.soft_break && previous == Some(line.block);
         // A list or quote and a paragraph beside it are parted by a blank line: a paragraph
         // after one would join it, and `- ` alone under words would underline them as a heading.
         let framed = |block: Block| matches!(block, Block::Bullet(_) | Block::Numbered(_) | Block::Quote);
@@ -291,7 +314,7 @@ fn markdown_of(edit: &TextEdit) -> (String, Vec<Piece>) {
         match line.block {
             Block::Bullet(level) | Block::Numbered(level) => {
                 let level = usize::from(level).min(widths.len() - 1);
-                let marker = if matches!(line.block, Block::Numbered(_)) { "1. " } else { "- " };
+                let marker = marker(line.block);
                 if !continues {
                     widths[level] = marker.len();
                 }
@@ -306,7 +329,12 @@ fn markdown_of(edit: &TextEdit) -> (String, Vec<Piece>) {
             Block::Quote => out.push_str("> "),
             _ => {}
         }
-        out.push_str(&words);
+        // In a list or quote, a line's indent would make it code; a fence's code keeps it.
+        let words = match framed(line.block) && !in_fence(index) {
+            true => words.trim_start(),
+            false => &words,
+        };
+        out.push_str(words);
         previous = Some(line.block);
         index += 1;
     }
@@ -661,6 +689,23 @@ fn fence_prefix(edit: &TextEdit, fence: matrix_core::markdown::Fence) -> String 
     let typed = line_text(&edit.text, &open, command_len(edit));
     let before = typed.find(['`', '~']).map_or("", |at| &typed[..at]);
     before.chars().map(|c| if c == '>' || c.is_whitespace() { c } else { ' ' }).collect()
+}
+
+/// Keeps the caret's line, just broken off a line of code, in `block`: a toolbar quote stays a
+/// quote, and a toolbar list's code goes on in its item, as Shift+Enter would.
+fn keep_in_block(edit: &mut TextEdit, block: Block) {
+    match block {
+        Block::Quote => edit.set_block(Block::Quote),
+        Block::Bullet(_) | Block::Numbered(_) => {
+            edit.set_block(block);
+            let mut soft = edit.soft_breaks().to_vec();
+            soft.push(edit.line_of_byte(edit.focus) as u32);
+            soft.sort_unstable();
+            soft.dedup();
+            edit.set_soft_breaks(soft);
+        }
+        _ => {}
+    }
 }
 
 /// A line of `text` as Markdown reads it: without the slash command's name (`command` bytes).
@@ -1502,18 +1547,22 @@ impl Composer {
         let block = self.edit.active_block();
         self.edit.undo_group(|edit| {
             edit.insert(&inserted);
-            match block {
-                Block::Quote => edit.set_block(Block::Quote),
-                // A toolbar list's code goes on in its item, as Shift+Enter would.
-                Block::Bullet(_) | Block::Numbered(_) => {
-                    edit.set_block(block);
-                    let mut soft = edit.soft_breaks().to_vec();
-                    soft.push(edit.line_of_byte(edit.focus) as u32);
-                    soft.sort_unstable();
-                    soft.dedup();
-                    edit.set_soft_breaks(soft);
+            keep_in_block(edit, block);
+        });
+    }
+
+    /// A paste into a Markdown code fence: its lines as typed, each in the quote or list item
+    /// its fence is in, as Enter puts them; one step to undo.
+    pub fn paste_in_fence(&mut self, text: &str) {
+        let prefix = caret_fence(&self.edit).map(|fence| fence_prefix(&self.edit, fence)).unwrap_or_default();
+        let block = self.edit.active_block();
+        self.edit.undo_group(|edit| {
+            for (index, line) in text.split('\n').enumerate() {
+                if index > 0 {
+                    edit.insert(&format!("\n{prefix}"));
+                    keep_in_block(edit, block);
                 }
-                _ => {}
+                edit.insert(line.strip_suffix('\r').unwrap_or(line));
             }
         });
     }
@@ -2082,17 +2131,55 @@ let x = 1;</code></pre><p>done</p>"#;
 
     #[test]
     fn enter_before_the_opening_fence_in_a_toolbar_block_should_keep_the_fence_in_it() {
-        for (format, open) in
-            [(Format::Quote, "<blockquote>"), (Format::BulletList, "<ul>"), (Format::NumberedList, "<ol>")]
-        {
+        for (format, open, close) in [
+            (Format::Quote, "<blockquote>", "</blockquote>"),
+            (Format::BulletList, "<ul>", "</li></ul>"),
+            (Format::NumberedList, "<ol>", "</li></ol>"),
+        ] {
             let mut c = typed_in_fence(formatted("```rust", &[(0..0, format)]), &["let n = 1;"]);
             c.edit.set_selection(0, 0);
             c.new_code_line();
             let html = html_sent(c);
-            assert!(html.starts_with(open), "{html}");
-            assert!(html.contains("<pre><code class=\"language-rust\">let n = 1;</code></pre>"), "{html}");
-            assert!(!html.contains("```"), "{html}");
+            let code = "<pre><code class=\"language-rust\">let n = 1;</code></pre>";
+            assert!(html.starts_with(open) && html.contains(&format!("{code}{close}")), "{html}");
         }
+    }
+
+    #[test]
+    fn enter_twice_before_the_opening_fence_in_a_toolbar_list_should_keep_the_fence_in_it() {
+        let mut c = typed_in_fence(formatted("```rust", &[(0..0, Format::BulletList)]), &["let n = 1;"]);
+        c.edit.set_selection(0, 0);
+        c.new_code_line();
+        c.edit.set_selection(0, 0);
+        c.new_code_line();
+        let html = html_sent(c);
+        assert_eq!(html, "<ul><li><pre><code class=\"language-rust\">let n = 1;</code></pre></li></ul>");
+    }
+
+    #[test]
+    fn an_empty_nested_item_should_not_make_its_parent_a_heading() {
+        let mut c = composer("Agenda\n");
+        c.edit.set_blocks(vec![Block::Bullet(0), Block::Bullet(1)]);
+        assert_eq!(html_sent(c), "<ul><li>Agenda</li></ul>");
+    }
+
+    #[test]
+    fn an_indented_toolbar_list_item_should_not_be_code() {
+        let mut c = composer("a\n    indented");
+        c.edit.set_blocks(vec![Block::Bullet(0), Block::Bullet(0)]);
+        c.edit.set_selection(6, 14);
+        c.format(Format::Bold);
+        assert_eq!(html_sent(c), "<ul><li>a</li><li><strong>indented</strong></li></ul>");
+    }
+
+    #[test]
+    fn a_paste_in_a_quoted_fence_should_keep_its_lines_in_the_quote() {
+        let mut c = composer_at_end(composer("> ```"));
+        c.new_code_line();
+        c.paste_in_fence("one\ntwo");
+        assert_eq!(c.edit.text, "> ```\n> one\n> two");
+        c.edit.undo();
+        assert_eq!(c.edit.text, "> ```\n> ");
     }
 
     fn composer_at_end(mut c: Composer) -> Composer {

@@ -6040,26 +6040,34 @@ impl State {
         // In a Markdown code fence everything pastes as plain text, as in a code block: a copied
         // code block or formatting would carry on past the fence's closing line.
         if composer.in_code_fence() {
-            composer.edit.insert(content.text());
+            composer.paste_in_fence(content.text());
             return true;
         }
         // In a code block links can't be, so the address pastes as text; nor is a copied pill
         // (a spoiler holding only an address) made a link: the field restores it as it was.
         let pills = content.html().is_some_and(|html| html.contains("data-pill"));
-        // Inline code copied as such (the composer's own, `<code>__init__</code>`) keeps it: its
-        // words as Markdown would read as formatting. Unless the HTML holds what a field can't.
-        let code = content.html().is_some_and(|html| html.contains("<code") && !composer::holds_markdown_only(html));
+        // Inline code and links copied as such (the composer's own `<code>__init__</code>`, a
+        // link named `__init__.py`) keep them: their words as Markdown would read as formatting,
+        // and an address in code isn't a link. Unless the HTML holds what a field can't.
+        let rich =
+            |tag: &str| content.html().is_some_and(|html| html.contains(tag) && !composer::holds_markdown_only(html));
+        let (code, linked) = (rich("<code"), rich("<a "));
         // Markdown pastes as it is written, as the composer writes Markdown (ADR 0007): the HTML
         // an editor or page puts beside it would lose what a field can't hold (a table, say).
         if !pills
             && !code
+            && !linked
             && composer.edit.active_block() != rune::Block::Code
             && matrix_core::markdown::is_formatted(content.text())
         {
             composer.edit.insert(content.text());
             return true;
         }
-        if matrix_core::links::is_link(content.text()) && !pills && composer.edit.active_block() != rune::Block::Code {
+        if matrix_core::links::is_link(content.text())
+            && !pills
+            && !code
+            && composer.edit.active_block() != rune::Block::Code
+        {
             composer.paste_link(content.text().trim());
             return true;
         }

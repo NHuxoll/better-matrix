@@ -41,6 +41,8 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     wrapped by hand the way Markdown files are. Text without formatting goes plain.
     Code fences are Markdown's: the lines inside go as typed (toolbar marks there don't apply),
     blank lines at a fence's edges go (HTML readers drop a code block's first line break), a
+    toolbar list item's marker goes on its first line with words (an item blank throughout goes
+    nowhere), a toolbar list or quote line's indent doesn't make it code, a
     fence still open runs to the end (a blank last line doesn't close it), and `/plain` sends
     everything as typed, with its words escaped as HTML so no client, this one included, reads
     Markdown in them. Typed HTML is escaped before addresses, so an address below a `<div>`
@@ -56,7 +58,7 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     stopped or held by a message it couldn't send, which no wait would get out.
   - Between an opening fence and its closing one Enter starts a new line instead of sending,
     nothing is suggested, and a paste goes as plain text (a copied code block would carry on past
-    the closing fence), so a block is typed as in other chat apps; the caret stays in view as the
+    the closing fence), each line in the fence's quote or list item as Enter puts it, so a block is typed as in other chat apps; the caret stays in view as the
     composer adds lines; Shift+Enter does the same. The new line stays in the fence's quote or
     list item (a typed one's `>` and indent go on, before a line's own `>`s too; a toolbar
     quote's line stays a quote, a toolbar list's goes on in its item), one step to undo. A slash command's
@@ -76,8 +78,9 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
   - **Pasting** text that is Markdown (`markdown::is_formatted`) puts it in as written, not the
     HTML an editor or page puts beside it: that would lose what a field can't hold (a table).
     A paste holding the app's own pills, or into a code block, pastes as before, as does one
-    whose HTML holds inline code (the composer's own `<code>__init__</code>`), whose words as
-    Markdown would read as formatting, unless it holds what a field can't.
+    whose HTML holds inline code or a link (the composer's own `<code>__init__</code>`, a link
+    named `__init__.py`), whose words as Markdown would read as formatting, unless it holds what
+    a field can't; an address copied as code stays code.
   - **The composer previews Markdown in place** (`ui::composer::markdown_preview`): the syntax
     stays visible and editable, dimmed, while what it formats shows formatted: bold, italic,
     strike, inline code on a tint, links in the accent, headings larger, quotes with a bar,

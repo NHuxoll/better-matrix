@@ -56,6 +56,10 @@ pub fn has_escapes(text: &str) -> bool {
     // An escaped character's words start right after a backslash no other words hold.
     let mut written = 0;
     Parser::new_ext(text, OPTIONS).into_offset_iter().any(|(event, range)| {
+        // A backslash ending a line breaks it.
+        if event == Event::HardBreak {
+            return text[range].starts_with('\\');
+        }
         let Event::Text(words) = event else { return false };
         let escaped = range.start > written
             && text[..range.start].ends_with('\\')
@@ -1015,6 +1019,11 @@ mod tests {
     fn an_escape_below_a_typed_html_line_should_count() {
         assert!(super::has_escapes("<div>\n\\*literal\\*"));
         assert!(!super::has_escapes("<alice> hi \\o/"));
+    }
+
+    #[test]
+    fn a_backslash_line_break_should_count_as_an_escape() {
+        assert!(super::has_escapes("alpha\\\nbeta"));
     }
 
     #[test]

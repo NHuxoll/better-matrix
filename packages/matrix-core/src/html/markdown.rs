@@ -432,7 +432,8 @@ impl Writer {
             }
             "hr" => {
                 self.flush();
-                self.write_block(vec!["---".to_owned()]);
+                // Not `---`, which right under words would underline them as a heading.
+                self.write_block(vec!["***".to_owned()]);
             }
             "table" => {
                 self.flush();
@@ -924,7 +925,12 @@ mod tests {
 
     #[test]
     fn a_heading_and_a_rule_should_keep_their_shape() {
-        assert_eq!(md("<h3>Plan</h3><hr><p>go</p>"), "### Plan\n\n---\n\ngo");
+        assert_eq!(md("<h3>Plan</h3><hr><p>go</p>"), "### Plan\n\n***\n\ngo");
+    }
+
+    #[test]
+    fn a_rule_in_a_list_item_should_not_make_a_heading() {
+        assert!(!md("<ul><li>one<hr>two</li></ul>").contains("---"));
     }
 
     #[test]
