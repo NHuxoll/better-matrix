@@ -7,8 +7,8 @@ use super::{attribute, decode, link_pill, mention_link, tag_name};
 
 /// `html` (Matrix HTML, as the SDK's sanitiser leaves it) as Markdown, or `None` when it holds
 /// what Markdown can't carry: a spoiler, whose words must stay hidden, maths, underline, a
-/// custom emoji without a short code the renderer draws (or two pictures under one), or a table
-/// too large to fill out. A reply's quoted fallback is left out. Colours, superscripts and the
+/// custom emoji without a short code the renderer draws (or two pictures under one, or words
+/// spelling its short code), or a table too large to fill out. A reply's quoted fallback is left out. Colours, superscripts and the
 /// like keep their words only; images other than custom emoji, their description.
 ///
 /// The Markdown is read back before it is given: when its words or their inline formatting
@@ -589,7 +589,11 @@ impl Writer {
         }
         self.flush();
         let markdown = self.out.trim_end().to_owned();
-        (!self.refused && read_back(&markdown) == self.written).then_some(markdown)
+        // The renderer draws a short code wherever it is written: words spelling one aren't.
+        let named_alike = self.emoji.iter().any(|(name, _)| {
+            markdown.matches(name.as_str()).count() > self.emoji.iter().filter(|(other, _)| other == name).count()
+        });
+        (!self.refused && !named_alike && read_back(&markdown) == self.written).then_some(markdown)
     }
 }
 
@@ -736,6 +740,11 @@ mod tests {
         ] {
             assert_eq!(to_markdown(html), None, "{html}");
         }
+    }
+
+    #[test]
+    fn words_spelling_a_custom_emojis_short_code_should_keep_the_classic_renderer() {
+        assert_eq!(to_markdown(":cat: <img data-mx-emoticon src=\"mxc://x/a\" alt=\":cat:\">"), None);
     }
 
     #[test]

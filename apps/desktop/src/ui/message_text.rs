@@ -183,7 +183,7 @@ fn code_header(key: &str, language: Option<&str>, code: String, p: &Palette) -> 
 fn markdown(key: &str, source: &str, edit: &TextEdit, look: Look<'_>, color: Color, p: &Palette) -> El {
     let style = markdown_style(color, p);
     let (me, palette, frame_key) = (look.me.to_owned(), *p, key.to_owned());
-    let source = named_mentions(source, look.names);
+    let source = diagrams_as_code(named_mentions(source, look.names));
     // Blocks keyed by where they start, as the classic layout keys its lines.
     let blocks: Vec<_> =
         matrix_core::markdown::block_starts(&source).into_iter().map(|at| (at, format!("{key}-{at}"))).collect();
@@ -194,8 +194,11 @@ fn markdown(key: &str, source: &str, edit: &TextEdit, look: Look<'_>, color: Col
     let opens_with_code = opening.is_some() && !opens_with_diff;
     let diff_key = key.to_owned();
     // The renderer counts diffs apart from other code: each is labelled with its own language.
-    let diffs: Vec<String> =
-        matrix_core::markdown::fence_languages(&source).into_iter().filter(|language| is_diff(language)).collect();
+    let diffs: Vec<String> = matrix_core::markdown::fence_languages(&source)
+        .into_iter()
+        .map(|(_, language)| language)
+        .filter(|language| is_diff(language))
+        .collect();
     let mut document = rune_kit::Markdown::new(source)
         .block_keys(blocks)
         .selectable(true)
@@ -213,7 +216,8 @@ fn markdown(key: &str, source: &str, edit: &TextEdit, look: Look<'_>, color: Col
             let key = format!("{frame_key}-code-{}", frame.index);
             // The renderer keys the frame as its block: the card inside keeps its own key.
             let opens = opens_with_code && frame.index == 0;
-            col().w_full().child(code_card(&key, frame.language, frame.source.to_owned(), card, opens, &palette))
+            let language = frame.language.map(|language| language.trim_end_matches(DIAGRAM));
+            col().w_full().child(code_card(&key, language, frame.source.to_owned(), card, opens, &palette))
         })
         .diff_frame(move |card, frame| {
             let key = format!("{diff_key}-diff-{}", frame.index);
@@ -262,6 +266,27 @@ fn named_mentions<'a>(source: &'a str, names: &NameFormat) -> std::borrow::Cow<'
     }
     out.push_str(&source[at..]);
     std::borrow::Cow::Owned(out)
+}
+
+/// What marks a diagram's language ([`diagrams_as_code`]): a zero-width space.
+const DIAGRAM: char = '\u{200b}';
+
+/// `source` with each diagram (a `mermaid` fence) as code: the renderer draws diagrams past the
+/// code card, header and copy button, so the diagram's language gets a mark it doesn't know.
+fn diagrams_as_code(source: std::borrow::Cow<'_, str>) -> std::borrow::Cow<'_, str> {
+    let diagrams: Vec<usize> = matrix_core::markdown::fence_languages(&source)
+        .into_iter()
+        .filter(|(_, language)| language == "mermaid")
+        .map(|(range, _)| range.end)
+        .collect();
+    if diagrams.is_empty() {
+        return source;
+    }
+    let mut marked = source.into_owned();
+    for at in diagrams.into_iter().rev() {
+        marked.insert(at, DIAGRAM);
+    }
+    std::borrow::Cow::Owned(marked)
 }
 
 /// Markdown words without their backslash escapes.
@@ -834,6 +859,19 @@ mod tests {
         let mut rt = Runtime::new(State::detached(), diff_block, (500.0, 300.0), Env::new(true, 1.0));
         rt.frame(0.0);
         assert!(rt.find("message-diff-0-copy").is_some());
+    }
+
+    fn diagram(s: &State, _: &mut rune::Cx<State>) -> El {
+        let rich = crate::state::rich_body("```mermaid\ngraph TD\n```", None).unwrap_or_default();
+        formatted("message", &rich, test_look(s), &super::super::theme::palette(true))
+    }
+
+    #[test]
+    fn a_diagram_should_get_a_code_header_with_its_language() {
+        let mut rt = Runtime::new(State::detached(), diagram, (500.0, 300.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("message-code-0-copy").is_some());
+        assert!(rt.elements().into_iter().any(|e| e.text.as_deref() == Some("mermaid")));
     }
 
     fn patch_after_diff(s: &State, _: &mut rune::Cx<State>) -> El {

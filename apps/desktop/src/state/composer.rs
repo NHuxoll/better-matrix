@@ -179,8 +179,9 @@ impl Default for Composer {
 /// as the plain body alone.
 fn html_of(edit: &TextEdit) -> Option<String> {
     let (source, pieces) = markdown_of(edit);
-    // With pieces of HTML there is always HTML: a mention is a link.
-    let html = match pieces.is_empty() {
+    // With pieces of HTML there is always HTML: a mention is a link. So with an escape typed
+    // (`\*`), which only Markdown reads away.
+    let html = match pieces.is_empty() && !matrix_core::markdown::has_escapes(&edit.text) {
         true => matrix_core::markdown::to_html(&source)?,
         false => matrix_core::markdown::html(&source),
     };
@@ -191,8 +192,9 @@ fn html_of(edit: &TextEdit) -> Option<String> {
 /// toolbar's formatting.
 struct Piece {
     html: String,
-    /// What it stands for where HTML can't go (inside a tag, a link's address): a pill's words.
-    words: String,
+    /// A pill's words: what it goes as where it can't go as a pill (in a link's address, in a
+    /// link or in code).
+    words: Option<String>,
 }
 
 /// What stands for the `index`th [`Piece`] in [`markdown_of`]'s Markdown: private-use
@@ -202,16 +204,26 @@ fn piece_mark(index: usize) -> String {
     format!("\u{2e28}\u{e000}{index}\u{e001}\u{2e29}")
 }
 
-/// `html` with each [`piece_mark`] as its piece's HTML, or its words where it landed inside a
-/// tag (a pill typed into a link's address).
+/// `html` with each [`piece_mark`] as its piece's HTML, or a pill's words where it landed
+/// inside a tag (a link's address), a link (links don't nest) or code (which shows no pills).
 fn put_back(html: &str, pieces: &[Piece]) -> String {
     const OPEN: &str = "\u{2e28}\u{e000}";
     const CLOSE: &str = "\u{e001}\u{2e29}";
+    // How many links and code elements `written` opens, less those it closes.
+    let tally = |written: &str| -> isize {
+        [("<a ", "</a>"), ("<code", "</code>")]
+            .into_iter()
+            .map(|(opens, closes)| written.matches(opens).count() as isize - written.matches(closes).count() as isize)
+            .sum()
+    };
+    // How many are open in `out`.
+    let mut inside = 0;
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
     while let Some(at) = rest.find(OPEN) {
         let before = &rest[..at];
         out.push_str(before);
+        inside += tally(before);
         let after = &rest[at + OPEN.len()..];
         let Some(end) = after.find(CLOSE) else {
             out.push_str(&rest[at..]);
@@ -220,8 +232,13 @@ fn put_back(html: &str, pieces: &[Piece]) -> String {
         let piece = after[..end].parse::<usize>().ok().and_then(|index| pieces.get(index));
         let in_tag = out.rfind('<') > out.rfind('>');
         match piece {
-            Some(piece) if in_tag => out.push_str(&matrix_core::html::escape(&piece.words)),
-            Some(piece) => out.push_str(&piece.html),
+            Some(Piece { words: Some(words), .. }) if in_tag || inside > 0 => {
+                out.push_str(&matrix_core::html::escape(words));
+            }
+            Some(piece) => {
+                out.push_str(&piece.html);
+                inside += tally(&piece.html);
+            }
             None => {}
         }
         rest = &after[end + CLOSE.len()..];
@@ -476,8 +493,8 @@ fn covering(mut part: Range<usize>, elements: &[(Range<usize>, Range<usize>)]) -
 /// [`piece_mark`]s of HTML tags (nested, closed and opened again where they cross), each pill as
 /// its own. The formatting keeps out of typed code, tables and Markdown's syntax, goes around
 /// an element whose words it covers, breaks where Markdown's other elements do, and leaves out
-/// the blank space at its edges; a link keeps out of typed links, code made with the toolbar
-/// keeps out of pills, and Markdown reads nothing in it.
+/// the blank space at its edges; a link keeps out of typed links and pills, code made with the
+/// toolbar keeps out of pills, and Markdown reads nothing in it.
 fn inline_markdown(text: &str, line: Range<usize>, syntax: &LineSyntax<'_>, pieces: &mut Vec<Piece>) -> String {
     let pill_ranges: Vec<Range<usize>> = syntax.pills.iter().map(|(range, _)| range.clone()).collect();
     // Each stretch of formatting, as (range, opening tag, closing tag, code).
@@ -497,7 +514,8 @@ fn inline_markdown(text: &str, line: Range<usize>, syntax: &LineSyntax<'_>, piec
             continue;
         }
         let mut out = syntax.literal.clone();
-        if code {
+        // Code shows no pills, and links don't nest: a mention is one.
+        if code || matches!(mark.mark, Mark::Link(_)) {
             out.extend(pill_ranges.iter().cloned());
         }
         if matches!(mark.mark, Mark::Link(_)) {
@@ -542,9 +560,9 @@ fn inline_markdown(text: &str, line: Range<usize>, syntax: &LineSyntax<'_>, piec
     bounds.sort_unstable();
     bounds.dedup();
     let mut out = String::new();
-    let put = |out: &mut String, pieces: &mut Vec<Piece>, html: String, words: &str| {
+    let put = |out: &mut String, pieces: &mut Vec<Piece>, html: String, words: Option<&str>| {
         out.push_str(&piece_mark(pieces.len()));
-        pieces.push(Piece { html, words: words.to_owned() });
+        pieces.push(Piece { html, words: words.map(str::to_owned) });
     };
     // The spans open now, outermost first.
     let mut open: Vec<usize> = Vec::new();
@@ -556,13 +574,13 @@ fn inline_markdown(text: &str, line: Range<usize>, syntax: &LineSyntax<'_>, piec
         if let Some(depth) = open.iter().position(|span| !active(span)) {
             for span in open.drain(depth..).rev() {
                 opened[span] = false;
-                put(&mut out, pieces, spans[span].2.to_owned(), "");
+                put(&mut out, pieces, spans[span].2.to_owned(), None);
             }
         }
         let mut starting: Vec<usize> = (0..spans.len()).filter(|span| !opened[*span] && active(span)).collect();
         starting.sort_by_key(|span| (spans[*span].0.start, std::cmp::Reverse(spans[*span].0.end)));
         for span in starting {
-            put(&mut out, pieces, spans[span].1.clone(), "");
+            put(&mut out, pieces, spans[span].1.clone(), None);
             opened[span] = true;
             open.push(span);
         }
@@ -570,7 +588,7 @@ fn inline_markdown(text: &str, line: Range<usize>, syntax: &LineSyntax<'_>, piec
             let label = &text[range.clone()];
             // Where it can't go as a pill (a link's address), a spoiler still hides its words.
             let words = if *id == "spoiler" { SPOILER_FALLBACK } else { label };
-            put(&mut out, pieces, matrix_core::html::pill(id, label), words);
+            put(&mut out, pieces, matrix_core::html::pill(id, label), Some(words));
             continue;
         }
         let code = open.iter().any(|span| spans[*span].3);
@@ -583,19 +601,9 @@ fn inline_markdown(text: &str, line: Range<usize>, syntax: &LineSyntax<'_>, piec
         }
     }
     for span in open.into_iter().rev() {
-        put(&mut out, pieces, spans[span].2.to_owned(), "");
+        put(&mut out, pieces, spans[span].2.to_owned(), None);
     }
     out
-}
-
-/// A Markdown code fence typed in a field: the line opening it (three or more backticks or tildes and,
-/// optionally, a language) and the line closing it (as many backticks or more, nothing else),
-/// `None` while it is still open. Indices are the field's `\n`-separated lines; only plain
-/// paragraph lines count.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct CodeFence {
-    open: usize,
-    close: Option<usize>,
 }
 
 /// Whether the caret is on a paragraph line in a Markdown code fence, from its opening line to
@@ -606,37 +614,23 @@ pub(super) fn in_code_fence(edit: &TextEdit) -> bool {
         && code_fences(edit).iter().any(|fence| fence.open <= line && fence.close.is_none_or(|close| line < close))
 }
 
-/// The fences in a field. A slash command's name isn't part of its line: `/plain ```` opens
-/// one too.
-fn code_fences(edit: &TextEdit) -> Vec<CodeFence> {
+/// The fences in a field, as Markdown reads its typed lines (other blocks' lines blank): in a
+/// typed quote or list item too. A slash command's name isn't part of its line: `/plain ````
+/// opens one too.
+fn code_fences(edit: &TextEdit) -> Vec<matrix_core::markdown::Fence> {
     let command = command_len(edit);
-    let mut fences = Vec::new();
-    // The opening line's index, and its fence: backticks or tildes, how many.
-    let mut open: Option<(usize, char, usize)> = None;
-    for line in edit.paragraphs() {
-        if line.block != Block::Paragraph {
-            continue;
-        }
-        let mut text = edit.text[line.range.start.max(command).min(line.range.end)..line.range.end].trim();
-        // A fence in a typed quote (`> ```) is one too.
-        while let Some(quoted) = text.strip_prefix('>') {
-            text = quoted.trim_start();
-        }
-        let mark = if text.starts_with('~') { '~' } else { '`' };
-        let ticks = text.len() - text.trim_start_matches(mark).len();
-        match open {
-            None if ticks >= 3 && !(mark == '`' && text[ticks..].contains('`')) => {
-                open = Some((line.index, mark, ticks));
+    let lines: Vec<&str> = edit
+        .paragraphs()
+        .into_iter()
+        .map(|line| match line.block {
+            Block::Paragraph if command > line.range.start => {
+                edit.text[command.min(line.range.end)..line.range.end].trim_start()
             }
-            Some((start, opened_with, opened)) if mark == opened_with && ticks >= opened && ticks == text.len() => {
-                fences.push(CodeFence { open: start, close: Some(line.index) });
-                open = None;
-            }
-            _ => {}
-        }
-    }
-    fences.extend(open.map(|(start, ..)| CodeFence { open: start, close: None }));
-    fences
+            Block::Paragraph => &edit.text[line.range],
+            _ => "",
+        })
+        .collect();
+    matrix_core::markdown::fences(&lines.join("\n"))
 }
 
 /// How many bytes a slash command's name takes at the start of the field; 0 for a message.
@@ -850,7 +844,20 @@ fn with_pills(
     Some(field)
 }
 
-/// `html` as the Markdown a field keeps for what it can't hold (a table, a heading), its
+/// Whether `html` holds what a field can't (a table, a heading), which editing keeps as
+/// Markdown.
+fn holds_markdown_only(html: &str) -> bool {
+    let html = html.to_ascii_lowercase();
+    ["<table", "<h1", "<h2", "<h3", "<h4", "<h5", "<h6"].into_iter().any(|tag| html.contains(tag))
+}
+
+/// Whether sending `field` unchanged keeps `html`'s words, rather than reading Markdown in them.
+fn keeps_words(field: &TextEdit, html: &str) -> bool {
+    let words = |html: &str| -> String { sent_field(html).text.split_whitespace().collect() };
+    html_of(field).is_none_or(|sent| words(&sent) == words(html))
+}
+
+/// `markdown`, written from `html` ([`matrix_core::html::to_markdown`]), in a field, its
 /// mentions and custom emoji as pills again.
 fn markdown_field(markdown: &str, html: &str) -> TextEdit {
     let pills = with_pills(markdown, &sent_field(html), &[], |id, label| {
@@ -861,13 +868,6 @@ fn markdown_field(markdown: &str, html: &str) -> TextEdit {
         field.insert(markdown);
         field
     })
-}
-
-/// Whether `html` holds what a field can't (a table, a heading), which editing keeps as
-/// Markdown.
-fn holds_markdown_only(html: &str) -> bool {
-    let html = html.to_ascii_lowercase();
-    ["<table", "<h1", "<h2", "<h3", "<h4", "<h5", "<h6"].into_iter().any(|tag| html.contains(tag))
 }
 
 /// Which message an edit changes: the account's message `event_id` in the timeline `key`.
@@ -1190,16 +1190,17 @@ impl Composer {
         match html {
             // A message written in Markdown comes back as it was typed.
             Some(html) if let Some(typed) = typed_field(body, html) => field = typed,
-            // A table or heading a field can't hold stays Markdown, as written now.
-            Some(html)
-                if holds_markdown_only(html)
-                    && let Some(markdown) = matrix_core::html::to_markdown(html) =>
-            {
-                field = markdown_field(&markdown, html);
-            }
+            // Other HTML comes back as rich text, unless that can't hold it (a table, a heading)
+            // or Markdown would read its words as formatting (a `/plain` message's stars,
+            // another client's `__init__`): then as the Markdown that writes it, words escaped.
             Some(html) => {
                 paste_matrix_html(&mut field, html, body);
                 fence_code_blocks(&mut field, &matrix_core::html::code_blocks(html));
+                if (holds_markdown_only(html) || !keeps_words(&field, html))
+                    && let Some(markdown) = matrix_core::html::to_markdown(html)
+                {
+                    field = markdown_field(&markdown, html);
+                }
             }
             None => field.insert(body),
         }
@@ -1895,6 +1896,17 @@ let x = 1;</code></pre><p>done</p>"#;
     }
 
     #[test]
+    fn a_quoted_fence_inside_a_fence_should_be_code() {
+        assert!(!composer("```rust\nlet a = 1;\n> ```").enter_sends());
+    }
+
+    #[test]
+    fn enter_should_not_send_inside_a_fence_in_a_typed_list_item() {
+        assert!(!composer("- ```\n  code").enter_sends());
+        assert!(composer("- ```\n  code\n  ```").enter_sends());
+    }
+
+    #[test]
     fn inline_backticks_should_not_hold_back_enter() {
         assert!(composer("run ```ls``` now").enter_sends());
     }
@@ -2124,6 +2136,44 @@ let x = 1;</code></pre><p>done</p>"#;
     }
 
     #[test]
+    fn a_toolbar_link_over_a_mention_should_go_around_it() {
+        let mut c = composer("see ");
+        c.edit.insert_pill("user:@ada:x.org", "Ada");
+        c.edit.insert(" now");
+        let end = c.edit.text.len();
+        c.edit.set_selection(0, end);
+        c.edit.set_link(Some("https://b.org"));
+        let html = html_sent(c);
+        assert_eq!(
+            html,
+            "<p><a href=\"https://b.org\">see</a> <a href=\"https://matrix.to/#/@ada:x.org\">Ada</a> \
+             <a href=\"https://b.org\">now</a></p>"
+        );
+    }
+
+    #[test]
+    fn a_mention_typed_into_a_links_words_should_go_as_its_words() {
+        let mut c = composer("[before ");
+        c.edit.insert_pill("user:@bob:x.org", "Bob");
+        c.edit.insert("](https://b.org)");
+        assert_eq!(html_sent(c), "<p><a href=\"https://b.org\">before Bob</a></p>");
+    }
+
+    #[test]
+    fn a_spoiler_in_indented_code_should_keep_its_words_hidden() {
+        let mut c = composer("    code ");
+        c.edit.insert_pill("spoiler", "secret");
+        let html = html_sent(c);
+        assert!(html.starts_with("<pre><code>") && !html.contains("secret"), "{html}");
+    }
+
+    #[test]
+    fn typed_escapes_should_be_sent_read_away() {
+        let html = html_sent(composer("\\*not italic\\* and 1\\. x"));
+        assert_eq!(html, "<p>*not italic* and 1. x</p>");
+    }
+
+    #[test]
     fn a_long_formatted_message_should_be_written_quickly() {
         let line = "some **typed** words and `code` with https://x.org/a_b ";
         let text = line.repeat(200);
@@ -2134,7 +2184,8 @@ let x = 1;</code></pre><p>done</p>"#;
         }
         let started = std::time::Instant::now();
         let _ = html_sent(c);
-        assert!(started.elapsed() < std::time::Duration::from_millis(300), "{:?}", started.elapsed());
+        // Generous for a loaded machine: the quadratic walk this guards against took seconds.
+        assert!(started.elapsed() < std::time::Duration::from_secs(1), "{:?}", started.elapsed());
     }
 
     #[test]
@@ -2244,6 +2295,30 @@ let x = 1;</code></pre><p>done</p>"#;
         c.edit.insert("er");
         let html = c.take_edit(Emoticons::AsEmoji).and_then(|edit| edit.html).unwrap_or_default();
         assert!(html.contains("<strong>louder</strong>"), "{html}");
+    }
+
+    #[test]
+    fn editing_a_plain_message_should_keep_its_stars() {
+        let (body, html) = ("A **B**", "A **B**");
+        let mut c = Composer::default();
+        c.start_edit(target(), body, Some(html));
+        let end = c.edit.text.len();
+        c.edit.set_selection(end, end);
+        c.edit.insert("!");
+        let html = c.take_edit(Emoticons::AsEmoji).and_then(|edit| edit.html).unwrap_or_default();
+        assert!(!html.contains("<strong>") && html.contains("**B**!"), "{html}");
+    }
+
+    #[test]
+    fn editing_another_clients_message_should_keep_its_literal_words() {
+        let html = "<p>call <code>x</code> __init__ with **kwargs and *args*</p>";
+        let mut c = Composer::default();
+        c.start_edit(target(), "call x __init__ with **kwargs and *args*", Some(html));
+        let end = c.edit.text.len();
+        c.edit.set_selection(end, end);
+        c.edit.insert("!");
+        let html = c.take_edit(Emoticons::AsEmoji).and_then(|edit| edit.html).unwrap_or_default();
+        assert_eq!(html, "<p>call <code>x</code> __init__ with **kwargs and *args*!</p>");
     }
 
     #[test]

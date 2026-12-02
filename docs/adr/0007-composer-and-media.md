@@ -30,8 +30,11 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     whose words it covers (italic over `A**bold**B`), breaks where Markdown's other elements do
     so the tags nest, a toolbar link keeps out of typed links, and toolbar code keeps out of
     pills (a spoiler's words never show in code). The Markdown is read with each pill as the
-    punctuation it goes as, so a pill's words never count as syntax; a pill typed into a link's
-    address goes as its words, a spoiler as its fallback. Raw HTML typed in the
+    punctuation it goes as, so a pill's words never count as syntax; a pill that lands in a
+    link's address, in a link or in code goes as its words (a spoiler as its fallback), and a
+    toolbar link keeps out of pills, as links don't nest. A typed escape (`\*`) makes HTML too,
+    as only Markdown reads it away; raw HTML typed goes as the words it is, and an image in a
+    link as its description. Raw HTML typed in the
     field shows as typed, never as markup, as do bare web addresses (`…/__tests__/…` isn't
     emphasis, `&copy` isn't an entity, `markdown::addresses_as_typed`; emphasis closing on an
     address's last characters still closes), and every line break stays one: chat text isn't
@@ -56,7 +59,8 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     field rebuilt from it gives the same HTML again, as the SDK's sanitiser writes both out
     (`composer::typed_field`, `html::same`; a pill's words inside an address aren't the pill);
     else a message holding what a field can't (a table, a heading) as its Markdown
-    (`html::to_markdown`), its mentions and custom emoji pills again, and otherwise (a message from another
+    (`html::to_markdown`), its mentions and custom emoji pills again, as is HTML whose words
+    Markdown would read as formatting (a `/plain` message's stars), and otherwise (a message from another
     client, or one sent before Markdown) the HTML in the field as rich text, each
     code block with a language, and each right beside another block, as the fence it came from,
     longer than any line of backticks in its code. An edit counts as unchanged when its field is
@@ -69,7 +73,8 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     stays visible and editable, dimmed, while what it formats shows formatted: bold, italic,
     strike, inline code on a tint, links in the accent, headings larger, quotes with a bar,
     fenced and indented code in the monospace face on a tint. Tables stay as typed (no preview).
-    Fences of backticks or tildes, in a typed quote too, hold Enter alike.
+    Fences of backticks or tildes hold Enter alike, found as Markdown reads them
+    (`markdown::fences`): in a typed quote or list item too.
   - **The timeline draws messages with rune-kit's Markdown renderer**, the app's own and every
     other client's: a message's Markdown is its body when it came without HTML but with Markdown
     in it (its raw HTML escaped to show as typed, `markdown::html_as_typed`), else its HTML read back as Markdown
@@ -77,7 +82,7 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     their short code drawn as the picture, tables as pipe tables, code blocks as fences in their
     language, the reply fallback dropped, ☑/☐ list items as tasks). HTML Markdown can't hold
     keeps the classic layout below: spoilers, formulas, underline, a custom emoji without an
-    ASCII short code (or two pictures under one), a table too large to fill out or wider than
+    ASCII short code (or two pictures under one, or words spelling its short code), a table too large to fill out or wider than
     the renderer's 128 columns, and anything whose Markdown, read back, shows other words, other
     spacing between them or other inline formatting than the HTML (`<b>Note:</b>text`, which
     Markdown's emphasis can't hug). Lists in a row alternate their markers (`-`/`*`, `.`/`)`)
@@ -94,9 +99,10 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     (`on_link`, `State::open_link`). Blocks are keyed by where they start in the Markdown, as the
     classic layout keys its lines.
   - **A code block** (a diff or patch too, labelled with its own fence's language, read as
-    renderers read it: first word, any case, `rust,ignore` is `rust`) is a card: a header with its language (or "Code") on the left
+    renderers read it: first word, any case, `rust,ignore` is `rust`; a `mermaid` diagram shows
+    as its code, in the card too) is a card: a header with its language (or "Code") on the left
     and a button copying its code on the right, over its lines in the language's colours. A block opening a
-    message starts below the reach of the message's hover toolbar (`TOOLBAR_OVERLAP`), which
+    message (in a quote or list too) starts below the reach of the message's hover toolbar (`TOOLBAR_OVERLAP`), which
     would otherwise cover that button.
   - A pasted lone web address goes into the draft as a link, and pasted over a selection links
     the selection (`Composer::paste_link`, one undo step); text typed after it is plain.

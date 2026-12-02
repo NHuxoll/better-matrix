@@ -37,6 +37,28 @@ pub fn is_formatted(text: &str) -> bool {
     })
 }
 
+/// Whether `text` writes a character with a backslash or an entity (`\*`, `&amp;`), which only
+/// Markdown reads away.
+///
+/// ```
+/// use matrix_core::markdown::has_escapes;
+/// assert!(has_escapes("\\*not italic\\*"));
+/// assert!(!has_escapes("C:\\Users and a & b"));
+/// ```
+pub fn has_escapes(text: &str) -> bool {
+    if !text.contains(['\\', '&']) {
+        return false;
+    }
+    // An escaped character's words start right after a backslash no other words hold.
+    let mut written = 0;
+    Parser::new_ext(text, OPTIONS).into_offset_iter().any(|(event, range)| {
+        let Event::Text(words) = event else { return false };
+        let escaped = range.start > written && text[..range.start].ends_with('\\');
+        written = range.end;
+        escaped || text.get(range) != Some(&*words)
+    })
+}
+
 /// `url` as a Markdown link destination that reads back as `url`: as it is when nothing in it
 /// means anything there, else between angle brackets with what would end or change it escaped
 /// (`Rust_(language)`, `a&copy;b`).
@@ -99,24 +121,33 @@ pub fn block_starts(text: &str) -> Vec<usize> {
 /// assert_eq!(opening_code("see:\n```\nls\n```"), None);
 /// ```
 pub fn opening_code(text: &str) -> Option<String> {
-    match Parser::new_ext(text, OPTIONS).next()? {
+    // Code opening a quote or a list opens the text too.
+    let first = Parser::new_ext(text, OPTIONS)
+        .find(|event| !matches!(event, Event::Start(Tag::BlockQuote(_) | Tag::List(_) | Tag::Item)))?;
+    match first {
         Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => Some(language(&info)),
         Event::Start(Tag::CodeBlock(CodeBlockKind::Indented)) => Some(String::new()),
         _ => None,
     }
 }
 
-/// The language of each of `text`'s fenced code blocks, in order, as [`opening_code`] reads it.
+/// The language of each of `text`'s fenced code blocks, in order, as [`opening_code`] reads it,
+/// and where its fence writes it.
 ///
 /// ```
 /// use matrix_core::markdown::fence_languages;
-/// assert_eq!(fence_languages("```rust\na\n```\n> ```Patch\n> -b\n> ```"), ["rust", "patch"]);
+/// let languages = fence_languages("```rust\na\n```\n> ```Patch\n> -b\n> ```");
+/// assert_eq!(languages, [(3..7, "rust".to_owned()), (19..24, "patch".to_owned())]);
 /// ```
-pub fn fence_languages(text: &str) -> Vec<String> {
+pub fn fence_languages(text: &str) -> Vec<(Range<usize>, String)> {
     Parser::new_ext(text, OPTIONS)
-        .filter_map(|event| match event {
-            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => Some(language(&info)),
-            _ => None,
+        .into_offset_iter()
+        .filter_map(|(event, range)| {
+            let Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) = event else { return None };
+            let language = language(&info);
+            let line = text.get(range.start..)?;
+            let at = range.start + line.find(|c: char| !matches!(c, '`' | '~' | ' ' | '\t'))?;
+            Some((at..at + language.len(), language))
         })
         .collect()
 }
@@ -133,13 +164,70 @@ pub fn mentions(text: &str) -> Vec<(Range<usize>, String)> {
     if !text.contains("matrix.to/#/@") {
         return Vec::new();
     }
+    let mut found = Vec::new();
+    // The person a link being read mentions, where its words start, and where they end so far.
+    let mut open: Option<(String, usize, usize)> = None;
+    for (event, range) in Parser::new_ext(text, OPTIONS).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Link { link_type: LinkType::Inline, dest_url, .. }) if open.is_none() => {
+                if let Some(crate::LinkTarget::User(id)) = crate::Permalink::parse(&dest_url).map(|link| link.target) {
+                    open = Some((id, range.start + 1, range.start + 1));
+                }
+            }
+            Event::End(TagEnd::Link) => found.extend(open.take().map(|(id, start, end)| (start..end, id))),
+            _ => {
+                if let Some((_, _, end)) = &mut open {
+                    *end = range.end;
+                }
+            }
+        }
+    }
+    found
+}
+
+/// A fenced code block's lines in a text: the line opening it, and the line closing it (its
+/// closing fence, or the first line after its quote or list item ends), `None` while it runs to
+/// the end. Lines are the text's `\n`-separated lines, counted from 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fence {
+    /// The line its opening fence is on.
+    pub open: usize,
+    /// The line closing it, `None` while it runs to the end.
+    pub close: Option<usize>,
+}
+
+/// `text`'s fenced code blocks, as Markdown reads them: in quotes and list items too.
+///
+/// ```
+/// use matrix_core::markdown::{fences, Fence};
+/// assert_eq!(fences("a\n```\nb\n```"), [Fence { open: 1, close: Some(3) }]);
+/// assert_eq!(fences("```\n> ```"), [Fence { open: 0, close: None }]);
+/// ```
+pub fn fences(text: &str) -> Vec<Fence> {
+    let line_of = |at: usize| text[..at].matches('\n').count();
     Parser::new_ext(text, OPTIONS)
         .into_offset_iter()
         .filter_map(|(event, range)| {
-            let Event::Start(Tag::Link { link_type: LinkType::Inline, dest_url, .. }) = event else { return None };
-            let crate::LinkTarget::User(id) = crate::Permalink::parse(&dest_url)?.target else { return None };
-            let words_end = text.get(range.clone())?.rfind("](")?;
-            Some((range.start + 1..range.start + words_end, id))
+            let Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_))) = event else { return None };
+            let source = text.get(range.clone())?;
+            let mark = source.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+            let length = source.len() - source.trim_start_matches(mark).len();
+            let block = source.trim_end_matches('\n');
+            let open = line_of(range.start);
+            let last = open + block.matches('\n').count();
+            // The closing line in the quotes the opening one is in.
+            let quotes = text[text[..range.start].rfind('\n').map_or(0, |at| at + 1)..range.start].matches('>').count();
+            let mut closing = block.rsplit('\n').next().unwrap_or_default().trim();
+            for _ in 0..quotes {
+                closing = closing.strip_prefix('>').unwrap_or(closing).trim_start();
+            }
+            let closed = last > open && closing.len() >= length && closing.chars().all(|c| c == mark);
+            let close = match closed {
+                true => Some(last),
+                false if text[range.end..].trim().is_empty() => None,
+                false => Some(last + 1),
+            };
+            Some(Fence { open, close })
         })
         .collect()
 }
@@ -162,7 +250,7 @@ fn language(info: &str) -> String {
 /// ```
 pub fn html_as_typed(text: &str) -> std::borrow::Cow<'_, str> {
     let addressed = addresses_as_typed(text);
-    match markup_as_typed(&addressed) {
+    match markup_as_typed(&addressed, true) {
         std::borrow::Cow::Borrowed(_) => addressed,
         std::borrow::Cow::Owned(escaped) => std::borrow::Cow::Owned(escaped),
     }
@@ -243,7 +331,13 @@ fn closing(text: &str, event: &Event, range: &Range<usize>) -> Option<(Range<usi
 /// `text`'s bare web addresses, without the emphasis that closes on their last characters
 /// (`**see https://x.org**`); `closes` holds each emphasis element and its closing length.
 fn addresses<'a>(text: &'a str, closes: &'a [(Range<usize>, usize)]) -> impl Iterator<Item = Range<usize>> + 'a {
-    crate::links::link_ranges(text).map(|link| {
+    // An address may open a word after emphasis (`**https://x.org**`).
+    let links = text.split_whitespace().flat_map(move |word| {
+        let address = word.trim_start_matches(['*', '_', '~']);
+        let at = address.as_ptr() as usize - text.as_ptr() as usize;
+        crate::links::link_ranges(address).map(move |link| at + link.start..at + link.end)
+    });
+    links.map(|link| {
         let words = text[link.clone()].trim_end_matches(['*', '_', '~']).len();
         // Elements close one inside the other (`***see https://x.org***`).
         let mut end = link.end;
@@ -262,9 +356,10 @@ fn addresses<'a>(text: &'a str, closes: &'a [(Range<usize>, usize)]) -> impl Ite
     })
 }
 
-/// `text` with its raw HTML escaped, so it shows as typed, and its images as links.
-fn markup_as_typed(text: &str) -> std::borrow::Cow<'_, str> {
-    if !text.contains('<') && !text.contains("![") {
+/// `text` with its raw HTML escaped, so it shows as typed, and with `images`, its images as
+/// links.
+fn markup_as_typed(text: &str, images: bool) -> std::borrow::Cow<'_, str> {
+    if !text.contains('<') && !(images && text.contains("![")) {
         return std::borrow::Cow::Borrowed(text);
     }
     let mut starts: Vec<usize> = Parser::new_ext(text, OPTIONS)
@@ -275,7 +370,7 @@ fn markup_as_typed(text: &str) -> std::borrow::Cow<'_, str> {
                 text.get(range).unwrap_or_default().match_indices('<').map(move |(at, _)| from + at).collect()
             }
             // An image shows as the link it's sent as: pictures aren't fetched from anywhere.
-            Event::Start(Tag::Image { .. }) => vec![range.start],
+            Event::Start(Tag::Image { .. }) if images => vec![range.start],
             _ => Vec::new(),
         })
         .collect();
@@ -408,7 +503,21 @@ pub fn styles(text: &str) -> Vec<Styled> {
         }
     }
     words.sort_unstable_by_key(|range| range.start);
-    let mut markers: Vec<Range<usize>> = framed.iter().flat_map(|frame| unwritten(text, frame, &words)).collect();
+    // Syntax touching syntax (`***`, `**_`) is each element's own: runs part where elements do.
+    let mut edges: Vec<usize> = framed.iter().flat_map(|frame| [frame.start, frame.end]).collect();
+    edges.sort_unstable();
+    edges.dedup();
+    let mut markers: Vec<Range<usize>> = framed
+        .iter()
+        .flat_map(|frame| unwritten(text, frame, &words))
+        .flat_map(|run| {
+            let from = edges.partition_point(|at| *at <= run.start);
+            let to = edges.partition_point(|at| *at < run.end);
+            let cuts = edges[from..to.max(from)].iter().copied();
+            let starts = std::iter::once(run.start).chain(cuts.clone());
+            starts.zip(cuts.chain([run.end])).map(|(start, end)| start..end).collect::<Vec<_>>()
+        })
+        .collect();
     markers.sort_unstable_by_key(|range| (range.start, range.end));
     markers.dedup();
     styled.extend(markers.into_iter().map(|range| Styled { range, style: Style::Marker }));
@@ -475,15 +584,42 @@ pub fn html(text: &str) -> String {
 /// `text` as Matrix HTML, and whether it used Markdown. Tables keep their head (`<thead>`) and
 /// body; a task list's boxes show as ☐ and ☑, which Matrix HTML has no element for.
 fn render(text: &str) -> (String, bool) {
-    let text = &addresses_as_typed(text);
+    // Raw HTML shows as typed, as the timeline shows it (`html_as_typed`).
+    let addressed = addresses_as_typed(text);
+    let text = &markup_as_typed(&addressed, false);
     let mut html = String::new();
     let mut formatted = false;
     // Whether the table cells being written head their table, and where the code block being
     // written starts its code.
     let mut head = false;
     let mut code = None;
+    // How many links are open, and for each image open whether it went as a link: one inside
+    // a link goes as its words, as links don't nest.
+    let mut links = 0usize;
+    let mut images: Vec<bool> = Vec::new();
     for event in Parser::new_ext(text, OPTIONS) {
         match event {
+            Event::Start(ref tag @ Tag::Image { .. }) => {
+                formatted = true;
+                images.push(links == 0);
+                if links == 0 {
+                    open(tag, &mut html);
+                }
+            }
+            Event::End(TagEnd::Image) => {
+                if images.pop() == Some(true) {
+                    html.push_str("</a>");
+                }
+            }
+            Event::Start(ref tag @ Tag::Link { .. }) => {
+                formatted = true;
+                links += 1;
+                open(tag, &mut html);
+            }
+            Event::End(TagEnd::Link) => {
+                links = links.saturating_sub(1);
+                html.push_str("</a>");
+            }
             Event::Start(tag @ Tag::CodeBlock(_)) => {
                 formatted = true;
                 open(&tag, &mut html);
@@ -641,6 +777,44 @@ mod tests {
         ] {
             assert_eq!(to_html(text).as_deref(), Some(html), "{text}");
         }
+    }
+
+    #[test]
+    fn an_address_opening_strong_words_should_stay_as_typed() {
+        assert_eq!(
+            to_html("**https://x.org/__tests__/run**").as_deref(),
+            Some("<p><strong>https://x.org/__tests__/run</strong></p>")
+        );
+    }
+
+    #[test]
+    fn a_linked_image_should_link_to_its_outer_address() {
+        assert_eq!(
+            to_html("[![cat](https://img.org/cat.png)](https://outer.org)").as_deref(),
+            Some("<p><a href=\"https://outer.org\">cat</a></p>")
+        );
+    }
+
+    #[test]
+    fn typed_html_lines_should_go_as_typed_lines() {
+        let html = to_html("see `a`\n\n<config>\n  <a>1</a>\n</config>").unwrap_or_default();
+        assert!(html.ends_with("<p>&lt;config&gt;<br>&lt;a&gt;1&lt;/a&gt;<br>&lt;/config&gt;</p>"), "{html}");
+    }
+
+    #[test]
+    fn syntax_touching_syntax_should_belong_to_each_element() {
+        assert_eq!(styled("**bold *both***", Style::Marker), ["**", "*", "*", "**"]);
+    }
+
+    #[test]
+    fn a_mention_links_words_should_end_before_its_title() {
+        let text = "[Ada](https://matrix.to/#/@ada:x.org \"a](b\")";
+        assert_eq!(super::mentions(text), [(1..4, "@ada:x.org".to_owned())]);
+    }
+
+    #[test]
+    fn code_opening_a_quote_should_open_the_text() {
+        assert_eq!(super::opening_code("> ```rust\n> a\n> ```").as_deref(), Some("rust"));
     }
 
     #[test]
