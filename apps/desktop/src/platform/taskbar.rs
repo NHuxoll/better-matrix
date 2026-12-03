@@ -73,7 +73,6 @@ impl Taskbar {
     }
 
     /// The count the badge shows.
-    #[cfg(test)]
     pub fn count(&self) -> u32 {
         self.0.lock().map_or(0, |shown| shown.count)
     }

@@ -4,7 +4,7 @@
 /* eslint-disable */
 // @ts-nocheck
 import nativeModule from "./matrix_ffi-ffi";
-import { type UniffiRustFutureContinuationCallback, type UniffiForeignFutureDroppedCallback, type UniffiForeignFutureDroppedCallbackStruct, type UniffiVTableCallbackInterfaceMatrixFfiEventListener, type UniffiVTableCallbackInterfaceMatrixFfiNativeCamera, type UniffiVTableCallbackInterfaceMatrixFfiNativeSecrets, type UniffiVTableCallbackInterfaceMatrixFfiPushListener,
+import { type UniffiRustFutureContinuationCallback, type UniffiForeignFutureDroppedCallback, type UniffiForeignFutureDroppedCallbackStruct, type UniffiVTableCallbackInterfaceMatrixFfiEventListener, type UniffiVTableCallbackInterfaceMatrixFfiNativeCamera, type UniffiVTableCallbackInterfaceMatrixFfiNativeSecrets, type UniffiVTableCallbackInterfaceMatrixFfiPushActionListener, type UniffiVTableCallbackInterfaceMatrixFfiPushListener,
 } from "./matrix_ffi-ffi";
 import { type FfiConverter, type UniffiByteArray, type UniffiGcObject, type UniffiHandle, type UniffiObjectFactory, type UniffiReferenceHolder, type UniffiRustCallStatus, AbstractFfiConverterByteArray, Cursor, FfiConverterArray, FfiConverterObject, FfiConverterObjectWithCallbacks, FfiConverterOptional, FfiConverterUInt64, FfiConverterUInt8, RustBuffer, UniffiAbstractObject, UniffiError, UniffiInternalError, UniffiResult, UniffiRustCaller, destructorGuardSymbol, pointerLiteralSymbol, uniffiCreateFfiConverterString, uniffiCreateRecord, uniffiTraitInterfaceCall, uniffiTraitInterfaceCallWithError, uniffiTypeNameSymbol, variantOrdinalSymbol,
 } from "@ubjs/core";
@@ -20,8 +20,27 @@ const uniffiIsDebug =
 // Public interface members begin here.
 
 /**
+ * Carries out a notification's action without the engine (a reply, declining a call), on a
+ * thread of its own; `listener` hears how it went. `action` is a JSON `PushAction`;
+ * `data_dir` the engine's. Like [`fetch_push`], never for an account the running engine has
+ * open in this JavaScript context: send the engine the command instead.
+ */
+export function actOnPush(dataDir: string, action: string, secrets: NativeSecrets, listener: PushActionListener): void /*throws*/ {uniffiCaller.rustCallWithError(
+            /*liftError:*/ FfiConverterTypeBridgeError.lift.bind(FfiConverterTypeBridgeError),
+            /*caller:*/ (callStatus) => { nativeModule().ubrn_uniffi_matrix_ffi_fn_func_act_on_push(
+        FfiConverterString.lower(dataDir, nativeModule().rustbuffer_alloc),
+        FfiConverterString.lower(action, nativeModule().rustbuffer_alloc),
+        FfiConverterTypeNativeSecrets.lower(secrets, nativeModule().rustbuffer_alloc),
+        FfiConverterTypePushActionListener.lower(listener, nativeModule().rustbuffer_alloc),
+                callStatus);
+            },
+            /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+    );
+    }
+
+/**
  * Fetches what a push is about without the engine, on a thread of its own; `listener` hears
- * the answer, a JSON `PushContent`. `target` is a JSON `PushTarget`; `data_dir` the engine's.
+ * the answer, a JSON `FetchedPush`. `target` is a JSON `PushTarget`; `data_dir` the engine's.
  * Never call it for an account the running engine has open in this JavaScript context: send
  * `FetchNotification` to the engine instead.
  */
@@ -1374,19 +1393,178 @@ const uniffiCallbackInterfaceNativeSecrets: { vtable: any; register: () => void;
 };
 
 /**
- * Hears the answer to [`fetch_push`]: a JSON `PushContent`.
+ * Hears how [`act_on_push`] went: `None` when it was done, else what failed.
+ */
+export interface PushActionListener {
+    
+/**
+ * The action was carried out (`error` is `None`) or failed.
+ */
+    onDone(error: string | undefined): void;
+}
+
+
+/**
+ * Hears how [`act_on_push`] went: `None` when it was done, else what failed.
+ */
+export class PushActionListenerImpl extends UniffiAbstractObject implements PushActionListener {
+
+    readonly [uniffiTypeNameSymbol] = "PushActionListenerImpl";
+    readonly [destructorGuardSymbol]: UniffiGcObject;
+    readonly [pointerLiteralSymbol]: UniffiHandle;
+    // No primary constructor declared for this class.
+private constructor(pointer: UniffiHandle) {
+    super();
+    this[pointerLiteralSymbol] = pointer;
+    this[destructorGuardSymbol] = uniffiTypePushActionListenerImplObjectFactory.bless(pointer);
+}
+
+    
+
+    
+/**
+ * The action was carried out (`error` is `None`) or failed.
+ */
+    onDone(error: string | undefined): void {uniffiCaller.rustCall(
+            /*caller:*/ (callStatus) => { nativeModule().ubrn_uniffi_matrix_ffi_fn_method_pushactionlistener_on_done(
+                uniffiTypePushActionListenerImplObjectFactory.clonePointer(this),
+        FfiConverterOptionalString.lower(error, nativeModule().rustbuffer_alloc),
+                callStatus);
+            },
+            /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+    );
+    }
+    
+
+    uniffiDestroy(): void {
+        const ptr = (this as any)[destructorGuardSymbol];
+        if (ptr !== undefined) {
+            const pointer = uniffiTypePushActionListenerImplObjectFactory.pointer(this);
+            uniffiTypePushActionListenerImplObjectFactory.freePointer(pointer);
+            uniffiTypePushActionListenerImplObjectFactory.unbless(ptr);
+            delete (this as any)[destructorGuardSymbol];
+        }
+    }
+
+    static instanceOf(obj_: any): obj_ is PushActionListenerImpl {
+        return uniffiTypePushActionListenerImplObjectFactory.isConcreteType(obj_);
+    }
+
+    
+}
+
+const uniffiTypePushActionListenerImplObjectFactory: UniffiObjectFactory<PushActionListener> = (() => {
+    
+    return {
+    create(pointer: UniffiHandle): PushActionListener {
+        const instance = Object.create(PushActionListenerImpl.prototype);
+        instance[pointerLiteralSymbol] = pointer;
+        instance[destructorGuardSymbol] = this.bless(pointer);
+        instance[uniffiTypeNameSymbol] = "PushActionListenerImpl";
+        return instance;
+    },
+
+    
+    bless(p: UniffiHandle): UniffiGcObject {
+        return uniffiCaller.rustCall(
+            /*caller:*/ (status) =>
+                nativeModule().ubrn_uniffi_internal_fn_method_pushactionlistener_ffi__bless_pointer(p, status),
+            /*liftString:*/ FfiConverterString.lift
+        );
+    },
+
+    unbless(ptr_: UniffiGcObject) {
+        ptr_.markDestroyed();
+    },
+
+    pointer(obj_: PushActionListener): UniffiHandle {
+        if ((obj_ as any)[destructorGuardSymbol] === undefined) {
+            throw new UniffiInternalError.UnexpectedNullPointer();
+        }
+        return (obj_ as any)[pointerLiteralSymbol];
+    },
+
+    clonePointer(obj_: PushActionListener): UniffiHandle {
+        const pointer = this.pointer(obj_);
+        return uniffiCaller.rustCall(
+            /*caller:*/ (callStatus) => nativeModule().ubrn_uniffi_matrix_ffi_fn_clone_pushactionlistener(pointer, callStatus),
+            /*liftString:*/ FfiConverterString.lift
+        );
+    },
+
+    freePointer(pointer: UniffiHandle): void {
+        uniffiCaller.rustCall(
+            /*caller:*/ (callStatus) => nativeModule().ubrn_uniffi_matrix_ffi_fn_free_pushactionlistener(pointer, callStatus),
+            /*liftString:*/ FfiConverterString.lift
+        );
+    },
+
+    isConcreteType(obj_: any): obj_ is PushActionListener {
+        return obj_[destructorGuardSymbol] && obj_[uniffiTypeNameSymbol] === "PushActionListenerImpl";
+    },
+}})();
+const FfiConverterTypePushActionListener = new FfiConverterObjectWithCallbacks(uniffiTypePushActionListenerImplObjectFactory);
+
+// Add a vtable for the callbacks that go in PushActionListener.
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+const uniffiCallbackInterfacePushActionListener: { vtable: any; register: () => void; } = {
+    // Create the VTable using a series of closures.
+    // ts automatically converts these into C callback functions.
+    vtable: {
+        on_done: (
+            uniffiHandle: bigint,
+            error: Uint8Array,) => {
+            const uniffiMakeCall = 
+            ()
+            : void => {
+                const jsCallback = FfiConverterTypePushActionListener.lift(uniffiHandle);
+                return jsCallback.onDone(
+                    FfiConverterOptionalString.lift(error)
+                )
+            };
+            const uniffiResult = UniffiResult.ready<void>();
+            const uniffiHandleSuccess = (obj: any) => {};
+            const uniffiHandleError = (code: number, errBuf: UniffiByteArray) => {
+                UniffiResult.writeError(uniffiResult, code, errBuf);
+            };
+            uniffiTraitInterfaceCall(
+                /*makeCall:*/ uniffiMakeCall,
+                /*handleSuccess:*/ uniffiHandleSuccess,
+                /*handleError:*/ uniffiHandleError,
+                /*lowerString:*/ FfiConverterString.lower.bind(FfiConverterString),
+                /*alloc:*/ nativeModule().rustbuffer_alloc,
+            )
+            return uniffiResult;
+        },
+        uniffi_free: (uniffiHandle: UniffiHandle): void => {
+            // this will throw a stale handle error if the handle isn't found.
+            FfiConverterTypePushActionListener.drop(uniffiHandle);
+        },
+        uniffi_clone: (uniffiHandle: UniffiHandle): UniffiHandle => {
+            return FfiConverterTypePushActionListener.clone(uniffiHandle);
+        }
+    },
+    register: () => {nativeModule().ubrn_uniffi_matrix_ffi_fn_init_callback_vtable_pushactionlistener(
+            uniffiCallbackInterfacePushActionListener.vtable
+        );
+    },
+};
+
+/**
+ * Hears the answer to [`fetch_push`]: a JSON `FetchedPush`.
  */
 export interface PushListener {
     
 /**
- * The push's content, once fetched (or given up on).
+ * The push's content and the sender's picture, once fetched (or given up on).
  */
     onContent(content: string): void;
 }
 
 
 /**
- * Hears the answer to [`fetch_push`]: a JSON `PushContent`.
+ * Hears the answer to [`fetch_push`]: a JSON `FetchedPush`.
  */
 export class PushListenerImpl extends UniffiAbstractObject implements PushListener {
 
@@ -1404,7 +1582,7 @@ private constructor(pointer: UniffiHandle) {
 
     
 /**
- * The push's content, once fetched (or given up on).
+ * The push's content and the sender's picture, once fetched (or given up on).
  */
     onContent(content: string): void {uniffiCaller.rustCall(
             /*caller:*/ (callStatus) => { nativeModule().ubrn_uniffi_matrix_ffi_fn_method_pushlistener_on_content(
@@ -1557,7 +1735,10 @@ function uniffiEnsureInitialized() {
     if (bindingsContractVersion !== scaffoldingContractVersion) {
         throw new UniffiInternalError.ContractVersionMismatch(scaffoldingContractVersion, bindingsContractVersion);
     }
-    if (nativeModule().ubrn_uniffi_matrix_ffi_checksum_func_fetch_push() !== 27449) {
+    if (nativeModule().ubrn_uniffi_matrix_ffi_checksum_func_act_on_push() !== 41932) {
+        throw new UniffiInternalError.ApiChecksumMismatch("uniffi_matrix_ffi_checksum_func_act_on_push");
+    }
+    if (nativeModule().ubrn_uniffi_matrix_ffi_checksum_func_fetch_push() !== 15316) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_matrix_ffi_checksum_func_fetch_push");
     }
     if (nativeModule().ubrn_uniffi_matrix_ffi_checksum_func_register_native_camera() !== 43443) {
@@ -1590,13 +1771,17 @@ function uniffiEnsureInitialized() {
     if (nativeModule().ubrn_uniffi_matrix_ffi_checksum_method_nativesecrets_delete() !== 59603) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_matrix_ffi_checksum_method_nativesecrets_delete");
     }
-    if (nativeModule().ubrn_uniffi_matrix_ffi_checksum_method_pushlistener_on_content() !== 53014) {
+    if (nativeModule().ubrn_uniffi_matrix_ffi_checksum_method_pushactionlistener_on_done() !== 14231) {
+        throw new UniffiInternalError.ApiChecksumMismatch("uniffi_matrix_ffi_checksum_method_pushactionlistener_on_done");
+    }
+    if (nativeModule().ubrn_uniffi_matrix_ffi_checksum_method_pushlistener_on_content() !== 34273) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_matrix_ffi_checksum_method_pushlistener_on_content");
     }
 
     uniffiCallbackInterfaceEventListener.register();
     uniffiCallbackInterfaceNativeCamera.register();
     uniffiCallbackInterfaceNativeSecrets.register();
+    uniffiCallbackInterfacePushActionListener.register();
     uniffiCallbackInterfacePushListener.register();
     }
 
@@ -1610,6 +1795,7 @@ export default Object.freeze({
     FfiConverterTypeEventListener,
     FfiConverterTypeNativeCamera,
     FfiConverterTypeNativeSecrets,
+    FfiConverterTypePushActionListener,
     FfiConverterTypePushListener,
     FfiConverterTypeSecretFailure,
   }

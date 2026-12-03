@@ -48,6 +48,57 @@ pub(crate) fn has_video(sdp: &str) -> bool {
     })
 }
 
+/// Ring notifications, stable and unstable; Element sends (and the app sends) the unstable one.
+pub(crate) const RING_EVENTS: [&str; 2] = ["m.rtc.notification", "org.matrix.msc4075.rtc.notification"];
+
+/// The longest a ring rings, whatever its event says (milliseconds): the engine's ring and a
+/// push's alike.
+pub(crate) const RING_CAP: u64 = 2 * 60 * 1000;
+
+/// When a ring heard at `now` stops: its own deadline, at most [`RING_CAP`] away.
+pub(crate) fn ring_deadline(until: u64, now: u64) -> u64 {
+    until.min(now.saturating_add(RING_CAP))
+}
+
+/// A ring read from one timeline event: a MatrixRTC ring, or a one-to-one invite.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Ringing {
+    /// Whether the caller started it with video.
+    pub video: bool,
+    /// When it stops ringing, in milliseconds since the epoch.
+    pub until: u64,
+    /// A one-to-one invite's call ID; `None` for a MatrixRTC ring.
+    pub call_id: Option<String>,
+}
+
+/// The ring in a MatrixRTC notification of type `kind` with `content`, sent at `sent`: only
+/// `ring`s ring (a group call's `notification` only tells the room).
+pub(crate) fn rtc_ring(kind: &str, content: &serde_json::Value, sent: u64) -> Option<Ringing> {
+    if !RING_EVENTS.contains(&kind) || content["notification_type"] != "ring" {
+        return None;
+    }
+    let lifetime = content["lifetime"].as_u64().unwrap_or(30_000);
+    let video = content["m.call.intent"] == "video" || content["call_intent"] == "video";
+    Some(Ringing { video, until: sent.saturating_add(lifetime), call_id: None })
+}
+
+/// The ring in a whole timeline event (`type`, `content`, `origin_server_ts`), as a push reads
+/// it: a MatrixRTC ring, or a one-to-one invite for `me` (or for anyone in the room).
+pub(crate) fn ring_of(event: &serde_json::Value, me: &str) -> Option<Ringing> {
+    let kind = event["type"].as_str().unwrap_or_default();
+    let (content, sent) = (&event["content"], event["origin_server_ts"].as_u64().unwrap_or_default());
+    if kind == "m.call.invite" {
+        let call_id = content["call_id"].as_str().filter(|id| !id.is_empty())?;
+        if content["invitee"].as_str().is_some_and(|invitee| invitee != me) {
+            return None;
+        }
+        let lifetime = content["lifetime"].as_u64().unwrap_or(60_000);
+        let video = content["offer"]["sdp"].as_str().is_some_and(has_video);
+        return Some(Ringing { video, until: sent.saturating_add(lifetime), call_id: Some(call_id.to_owned()) });
+    }
+    rtc_ring(kind, content, sent)
+}
+
 #[cfg(feature = "native-media")]
 pub(crate) use direct::reject;
 #[cfg(feature = "native-media")]

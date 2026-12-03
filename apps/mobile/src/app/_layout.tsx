@@ -22,6 +22,7 @@ import { demoScene } from '../demo/link';
 import { DemoNavigation } from '../demo/navigation';
 import type { SceneName } from '../demo/scenes';
 import { boot } from '../engine/boot';
+import { runningStore } from '../engine/notifications';
 import { t } from '../i18n';
 import { StoreProvider, useStore } from '../state/react';
 import type { Store } from '../state/store';
@@ -182,7 +183,7 @@ function launch(): App {
 
   return scene
     ? { store: bootDemo(scene), scene, generation: 0 }
-    : { store: boot(), scene: null, generation: 0 };
+    : { store: runningStore() ?? boot(), scene: null, generation: 0 };
 }
 
 export default function RootLayout() {

@@ -13,9 +13,9 @@ use tokio::sync::mpsc::UnboundedSender;
 use super::keys::{self, KEYS_EVENT, ReceivedKey};
 use crate::model::AccountId;
 
-/// Ring notifications, stable and unstable; Element sends (and the app sends) the unstable one.
+/// The ring notification type the app sends: the unstable one, as Element does.
 pub(crate) const RING_EVENT: &str = "org.matrix.msc4075.rtc.notification";
-const RING_EVENTS: [&str; 2] = ["m.rtc.notification", RING_EVENT];
+use super::RING_EVENTS;
 /// Call membership state: the type Element Call sends (and the app sends) first, then the stable one.
 pub(crate) const MEMBER_EVENTS: [&str; 2] = ["org.matrix.msc3401.call.member", "m.call.member"];
 
@@ -352,12 +352,10 @@ fn timeline_signals(account: &AccountId, room_id: &str, event: &Value, encrypted
             .collect();
     }
     if RING_EVENTS.contains(&kind) {
-        if content["notification_type"] != "ring" {
-            return Vec::new();
-        }
-        let lifetime = content["lifetime"].as_u64().unwrap_or(30_000);
-        let video = content["m.call.intent"] == "video" || content["call_intent"] == "video";
-        return vec![Signal::Ring { account, room_id, caller: sender, video, until: sent.saturating_add(lifetime) }];
+        return super::rtc_ring(kind, content, sent)
+            .map(|ring| Signal::Ring { account, room_id, caller: sender, video: ring.video, until: ring.until })
+            .into_iter()
+            .collect();
     }
     direct_event(kind, content)
         .map(|event| Signal::Direct { account, room_id, sender, sent, event })

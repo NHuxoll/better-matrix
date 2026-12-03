@@ -502,7 +502,14 @@ place it centres on (ADR 0007).
 **Toast**
 : The short message at the window's top right (`State::notice`, a `Notice` of a `NoticeKind`;
 `notices` on the phones): what went wrong, something to know, or that something worked (ADR 0005).
-Not to be confused with a **Notice** message.
+Not to be confused with a **Notice** message, nor with a **System notification**.
+
+**System notification**
+: A notification the operating system shows for the app: a message or a ringing call
+(`platform::notify::Toast` on the desktop, for historical reasons; expo-notifications and
+`SystemNotifications` on the phones). Its buttons and text boxes are **Notification actions**.
+On the desktop a message's is its conversation's: one per room and account, listing the
+newest messages unseen there, posted once a burst of them is over.
 
 **Scheduled message**
 : A message the server holds to send later (MSC4140's delayed events), encrypted like any
@@ -572,6 +579,12 @@ when it notifies for mentions only or is muted; and any room marked unread.
 attention in every account (at least one per room marked unread), the invitations shown and the
 calls ringing. A
 notification also flashes the taskbar button on Windows. See
+[ADR 0005](adr/0005-navigation-and-settings.md).
+
+**Tray dot**
+: The red dot in the corner of the tray icon (a menu-bar item on macOS, drawn there in the menu
+bar's colour) while the taskbar badge counts anything, as Discord's does: on Linux, where there
+is no badge, it is the one sign outside the window that something waits. See
 [ADR 0005](adr/0005-navigation-and-settings.md).
 
 **Jump list**
@@ -662,6 +675,22 @@ from their invite, or from their join (`HistoryVisibility`). The server enforces
 : A notification the homeserver sends a phone while the app may not be running: only an account,
 a room and an event ID (`event_id_only`), which the phone fetches and decrypts itself
 (`PushTarget`, `PushContent`). See [ADR 0010](adr/0010-mobile.md) and [push.md](push.md).
+
+**Notification kind**
+: What a notified message is (`NotificationKind`): text, an emote, a picture, a video, an audio
+clip, a voice memo, a file, a sticker, a place or a poll. The apps word media by its kind ("Sent an
+image", "Grace sent an image") rather than its file's name; a caption shows as text.
+
+**Notification action**
+: Something the user does on a notification without opening the app: Reply and Reply in thread on
+a message's, Answer, Answer with video and Decline on a ringing call's (`NotificationAction` on the
+phones, `push::PushAction` when the engine isn't running). A Reply joins the message's thread when
+it is in one.
+
+**Call screen**
+: The system's own interface for a ringing call: CallKit on iOS, Android's call-style
+notification (over the lock screen, the ring's own screen with nothing of the app). Phones ring on it while the app isn't in front,
+and from a push while the app isn't running (`PushContent::Call`). See [ADR 0010](adr/0010-mobile.md).
 
 **Pusher**
 : An account's registration of one device for pushes on its homeserver: the push gateway, the

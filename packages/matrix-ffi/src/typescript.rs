@@ -30,6 +30,10 @@ pub fn export(dir: &Path) -> Result<(), String> {
     BridgeEvent::export_all(&config).map_err(|e| e.to_string())?;
     // What the app's push task hands the bridge without the engine (`push::fetch_push`).
     matrix_core::PushTarget::export_all(&config).map_err(|e| e.to_string())?;
+    // What it answers (`push::fetch_push`), and a notification's actions it carries out
+    // (`push::act_on_push`).
+    matrix_core::FetchedPush::export_all(&config).map_err(|e| e.to_string())?;
+    matrix_core::push::PushAction::export_all(&config).map_err(|e| e.to_string())?;
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .map_err(|e| e.to_string())?
         .filter_map(|entry| entry.ok()?.file_name().to_str()?.strip_suffix(".ts").map(str::to_owned))

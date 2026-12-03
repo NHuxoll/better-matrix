@@ -1,0 +1,10 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["SystemNotificationsModule"],
+    "appDelegateSubscribers": ["SystemNotificationsAppDelegate"]
+  },
+  "android": {
+    "modules": ["chat.bettermatrix.systemnotifications.SystemNotificationsModule"]
+  }
+}

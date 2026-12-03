@@ -22,6 +22,7 @@ import type { PackEdit } from "./PackEdit";
 import type { PackPlace } from "./PackPlace";
 import type { Password } from "./Password";
 import type { PendingContact } from "./PendingContact";
+import type { PushAction } from "./PushAction";
 import type { Pusher } from "./Pusher";
 import type { QrSignIn } from "./QrSignIn";
 import type { RegisterRequest } from "./RegisterRequest";
@@ -85,7 +86,7 @@ answer: Answer, } } | { "type": "ReadQrCode", "data": {
 /**
  * The picture, a PNG or JPEG file.
  */
-picture: string, } } | { "type": "Logout", "data": AccountId } | { "type": "Suspend", "data": AccountId } | { "type": "Send", "data": { 
+picture: string, } } | { "type": "Logout", "data": AccountId } | { "type": "Suspend", "data": AccountId } | { "type": "ActOnPush", "data": PushAction } | { "type": "Send", "data": { 
 /**
  * The sending account.
  */
@@ -1180,7 +1181,15 @@ account: AccountId,
 /**
  * Where it rings.
  */
-room_id: string, } } | { "type": "HangUp" } | { "type": "SetCallMedia", "data": MediaToggle } | { "type": "UnwatchVideo", "data": VideoId } | { "type": "ListCallDevices" } | { "type": "ChooseCallDevice", "data": { 
+room_id: string, } } | { "type": "HangUp" } | { "type": "HangUpIn", "data": { 
+/**
+ * Whose.
+ */
+account: AccountId, 
+/**
+ * Where the call is.
+ */
+room_id: string, } } | { "type": "SetCallMedia", "data": MediaToggle } | { "type": "UnwatchVideo", "data": VideoId } | { "type": "ListCallDevices" } | { "type": "ChooseCallDevice", "data": { 
 /**
  * Which kind.
  */

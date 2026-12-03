@@ -7,6 +7,7 @@ use matrix_core::{
 use rune::TextEdit;
 
 use super::*;
+use crate::platform::{ToastAction, ToastKind, ToastTarget};
 
 fn state() -> (State, DetachedCommands) {
     let (engine, commands) = EngineHandle::detached();
@@ -100,16 +101,32 @@ fn notification(room_id: &str) -> Notification {
         one_to_one: false,
         event_id: "$1".into(),
         sender_name: "Grace".into(),
+        sender_id: "@grace:example.org".into(),
+        sender_avatar: None,
+        kind: matrix_core::NotificationKind::Text,
         body: "hi".into(),
+        thread_root: None,
+        sent_ms: 0,
     }
 }
 
-fn recording_state() -> (State, Arc<Mutex<Vec<Toast>>>) {
+fn recording_state() -> (State, Arc<Mutex<crate::platform::Recorded>>) {
+    let (s, posted, _) = recording_with_commands();
+    (s, posted)
+}
+
+/// A state whose notifications are kept, signed in with rooms `!one:x` (open) and `!two:x`,
+/// and the commands it sends from here on.
+fn recording_with_commands() -> (State, Arc<Mutex<crate::platform::Recorded>>, DetachedCommands) {
     let (shell, posted) = Shell::recording();
-    let mut s = State::new(EngineHandle::detached().0, shell, Settings::fixed_english());
+    let (engine, mut commands) = EngineHandle::detached();
+    let mut s = State::new(engine, shell, Settings::fixed_english());
     with_rooms(&mut s, &AccountId::new("@a:example.org"), &["!one:x", "!two:x"], Vec::new());
     s.select_room("!one:x");
-    (s, posted)
+    drain(&mut commands);
+    // Opening the room takes back any notification left for it from before: not under test.
+    posted.lock().unwrap().withdrawn.clear();
+    (s, posted, commands)
 }
 
 #[test]
@@ -573,7 +590,8 @@ fn muting_a_room_should_update_it_at_once_and_tell_the_server() {
 fn a_notification_for_another_room_should_be_shown() {
     let (mut s, posted) = recording_state();
     apply(&mut s, Event::Notification(notification("!two:x")));
-    assert_eq!(posted.lock().unwrap()[0].title, "Grace in general");
+    burst_over(&mut s);
+    assert_eq!(posted.lock().unwrap().posted[0].title, "Grace in general");
 }
 
 #[test]
@@ -581,14 +599,15 @@ fn a_one_to_one_notification_should_use_the_senders_name() {
     let (mut s, posted) = recording_state();
     let notification = Notification { one_to_one: true, room_name: "Grace, Ada".into(), ..notification("!two:x") };
     apply(&mut s, Event::Notification(notification));
-    assert_eq!(posted.lock().unwrap()[0].title, "Grace");
+    burst_over(&mut s);
+    assert_eq!(posted.lock().unwrap().posted[0].title, "Grace");
 }
 
 #[test]
 fn a_notification_for_the_room_being_read_should_be_skipped() {
     let (mut s, posted) = recording_state();
     apply(&mut s, Event::Notification(notification("!one:x")));
-    assert!(posted.lock().unwrap().is_empty());
+    assert!(posted.lock().unwrap().posted.is_empty());
 }
 
 #[test]
@@ -596,7 +615,808 @@ fn a_notification_for_the_open_room_should_be_shown_when_the_window_is_in_the_ba
     let (mut s, posted) = recording_state();
     s.window_focused = false;
     apply(&mut s, Event::Notification(notification("!one:x")));
-    assert_eq!(posted.lock().unwrap().len(), 1);
+    burst_over(&mut s);
+    assert_eq!(posted.lock().unwrap().posted.len(), 1);
+}
+
+// ----- system notifications: one per conversation ---------------------------------------------
+
+/// Posts the notifications whose burst is over, as the next frame after it would.
+fn burst_over(s: &mut State) {
+    s.post_overdue_toasts(std::time::Instant::now() + notifications::HeldToasts::BURST, &mut Tx::default());
+}
+
+/// A message `body` in `room_id`, the event `event_id`.
+fn message_in(room_id: &str, event_id: &str, body: &str) -> Notification {
+    Notification { event_id: event_id.into(), body: body.into(), ..notification(room_id) }
+}
+
+/// The rooms `!one:x` and `!two:x` again, `!two:x` with `unread` messages.
+fn two_unread(s: &mut State, unread: u64) {
+    let rooms = vec![room("!one:x"), RoomSummary { unread, ..room("!two:x") }];
+    let list = RoomList { rooms, spaces: Vec::new(), invitations: Vec::new() };
+    apply(s, Event::RoomsUpdated { account: AccountId::new("@a:example.org"), list });
+}
+
+#[test]
+fn messages_that_come_together_should_post_one_notification() {
+    let (mut s, posted) = recording_state();
+    for (event, body) in [("$1", "lunch?"), ("$2", "at noon"), ("$3", "the usual place")] {
+        apply(&mut s, Event::Notification(message_in("!two:x", event, body)));
+    }
+    let early = posted.lock().unwrap().posted.len();
+    burst_over(&mut s);
+    let recorded = posted.lock().unwrap();
+    let toast = &recorded.posted[0];
+    assert_eq!(
+        (early, recorded.posted.len(), toast.title.as_str(), toast.body.as_str()),
+        (0, 1, "general", "Grace: lunch?\nGrace: at noon\nGrace: the usual place")
+    );
+}
+
+#[test]
+fn messages_in_a_one_to_one_chat_should_list_under_the_senders_name() {
+    let (mut s, posted) = recording_state();
+    for (event, body) in [("$1", "lunch?"), ("$2", "at noon")] {
+        let message = Notification { one_to_one: true, ..message_in("!two:x", event, body) };
+        apply(&mut s, Event::Notification(message));
+    }
+    burst_over(&mut s);
+    let last = posted.lock().unwrap().posted.last().cloned().unwrap();
+    assert_eq!((last.title.as_str(), last.body.as_str()), ("Grace", "lunch?\nat noon"));
+}
+
+#[test]
+fn media_in_a_conversations_notification_should_name_its_sender_once() {
+    let (mut s, posted) = recording_state();
+    apply(&mut s, Event::Notification(message_in("!two:x", "$1", "look")));
+    let image = Notification { kind: matrix_core::NotificationKind::Image, ..message_in("!two:x", "$2", "") };
+    apply(&mut s, Event::Notification(image));
+    let captioned =
+        Notification { kind: matrix_core::NotificationKind::Image, ..message_in("!two:x", "$3", "the view") };
+    apply(&mut s, Event::Notification(captioned));
+    burst_over(&mut s);
+    let last = posted.lock().unwrap().posted.last().cloned().unwrap();
+    assert_eq!(last.body, "Grace: look\nGrace sent an image\nGrace: the view");
+}
+
+#[test]
+fn a_conversations_notification_should_show_only_its_newest_messages() {
+    let (mut s, posted) = recording_state();
+    for n in 1..=7 {
+        apply(&mut s, Event::Notification(message_in("!two:x", &format!("${n}"), &n.to_string())));
+    }
+    burst_over(&mut s);
+    let last = posted.lock().unwrap().posted.last().cloned().unwrap();
+    assert_eq!(last.body, "Grace: 3\nGrace: 4\nGrace: 5\nGrace: 6\nGrace: 7");
+}
+
+#[test]
+fn a_late_message_older_than_all_shown_should_not_post_the_same_notification_again() {
+    let (mut s, posted) = recording_state();
+    for n in 2..=6 {
+        let message = Notification { sent_ms: n * 10, ..message_in("!two:x", &format!("${n}"), &n.to_string()) };
+        apply(&mut s, Event::Notification(message));
+    }
+    burst_over(&mut s);
+    let late = Notification { sent_ms: 10, ..message_in("!two:x", "$1", "1") };
+    apply(&mut s, Event::Notification(late));
+    burst_over(&mut s);
+    assert_eq!(posted.lock().unwrap().posted.len(), 1);
+}
+
+#[test]
+fn messages_in_two_conversations_should_each_have_their_own_notification() {
+    let (mut s, posted) = recording_state();
+    s.window_focused = false;
+    apply(&mut s, Event::Notification(message_in("!one:x", "$1", "a")));
+    apply(&mut s, Event::Notification(message_in("!two:x", "$2", "b")));
+    burst_over(&mut s);
+    let recorded = posted.lock().unwrap();
+    assert_ne!(recorded.posted[0].id, recorded.posted[1].id);
+    assert_eq!(recorded.posted[1].body, "b");
+}
+
+#[test]
+fn a_conversation_read_elsewhere_should_take_its_notification_back() {
+    let (mut s, posted) = recording_state();
+    apply(&mut s, Event::Notification(message_in("!two:x", "$1", "lunch?")));
+    burst_over(&mut s);
+    two_unread(&mut s, 0);
+    let recorded = posted.lock().unwrap();
+    assert_eq!(recorded.withdrawn, [recorded.posted[0].id.clone()]);
+}
+
+#[test]
+fn a_read_conversations_next_notification_should_start_afresh() {
+    let (mut s, posted) = recording_state();
+    apply(&mut s, Event::Notification(message_in("!two:x", "$1", "lunch?")));
+    burst_over(&mut s);
+    two_unread(&mut s, 0);
+    apply(&mut s, Event::Notification(message_in("!two:x", "$2", "at noon")));
+    burst_over(&mut s);
+    let last = posted.lock().unwrap().posted.last().cloned().unwrap();
+    assert_eq!((last.title.as_str(), last.body.as_str()), ("Grace in general", "at noon"));
+}
+
+#[test]
+fn a_count_behind_its_message_should_leave_the_notification_up() {
+    let (mut s, posted) = recording_state();
+    two_unread(&mut s, 0);
+    apply(&mut s, Event::Notification(message_in("!two:x", "$1", "lunch?")));
+    two_unread(&mut s, 0);
+    assert!(posted.lock().unwrap().withdrawn.is_empty());
+}
+
+#[test]
+fn a_message_waiting_for_its_picture_should_not_take_the_place_of_a_newer_one() {
+    let (mut s, posted, mut commands) = recording_with_commands();
+    let threaded = Notification { thread_root: Some("$root".into()), ..with_picture("!two:x") };
+    apply(&mut s, Event::Notification(threaded));
+    let request = picture_fetch(&mut commands).unwrap();
+    apply(&mut s, Event::Notification(message_in("!two:x", "$2", "at noon")));
+    s.toast_picture_loaded(request, Arc::from(&b"png"[..]));
+    burst_over(&mut s);
+    let recorded = posted.lock().unwrap();
+    let kind = ToastKind::Message { event_id: "$2".into(), thread_root: None };
+    assert_eq!((recorded.posted.len(), &recorded.posted[0].target.kind), (1, &kind));
+}
+
+#[test]
+fn the_next_burst_should_take_the_earlier_notification_away_and_post_anew() {
+    let (mut s, posted) = recording_state();
+    apply(&mut s, Event::Notification(message_in("!two:x", "$1", "lunch?")));
+    burst_over(&mut s);
+    apply(&mut s, Event::Notification(message_in("!two:x", "$2", "at noon")));
+    burst_over(&mut s);
+    let recorded = posted.lock().unwrap();
+    assert_eq!((recorded.posted.len(), recorded.withdrawn.clone()), (2, vec![recorded.posted[0].id.clone()]));
+}
+
+#[test]
+fn a_message_that_waited_for_its_key_should_take_its_place_but_not_the_actions() {
+    let (mut s, posted) = recording_state();
+    let newer = Notification { sent_ms: 20, thread_root: Some("$b".into()), ..message_in("!two:x", "$2", "second") };
+    let older = Notification { sent_ms: 10, thread_root: Some("$a".into()), ..message_in("!two:x", "$1", "first") };
+    apply(&mut s, Event::Notification(newer));
+    apply(&mut s, Event::Notification(older));
+    burst_over(&mut s);
+    let toast = posted.lock().unwrap().posted[0].clone();
+    let kind = ToastKind::Message { event_id: "$2".into(), thread_root: Some("$b".into()) };
+    assert_eq!((toast.body.as_str(), toast.target.kind), ("Grace: first\nGrace: second", kind));
+}
+
+#[test]
+fn replying_to_a_notification_should_leave_a_newer_one_for_reading_to_take_back() {
+    let (mut s, posted) = recording_state();
+    apply(&mut s, Event::Notification(message_in("!two:x", "$1", "lunch?")));
+    burst_over(&mut s);
+    apply(&mut s, Event::Notification(message_in("!two:x", "$2", "at noon")));
+    let target = posted.lock().unwrap().posted[0].target.clone();
+    s.toast_action(target, ToastAction::Reply { text: "sure".into() });
+    burst_over(&mut s);
+    two_unread(&mut s, 5);
+    two_unread(&mut s, 0);
+    let recorded = posted.lock().unwrap();
+    let bodies: Vec<_> = recorded.posted.iter().map(|toast| toast.body.as_str()).collect();
+    assert_eq!((bodies, recorded.withdrawn.len()), (vec!["lunch?", "at noon"], 2));
+}
+
+#[test]
+fn an_older_message_after_a_reply_should_be_what_the_next_notification_answers() {
+    let (mut s, posted) = recording_state();
+    let newer = Notification { sent_ms: 20, ..message_in("!two:x", "$2", "second") };
+    apply(&mut s, Event::Notification(newer));
+    burst_over(&mut s);
+    let target = posted.lock().unwrap().posted[0].target.clone();
+    s.toast_action(target, ToastAction::Reply { text: "ok".into() });
+    let older = Notification { sent_ms: 10, thread_root: Some("$a".into()), ..message_in("!two:x", "$1", "first") };
+    apply(&mut s, Event::Notification(older));
+    burst_over(&mut s);
+    let toast = posted.lock().unwrap().posted.last().cloned().unwrap();
+    let kind = ToastKind::Message { event_id: "$1".into(), thread_root: Some("$a".into()) };
+    assert_eq!((toast.body.as_str(), toast.target.kind), ("first", kind));
+}
+
+#[test]
+fn opening_a_conversation_should_take_its_notification_back_at_once() {
+    let (mut s, posted) = recording_state();
+    apply(&mut s, Event::Notification(message_in("!two:x", "$1", "lunch?")));
+    burst_over(&mut s);
+    s.select_room("!two:x");
+    let recorded = posted.lock().unwrap();
+    assert_eq!(recorded.withdrawn, [recorded.posted[0].id.clone()]);
+}
+
+#[test]
+fn replying_to_a_notification_should_leave_a_message_it_didnt_show_to_post() {
+    let (mut s, posted) = recording_state();
+    let shown = Notification { sent_ms: 20, ..message_in("!two:x", "$2", "second") };
+    apply(&mut s, Event::Notification(shown));
+    burst_over(&mut s);
+    let late = Notification { sent_ms: 10, thread_root: Some("$a".into()), ..message_in("!two:x", "$1", "first") };
+    apply(&mut s, Event::Notification(late));
+    let target = posted.lock().unwrap().posted[0].target.clone();
+    s.toast_action(target, ToastAction::Reply { text: "ok".into() });
+    burst_over(&mut s);
+    let toast = posted.lock().unwrap().posted.last().cloned().unwrap();
+    let kind = ToastKind::Message { event_id: "$1".into(), thread_root: Some("$a".into()) };
+    assert_eq!((toast.body.as_str(), toast.target.kind), ("first", kind));
+}
+
+#[test]
+fn a_waiting_notification_left_with_another_sender_should_not_show_the_first_ones_picture() {
+    let (mut s, posted, mut commands) = recording_with_commands();
+    let bob = MediaRef::opaque("bob.png");
+    let fetched = |commands: &mut DetachedCommands| {
+        drain(commands).into_iter().find_map(|(request, command)| match command {
+            Command::FetchMedia { media, .. } if media == MediaRef::opaque("bob.png") => Some(request),
+            _ => None,
+        })
+    };
+    let shown = Notification { sent_ms: 20, sender_avatar: Some(bob), ..message_in("!two:x", "$2", "second") };
+    apply(&mut s, Event::Notification(shown));
+    s.toast_picture_loaded(fetched(&mut commands).unwrap(), Arc::from(&b"bob"[..]));
+    burst_over(&mut s);
+    let late = Notification { sent_ms: 10, ..with_picture("!two:x") };
+    apply(&mut s, Event::Notification(late));
+    s.toast_picture_loaded(fetched(&mut commands).unwrap(), Arc::from(&b"bob"[..]));
+    let target = posted.lock().unwrap().posted[0].target.clone();
+    s.toast_action(target, ToastAction::Reply { text: "ok".into() });
+    burst_over(&mut s);
+    let recorded = posted.lock().unwrap();
+    assert_eq!((recorded.posted.len(), recorded.posted[1].picture.clone()), (2, None));
+}
+
+#[test]
+fn opening_a_conversation_should_take_back_a_notification_left_from_before() {
+    let (mut s, posted) = recording_state();
+    s.select_room("!two:x");
+    s.select_room("!one:x");
+    s.select_room("!two:x");
+    let id = notifications::message_toast_id(&AccountId::new("@a:example.org"), "!two:x");
+    assert_eq!(posted.lock().unwrap().withdrawn, [id]);
+}
+
+#[test]
+fn marking_a_conversation_read_should_drop_its_waiting_notification() {
+    let (mut s, posted) = recording_state();
+    apply(&mut s, Event::Notification(message_in("!two:x", "$1", "lunch?")));
+    s.set_unread("!two:x", false);
+    burst_over(&mut s);
+    assert!(posted.lock().unwrap().posted.is_empty());
+}
+
+#[test]
+fn a_conversations_notification_should_picture_its_newest_messages_sender() {
+    let (mut s, _, mut commands) = recording_with_commands();
+    let bob = Some(MediaRef::opaque("bob.png"));
+    let newer = Notification { sent_ms: 20, sender_avatar: bob.clone(), ..message_in("!two:x", "$2", "second") };
+    let older = Notification { sent_ms: 10, ..with_picture("!two:x") };
+    apply(&mut s, Event::Notification(newer));
+    apply(&mut s, Event::Notification(older));
+    let fetched: Vec<_> = drain(&mut commands)
+        .into_iter()
+        .filter_map(|(_, command)| match command {
+            Command::FetchMedia { media, .. } => Some(media),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fetched.last().cloned(), bob);
+}
+
+#[test]
+fn a_message_after_its_room_was_read_should_post_before_its_count_catches_up() {
+    let (mut s, posted) = recording_state();
+    apply(&mut s, Event::Notification(message_in("!two:x", "$1", "lunch?")));
+    burst_over(&mut s);
+    s.accounts.mark_read(&AccountId::new("@a:example.org"), "!two:x");
+    apply(&mut s, Event::Notification(message_in("!two:x", "$2", "at noon")));
+    burst_over(&mut s);
+    assert!(posted.lock().unwrap().posted.last().unwrap().body.ends_with("at noon"));
+}
+
+#[test]
+fn acting_on_a_notification_should_start_its_conversation_afresh() {
+    let (mut s, posted) = recording_state();
+    s.window_focused = false;
+    apply(&mut s, Event::Notification(message_in("!two:x", "$1", "lunch?")));
+    burst_over(&mut s);
+    let target = posted.lock().unwrap().posted[0].target.clone();
+    s.toast_action(target, ToastAction::ComposeReply);
+    s.select_room("!one:x");
+    apply(&mut s, Event::Notification(message_in("!two:x", "$2", "at noon")));
+    burst_over(&mut s);
+    assert_eq!(posted.lock().unwrap().posted.last().unwrap().body, "at noon");
+}
+
+// ----- system notifications: wording, pictures, actions ---------------------------------------
+
+fn worded(kind: matrix_core::NotificationKind, one_to_one: bool, body: &str) -> String {
+    notifications::message_text(kind, one_to_one, "Grace", body)
+}
+
+#[test]
+fn an_image_in_a_one_to_one_chat_should_say_it_was_sent() {
+    assert_eq!(worded(matrix_core::NotificationKind::Image, true, ""), "Sent an image");
+}
+
+#[test]
+fn an_image_in_a_group_should_name_who_sent_it() {
+    assert_eq!(worded(matrix_core::NotificationKind::Image, false, ""), "Grace sent an image");
+}
+
+#[test]
+fn a_captioned_image_should_show_its_caption() {
+    assert_eq!(worded(matrix_core::NotificationKind::Image, false, "the view"), "the view");
+}
+
+#[test]
+fn an_emote_should_follow_its_senders_name() {
+    assert_eq!(worded(matrix_core::NotificationKind::Emote, true, "waves"), "Grace waves");
+}
+
+#[test]
+fn a_poll_in_a_group_should_name_who_asks_and_what() {
+    assert_eq!(worded(matrix_core::NotificationKind::Poll, false, "Lunch?"), "Grace started a poll: Lunch?");
+}
+
+#[test]
+fn a_text_message_should_show_as_written() {
+    assert_eq!(worded(matrix_core::NotificationKind::Text, false, "hi <3"), "hi <3");
+}
+
+#[test]
+fn a_notification_should_carry_its_message_and_thread() {
+    let (mut s, posted) = recording_state();
+    apply(&mut s, Event::Notification(Notification { thread_root: Some("$root".into()), ..notification("!two:x") }));
+    burst_over(&mut s);
+    let kind = ToastKind::Message { event_id: "$1".into(), thread_root: Some("$root".into()) };
+    assert_eq!(posted.lock().unwrap().posted[0].target.kind, kind);
+}
+
+fn with_picture(room_id: &str) -> Notification {
+    Notification { sender_avatar: Some(MediaRef::opaque("grace.png")), ..notification(room_id) }
+}
+
+/// The picture fetch a notification asked for.
+fn picture_fetch(commands: &mut DetachedCommands) -> Option<RequestId> {
+    drain(commands).into_iter().find_map(|(request, command)| match command {
+        Command::FetchMedia { media, .. } if media == MediaRef::opaque("grace.png") => Some(request),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_notification_should_wait_for_its_senders_picture() {
+    let (mut s, posted, mut commands) = recording_with_commands();
+    apply(&mut s, Event::Notification(with_picture("!two:x")));
+    let waited = posted.lock().unwrap().posted.is_empty();
+    let request = picture_fetch(&mut commands).unwrap();
+    let bytes: Arc<[u8]> = Arc::from(&b"png"[..]);
+    let media = MediaRef::opaque("grace.png");
+    apply(&mut s, Event::MediaLoaded { request, media, size: AVATAR_SIZE, bytes: bytes.clone() });
+    burst_over(&mut s);
+    assert!(waited && posted.lock().unwrap().posted[0].picture == Some(bytes));
+}
+
+#[test]
+fn a_notification_whose_room_was_opened_while_its_picture_came_should_not_show() {
+    let (mut s, posted, mut commands) = recording_with_commands();
+    apply(&mut s, Event::Notification(with_picture("!two:x")));
+    let request = picture_fetch(&mut commands).unwrap();
+    s.select_room("!two:x");
+    let (media, bytes) = (MediaRef::opaque("grace.png"), Arc::from(&b"png"[..]));
+    apply(&mut s, Event::MediaLoaded { request, media, size: AVATAR_SIZE, bytes });
+    burst_over(&mut s);
+    assert!(posted.lock().unwrap().posted.is_empty());
+}
+
+#[test]
+fn a_notification_whose_picture_fails_should_show_without_it() {
+    let (mut s, posted, mut commands) = recording_with_commands();
+    apply(&mut s, Event::Notification(with_picture("!two:x")));
+    let request = picture_fetch(&mut commands).unwrap();
+    apply(&mut s, Event::Finished { request, result: Err("gone".into()) });
+    burst_over(&mut s);
+    assert_eq!(posted.lock().unwrap().posted.iter().map(|toast| toast.picture.is_none()).collect::<Vec<_>>(), [true]);
+}
+
+#[test]
+fn a_notification_whose_picture_is_slow_should_show_without_it() {
+    let (mut s, posted) = recording_state();
+    apply(&mut s, Event::Notification(with_picture("!two:x")));
+    s.post_overdue_toasts(std::time::Instant::now() + notifications::HeldToasts::WAIT, &mut Tx::default());
+    assert_eq!(posted.lock().unwrap().posted.len(), 1);
+}
+
+#[test]
+fn a_picture_that_comes_after_its_notification_went_should_not_post_it_again() {
+    let (mut s, posted, mut commands) = recording_with_commands();
+    apply(&mut s, Event::Notification(with_picture("!two:x")));
+    let request = picture_fetch(&mut commands).unwrap();
+    s.post_overdue_toasts(std::time::Instant::now() + notifications::HeldToasts::WAIT, &mut Tx::default());
+    let bytes: Arc<[u8]> = Arc::from(&b"png"[..]);
+    apply(&mut s, Event::MediaLoaded { request, media: MediaRef::opaque("grace.png"), size: AVATAR_SIZE, bytes });
+    assert_eq!(posted.lock().unwrap().posted.len(), 1);
+}
+
+#[test]
+fn the_same_message_heard_by_two_accounts_should_notify_for_each() {
+    let (mut s, posted) = recording_state();
+    let other = AccountId::new("@b:example.org");
+    with_rooms(&mut s, &other, &["!two:x"], Vec::new());
+    apply(&mut s, Event::Notification(with_picture("!two:x")));
+    apply(&mut s, Event::Notification(Notification { account: other, ..with_picture("!two:x") }));
+    s.post_overdue_toasts(std::time::Instant::now() + notifications::HeldToasts::WAIT, &mut Tx::default());
+    assert_eq!(posted.lock().unwrap().posted.len(), 2);
+}
+
+fn message_target(thread_root: Option<&str>) -> ToastTarget {
+    ToastTarget {
+        account: "@a:example.org".into(),
+        room_id: "!two:x".into(),
+        kind: ToastKind::Message { event_id: "$1".into(), thread_root: thread_root.map(str::to_owned) },
+    }
+}
+
+/// Where each message sent went, and its words.
+fn sent_texts(commands: &mut DetachedCommands) -> Vec<(TimelineKey, String)> {
+    all_commands(commands)
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::Send { key, reply_to: None, message: Outgoing::Text { body, .. }, .. } => Some((key, body)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_reply_from_a_notification_should_go_to_its_room() {
+    let (mut s, _, mut commands) = recording_with_commands();
+    s.toast_action(message_target(None), ToastAction::Reply { text: "on my way".into() });
+    assert_eq!(sent_texts(&mut commands), [(TimelineKey::room("!two:x"), "on my way".into())]);
+}
+
+#[test]
+fn a_reply_to_a_message_in_a_thread_should_join_the_thread() {
+    let (mut s, _, mut commands) = recording_with_commands();
+    s.toast_action(message_target(Some("$root")), ToastAction::Reply { text: "same".into() });
+    assert_eq!(sent_texts(&mut commands), [(TimelineKey::thread("!two:x", "$root"), "same".into())]);
+}
+
+#[test]
+fn replying_in_a_thread_from_a_notification_should_start_one_on_the_message() {
+    let (mut s, _, mut commands) = recording_with_commands();
+    s.toast_action(message_target(None), ToastAction::ReplyInThread { text: "about this".into() });
+    assert_eq!(sent_texts(&mut commands), [(TimelineKey::thread("!two:x", "$1"), "about this".into())]);
+}
+
+/// A state with no account signed in yet, `@a:example.org` restoring: a reply launched the app.
+fn launched_by_a_reply() -> (State, DetachedCommands, Arc<Mutex<crate::platform::Recorded>>) {
+    let (shell, posted) = Shell::recording();
+    let (engine, mut commands) = EngineHandle::detached();
+    let mut s = State::new(engine, shell, Settings::fixed_english());
+    apply(&mut s, Event::Restoring(vec![AccountId::new("@a:example.org")]));
+    drain(&mut commands);
+    (s, commands, posted)
+}
+
+#[test]
+fn a_reply_that_launched_the_app_should_wait_for_its_account() {
+    let (mut s, mut commands, _) = launched_by_a_reply();
+    s.toast_action(message_target(None), ToastAction::Reply { text: "on my way".into() });
+    assert!(sent_texts(&mut commands).is_empty());
+    apply(&mut s, Event::AccountAdded(account("@a:example.org")));
+    assert_eq!(sent_texts(&mut commands), [(TimelineKey::room("!two:x"), "on my way".into())]);
+}
+
+#[test]
+fn a_reply_whose_account_could_not_be_signed_back_in_should_say_so_with_its_words() {
+    let (mut s, mut commands, _) = launched_by_a_reply();
+    s.toast_action(message_target(None), ToastAction::Reply { text: "on my way".into() });
+    apply(&mut s, Event::SessionEnded { account: AccountId::new("@a:example.org"), kept: true });
+    assert!(sent_texts(&mut commands).is_empty());
+    assert_eq!(s.notice.as_ref().map(|notice| notice.message.as_str()), Some("Not sent: on my way"));
+}
+
+#[test]
+fn a_reply_whose_account_failed_to_sign_back_in_should_never_go_later() {
+    let (mut s, mut commands, _) = launched_by_a_reply();
+    s.toast_action(message_target(None), ToastAction::Reply { text: "on my way".into() });
+    let id = AccountId::new("@a:example.org");
+    apply(&mut s, Event::AccountError { account: id, error: "offline".into() });
+    assert_eq!(s.notice.as_ref().map(|notice| notice.message.as_str()), Some("Not sent: on my way"));
+    apply(&mut s, Event::AccountAdded(account("@a:example.org")));
+    assert!(sent_texts(&mut commands).is_empty());
+}
+
+#[test]
+fn a_reply_for_an_account_signed_out_should_not_wait_for_a_later_sign_in() {
+    let (mut s, mut commands, _) = launched_by_a_reply();
+    apply(&mut s, Event::Restoring(Vec::new()));
+    s.toast_action(message_target(None), ToastAction::Reply { text: "on my way".into() });
+    assert_eq!(s.notice.as_ref().map(|notice| notice.message.as_str()), Some("Not sent: on my way"));
+    apply(&mut s, Event::AccountAdded(account("@a:example.org")));
+    assert!(sent_texts(&mut commands).is_empty());
+}
+
+#[test]
+fn a_reply_the_server_refused_should_say_so_with_its_words() {
+    let (mut s, _, mut commands) = recording_with_commands();
+    s.toast_action(message_target(None), ToastAction::Reply { text: "on my way".into() });
+    let (request, _) = drain(&mut commands).pop().unwrap();
+    apply(&mut s, Event::Finished { request, result: Err("you left this room".into()) });
+    assert_eq!(s.notice.as_ref().map(|notice| notice.message.as_str()), Some("Not sent: on my way"));
+}
+
+#[test]
+fn a_reply_the_server_refused_should_say_so_in_a_notification_that_outlasts_the_notice() {
+    let (mut s, posted, mut commands) = recording_with_commands();
+    s.window_focused = false;
+    s.toast_action(message_target(None), ToastAction::Reply { text: "on my way".into() });
+    let (request, _) = drain(&mut commands).pop().unwrap();
+    apply(&mut s, Event::Finished { request, result: Err("you left this room".into()) });
+    let posted = posted.lock().unwrap();
+    let toast = posted.posted.last().unwrap();
+    // On the message it answered: its Reply box offers to try again.
+    assert_eq!((toast.body.as_str(), &toast.target), ("Not sent: on my way", &message_target(None)));
+}
+
+#[test]
+fn a_failed_reply_should_say_so_in_a_notification_even_with_its_room_open() {
+    let (mut s, posted, mut commands) = recording_with_commands();
+    s.toast_action(message_target(None), ToastAction::Reply { text: "on my way".into() });
+    s.select_room("!two:x");
+    let (request, _) = drain(&mut commands).into_iter().find(|(_, c)| matches!(c, Command::Send { .. })).unwrap();
+    apply(&mut s, Event::Finished { request, result: Err("offline".into()) });
+    let posted = posted.lock().unwrap();
+    assert_eq!(posted.posted.last().map(|toast| toast.body.as_str()), Some("Not sent: on my way"));
+}
+
+#[test]
+fn trying_a_failed_thread_reply_again_should_send_it_into_the_thread() {
+    let (mut s, posted, mut commands) = recording_with_commands();
+    s.window_focused = false;
+    s.toast_action(message_target(None), ToastAction::ReplyInThread { text: "about this".into() });
+    let (request, _) = drain(&mut commands).pop().unwrap();
+    apply(&mut s, Event::Finished { request, result: Err("offline".into()) });
+    let failed = posted.lock().unwrap().posted.last().unwrap().target.clone();
+    s.toast_action(failed, ToastAction::Reply { text: "about this".into() });
+    assert_eq!(sent_texts(&mut commands), [(TimelineKey::thread("!two:x", "$1"), "about this".into())]);
+}
+
+#[test]
+fn the_same_words_failing_twice_should_each_keep_a_notification() {
+    let (mut s, posted, mut commands) = recording_with_commands();
+    s.window_focused = false;
+    s.toast_action(message_target(None), ToastAction::Reply { text: "thanks".into() });
+    s.toast_action(message_target(None), ToastAction::ReplyInThread { text: "thanks".into() });
+    for (request, _) in drain(&mut commands) {
+        apply(&mut s, Event::Finished { request, result: Err("offline".into()) });
+    }
+    let posted = posted.lock().unwrap();
+    let ids: std::collections::HashSet<_> = posted.posted.iter().map(|toast| toast.id.as_str()).collect();
+    assert_eq!(ids.len(), 2);
+}
+
+#[test]
+fn each_reply_waiting_for_an_account_that_failed_should_say_so() {
+    let (mut s, _, posted) = launched_by_a_reply();
+    s.toast_action(message_target(None), ToastAction::Reply { text: "on my way".into() });
+    s.toast_action(message_target(None), ToastAction::Reply { text: "ten minutes".into() });
+    apply(&mut s, Event::AccountError { account: AccountId::new("@a:example.org"), error: "offline".into() });
+    let posted = posted.lock().unwrap();
+    let bodies: Vec<_> = posted.posted.iter().map(|toast| toast.body.as_str()).collect();
+    assert_eq!(bodies, ["Not sent: on my way", "Not sent: ten minutes"]);
+}
+
+#[test]
+fn a_blank_reply_from_a_notification_should_send_nothing() {
+    let (mut s, _, mut commands) = recording_with_commands();
+    s.toast_action(message_target(None), ToastAction::Reply { text: "  ".into() });
+    assert!(sent_texts(&mut commands).is_empty());
+}
+
+#[test]
+fn a_reply_from_a_notification_should_leave_the_room_shown_alone() {
+    let (mut s, _) = recording_state();
+    s.toast_action(message_target(None), ToastAction::Reply { text: "on my way".into() });
+    assert_eq!(s.active_room_id(), Some("!one:x"));
+}
+
+#[test]
+fn the_reply_button_should_write_a_new_message_rather_than_finish_an_edit() {
+    let (mut s, _) = state();
+    with_own_message(&mut s);
+    let mine = Message { event_id: "$mine".into(), ..own_message("helo") };
+    s.composer.edit.focused = false;
+    s.start_edit(ComposerTarget::Room, &mine, &mut Tx::default());
+    s.composer.edit.insert("!");
+    let target = ToastTarget { room_id: "!one:x".into(), ..message_target(None) };
+    s.toast_action(target, ToastAction::ComposeReply);
+    assert!(s.composer.editing.is_none() && s.composer.edit.focused);
+    // Set aside, to come back as edits do.
+    assert_eq!(s.set_aside.len(), 1);
+}
+
+#[test]
+fn a_notification_should_leave_settings_and_the_account_under_them_alone() {
+    let (mut s, _) = recording_state();
+    s.open_settings();
+    s.toast_action(message_target(None), ToastAction::ComposeReply);
+    // Settings may hold a step under way for the account they were opened over (a phone code).
+    assert!(matches!(s.modal, Some(Modal::Settings(_))) && s.active_room_id() == Some("!one:x"));
+}
+
+#[test]
+fn answering_from_a_notification_under_a_form_should_join_without_taking_the_user_elsewhere() {
+    let (mut s, _, mut commands) = recording_with_commands();
+    let id = AccountId::new("@a:example.org");
+    apply(&mut s, Event::IncomingCall(Box::new(ring(&id, "!two:x"))));
+    s.open_room_form(RoomForm::NewRoom { space: None });
+    drain(&mut commands);
+    s.toast_action(ring_target("!two:x"), ToastAction::Answer { video: false });
+    assert!(
+        all_commands(&mut commands)
+            .iter()
+            .any(|c| matches!(c, Command::AnswerCall { room_id, .. } if room_id == "!two:x"))
+    );
+    assert!(matches!(s.modal, Some(Modal::RoomForm { .. })) && s.active_room_id() == Some("!one:x"));
+}
+
+#[test]
+fn the_reply_button_should_close_saved_messages_over_the_room() {
+    let (mut s, _) = recording_state();
+    s.open_saved();
+    assert!(s.modal.is_some());
+    s.toast_action(message_target(None), ToastAction::ComposeReply);
+    assert!(s.modal.is_none() && s.composer.edit.focused);
+}
+
+#[test]
+fn a_notification_should_not_take_the_user_elsewhere_under_a_form() {
+    let (mut s, _) = recording_state();
+    s.open_room_form(RoomForm::NewRoom { space: None });
+    s.toast_action(message_target(None), ToastAction::ComposeReply);
+    s.toast_action(message_target(None), ToastAction::Open);
+    // The form stays on what it was opened for: the room (and account) under it unchanged.
+    assert!(matches!(s.modal, Some(Modal::RoomForm { .. })) && s.active_room_id() == Some("!one:x"));
+}
+
+#[test]
+fn a_notification_should_leave_a_sign_in_under_way_alone() {
+    let (mut s, _, mut commands) = recording_with_commands();
+    s.modal = Some(Modal::SignIn);
+    s.toast_action(message_target(None), ToastAction::ComposeReply);
+    assert!(matches!(s.modal, Some(Modal::SignIn)) && s.active_room_id() == Some("!one:x"));
+    assert!(all_commands(&mut commands).iter().all(|c| !matches!(c, Command::Cancel(_))));
+}
+
+#[test]
+fn the_reply_button_should_close_a_preview_over_the_room() {
+    let (mut s, _) = recording_state();
+    let file = attachment("cat.png", matrix_core::AttachmentKind::Image);
+    s.open_attachment(&TimelineKey::room("!one:x"), "$file", &file, &mut rune::Tx::default());
+    assert!(s.preview.is_some());
+    s.toast_action(message_target(None), ToastAction::ComposeReply);
+    assert!(s.preview.is_none() && s.active_room_id() == Some("!two:x"));
+}
+
+#[test]
+fn the_reply_button_in_a_call_should_show_the_calls_chat() {
+    let (mut s, _) = recording_state();
+    let id = AccountId::new("@a:example.org");
+    apply(&mut s, Event::CallUpdated(Box::new(call_info(&id, "!two:x", None))));
+    s.toast_action(message_target(None), ToastAction::ComposeReply);
+    assert!(s.call.as_ref().is_some_and(|call| call.chat) && s.composer.edit.focused);
+}
+
+#[test]
+fn a_notification_should_leave_a_voice_memo_being_recorded_alone() {
+    let (mut s, _) = recording_state();
+    let id = AccountId::new("@a:example.org");
+    let recorder = crate::platform::sound::Recorder::Native(crate::platform::sound::NativeRecorder::failing("idle"));
+    s.composer.voice = Some(VoiceMemo { recorder, timeline: (id, TimelineKey::room("!one:x")) });
+    s.toast_action(message_target(None), ToastAction::ComposeReply);
+    assert!(s.composer.voice.is_some() && s.active_room_id() == Some("!one:x"));
+}
+
+#[test]
+fn the_reply_button_should_open_the_room_ready_to_type() {
+    let (mut s, _) = recording_state();
+    s.toast_action(message_target(None), ToastAction::ComposeReply);
+    assert!(s.active_room_id() == Some("!two:x") && s.composer.edit.focused && !s.thread_composer.edit.focused);
+}
+
+#[test]
+fn the_reply_button_on_a_message_in_a_thread_should_open_the_thread() {
+    let (mut s, _) = recording_state();
+    s.toast_action(message_target(Some("$root")), ToastAction::ComposeReply);
+    let thread = s.nav.threads.get(&AccountId::new("@a:example.org")).map(String::as_str);
+    assert!(thread == Some("$root") && s.thread_composer.edit.focused);
+}
+
+#[test]
+fn the_reply_in_thread_button_should_open_a_thread_on_the_message() {
+    let (mut s, _) = recording_state();
+    s.toast_action(message_target(None), ToastAction::ComposeInThread);
+    let thread = s.nav.threads.get(&AccountId::new("@a:example.org")).map(String::as_str);
+    assert!(s.active_room_id() == Some("!two:x") && thread == Some("$1") && s.thread_composer.edit.focused);
+}
+
+#[test]
+fn clicking_a_notification_should_open_its_room() {
+    let (mut s, _) = recording_state();
+    s.toast_action(message_target(None), ToastAction::Open);
+    assert_eq!(s.active_room_id(), Some("!two:x"));
+}
+
+fn ring_target(room_id: &str) -> ToastTarget {
+    ToastTarget { account: "@a:example.org".into(), room_id: room_id.into(), kind: ToastKind::Call { video: true } }
+}
+
+#[test]
+fn a_ring_in_the_background_should_notify_with_the_call() {
+    let (mut s, posted) = recording_state();
+    s.window_focused = false;
+    apply(&mut s, Event::IncomingCall(Box::new(ring(&AccountId::new("@a:example.org"), "!two:x"))));
+    assert_eq!(posted.lock().unwrap().posted[0].target.kind, ToastKind::Call { video: false });
+}
+
+#[test]
+fn answering_from_a_notification_should_answer_the_call() {
+    let (mut s, _, mut commands) = recording_with_commands();
+    s.toast_action(ring_target("!two:x"), ToastAction::Answer { video: true });
+    let answered = all_commands(&mut commands)
+        .into_iter()
+        .any(|c| matches!(c, Command::AnswerCall { room_id, video: true, .. } if room_id == "!two:x"));
+    assert!(answered);
+}
+
+#[test]
+fn declining_from_a_notification_should_decline_the_call() {
+    let (mut s, _, mut commands) = recording_with_commands();
+    s.toast_action(ring_target("!two:x"), ToastAction::Decline);
+    let declined = all_commands(&mut commands)
+        .into_iter()
+        .any(|c| matches!(c, Command::DeclineCall { room_id, .. } if room_id == "!two:x"));
+    assert!(declined && s.active_room_id() == Some("!one:x"));
+}
+
+#[test]
+fn a_ring_that_ends_should_withdraw_its_notification() {
+    let (mut s, posted) = recording_state();
+    let id = AccountId::new("@a:example.org");
+    s.window_focused = false;
+    apply(&mut s, Event::IncomingCall(Box::new(ring(&id, "!two:x"))));
+    apply(&mut s, Event::RingEnded { account: id, room_id: "!two:x".into() });
+    let recorded = posted.lock().unwrap();
+    assert_eq!(recorded.withdrawn, [recorded.posted[0].id.clone()]);
+}
+
+#[test]
+fn answering_in_the_app_should_withdraw_the_rings_notification() {
+    let (mut s, posted) = recording_state();
+    let id = AccountId::new("@a:example.org");
+    s.window_focused = false;
+    apply(&mut s, Event::IncomingCall(Box::new(ring(&id, "!two:x"))));
+    s.answer_call(&id, "!two:x", false);
+    let recorded = posted.lock().unwrap();
+    assert!(recorded.withdrawn.contains(&recorded.posted[0].id));
+}
+
+#[test]
+fn a_ring_that_ends_while_its_picture_loads_should_never_notify() {
+    let (mut s, posted) = recording_state();
+    let id = AccountId::new("@a:example.org");
+    s.window_focused = false;
+    let mut ringing = ring(&id, "!two:x");
+    ringing.caller.avatar = Some(MediaRef::opaque("b.png"));
+    apply(&mut s, Event::IncomingCall(Box::new(ringing)));
+    apply(&mut s, Event::RingEnded { account: id, room_id: "!two:x".into() });
+    s.post_overdue_toasts(std::time::Instant::now() + notifications::HeldToasts::WAIT, &mut Tx::default());
+    assert!(posted.lock().unwrap().posted.is_empty());
 }
 
 #[test]
@@ -6924,6 +7744,50 @@ fn a_place_should_be_searched_by_name_and_sent() {
         sent(&mut commands).as_slice(),
         [Outgoing::Location { geo_uri, description: Some(name) }] if geo_uri == "geo:52.5,13.4" && name == "Brandenburger Tor"
     ));
+}
+
+#[test]
+fn a_place_should_go_to_the_room_it_was_chosen_for_after_switching_rooms() {
+    let (mut s, mut commands) = state();
+    let id = AccountId::new("@a:example.org");
+    with_rooms(&mut s, &id, &["!one:x", "!two:x"], Vec::new());
+    s.select_room("!one:x");
+    s.open_location(ComposerTarget::Room);
+    let request = s.location.locating.unwrap();
+    apply(&mut s, Event::PositionFound { request, geo_uri: "geo:1,2".into(), estimated: false });
+    // A notification's Reply opens another room behind the dialog.
+    s.open_room(&id, "!two:x");
+    drain(&mut commands);
+    s.send_location(&mut Tx::default());
+    assert!(all_commands(&mut commands).iter().any(|c| matches!(
+        c,
+        Command::Send { key, message: Outgoing::Location { .. }, .. } if key.room_id == "!one:x"
+    )));
+}
+
+#[test]
+fn a_live_share_should_go_to_the_room_it_was_started_for_after_switching_rooms() {
+    let (mut s, mut commands) = state();
+    let id = AccountId::new("@a:example.org");
+    let list = RoomList {
+        rooms: ["!one:x", "!two:x"].map(|r| RoomSummary { can_share_live_location: true, ..room(r) }).to_vec(),
+        spaces: Vec::new(),
+        invitations: Vec::new(),
+    };
+    apply(&mut s, Event::AccountAdded(account(id.as_str())));
+    apply(&mut s, Event::RoomsUpdated { account: id.clone(), list });
+    s.select_room("!one:x");
+    s.open_location(ComposerTarget::Room);
+    let request = s.location.locating.unwrap();
+    apply(&mut s, Event::PositionFound { request, geo_uri: "geo:1,2".into(), estimated: false });
+    s.open_room(&id, "!two:x");
+    drain(&mut commands);
+    s.start_live_location(matrix_core::LiveDuration::Hour);
+    assert!(
+        all_commands(&mut commands)
+            .iter()
+            .any(|c| matches!(c, Command::ShareLiveLocation { room_id, .. } if room_id == "!one:x"))
+    );
 }
 
 #[test]

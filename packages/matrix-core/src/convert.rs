@@ -295,13 +295,6 @@ async fn message(room: &Room, event: &TimelineEvent) -> Option<Message> {
     })
 }
 
-async fn sender_name(room: &Room, sender: &matrix_sdk::ruma::UserId) -> String {
-    match room.get_member_no_sync(sender).await {
-        Ok(Some(member)) => member.name().to_owned(),
-        _ => sender.to_string(),
-    }
-}
-
 /// A push notification for a room message, if it is one the user should hear about.
 /// Whether a join rule keeps strangers out, as MSC4278 lists private rooms: invite, knock,
 /// restricted and knock-restricted. Anything else, public, rules this app doesn't know and a room
@@ -330,15 +323,55 @@ pub(crate) async fn notification(
     else {
         return None;
     };
+    let member = room.get_member_no_sync(&event.sender).await.ok().flatten();
+    let (kind, body) = notification_text(&event.content.msgtype);
     Some(Notification {
         account: account.clone(),
         room_id: room.room_id().to_string(),
         room_name: display_name(room).await,
         one_to_one: one_to_one_direct_chat(room),
         event_id: event.event_id.to_string(),
-        sender_name: sender_name(room, &event.sender).await,
-        body: content(&event.content.msgtype).plain().into_owned(),
+        sender_name: member.as_ref().map_or_else(|| event.sender.to_string(), |member| member.name().to_owned()),
+        sender_id: event.sender.to_string(),
+        sender_avatar: member.as_ref().and_then(|member| member.avatar_url()).map(ToOwned::to_owned).and_then(avatar),
+        kind,
+        body,
+        thread_root: thread_root(event.content.relates_to.as_ref()),
+        sent_ms: u64::from(event.origin_server_ts.0),
     })
+}
+
+/// What a notification says about a message of `msgtype`: its kind, and its words (a media
+/// message's caption, when it has one, a spoiler in it hidden as in text).
+pub(crate) fn notification_text(msgtype: &MessageType) -> (crate::model::NotificationKind, String) {
+    let (kind, body) = crate::model::NotificationKind::of(&content(msgtype));
+    let caption = match msgtype {
+        MessageType::Image(c) => c.caption().map(|caption| (caption, c.formatted_caption())),
+        MessageType::Video(c) => c.caption().map(|caption| (caption, c.formatted_caption())),
+        MessageType::Audio(c) => c.caption().map(|caption| (caption, c.formatted_caption())),
+        MessageType::File(c) => c.caption().map(|caption| (caption, c.formatted_caption())),
+        _ => None,
+    };
+    match caption {
+        Some((caption, formatted)) if kind.is_media() => (
+            kind,
+            crate::html::shown_text(
+                caption,
+                formatted.filter(|f| f.format == MessageFormat::Html).map(|f| f.body.as_str()),
+            ),
+        ),
+        _ => (kind, body),
+    }
+}
+
+/// The root of the thread a message (or sticker) is in, from its relation.
+pub(crate) fn thread_root<C>(
+    relation: Option<&matrix_sdk::ruma::events::room::message::Relation<C>>,
+) -> Option<String> {
+    match relation? {
+        matrix_sdk::ruma::events::room::message::Relation::Thread(thread) => Some(thread.event_id.to_string()),
+        _ => None,
+    }
 }
 
 impl MediaRef {

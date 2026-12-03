@@ -7,5 +7,6 @@
   "mobile.push.account_hint": "Turn off to stop this account's notifications on this device only.",
   "mobile.push.unavailable": "Push isn't set up in this build, so notifications arrive only while the app runs.",
   "mobile.push.denied": "Notifications for Better Matrix are off in the system settings.",
-  "mobile.push.failed": "Couldn't turn on notifications for {{account}}: {{error}}"
+  "mobile.push.failed": "Couldn't turn on notifications for {{account}}: {{error}}",
+  "mobile.push.ring_off_hint_ios": "The app stays silent. A call on the lock screen still rings as your iPhone's ringer and Focus say."
 }

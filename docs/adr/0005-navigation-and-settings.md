@@ -174,17 +174,74 @@ Date: 2026-11-22
 - **Desktop notifications:**
   - `Event::Notification` only when push rules say so, never for the first sync after start.
   - Skipped when the window is focused on that room.
+  - One notification per conversation (account and room), not per message, listing the newest
+    five unseen there by when they were sent (`Conversations`; one that waited for its key takes
+    its place, and one older than all five shown changes nothing), its actions on the newest and
+    its picture its sender's (none when acting on the notification left another newest). A message's notification
+    waits out its burst (`HeldToasts::BURST`, a second from the first message; a sender's picture
+    may take until the first message's deadline, never later in a busy room), so the messages that come together (a laptop waking to a backlog) post once instead
+    of as a queue that GNOME and others show one after another, and macOS and Windows alert
+    once. The next burst takes the earlier notification away and posts anew rather than
+    replacing it: Plasma keeps a replaced notification's banner timed out, and a notification's
+    actions never change under it (a Plasma reply being typed into one taken away is lost, not
+    sent elsewhere). Rings post at once. The list starts afresh, and the notification is
+    withdrawn, once the room is read (here or on another device: its count seen above zero since
+    the newest message, then at zero; a count behind its message doesn't count), looked at, or
+    opened or marked read here (at once, without waiting for the server's count; the first time
+    in a run even with none posted, since macOS and Windows keep one from an earlier run).
+    Acting on a notification drops the messages it showed from the next one; one it didn't show
+    (newer, or decrypted late) still waiting out its burst posts, worded as the conversation stands when it posts
+    (`State::conversation_toast`), and reading takes it back.
   - A one-to-one direct chat uses the sender's name as the title. Group conversations use
-    the sender and room. With several accounts the title also identifies the receiving account.
+    the sender and room, or the room alone once it lists several messages, each after its sender.
+    With several accounts the title also identifies the receiving account.
   - Rune's notifier on macOS and Windows, freedesktop on Linux. A click opens the room,
     switching account and scope.
   - On Linux one session-bus connection (zbus), opened by the first notification, shows them
     all and one thread hears every click and close; the rooms of the last 256 shown are kept
     by notification id. A thread and connection per notification, waiting for its click, piled
-    up with the notification history. A failed show closes the connection (ending its
-    listener) and the next notification opens a new one; the listener skips messages it can't
-    read and ends only with its connection. It forwards the clicked notification's activation
+    up with the notification history. A show that fails on the way closes the connection (ending
+    its listener) and the next notification opens a new one; one the server answers with an error
+    (Plasma turning down a repeat of its last notification) keeps it, since the replies to what
+    it showed come over it. The listener hears the service's owner at connect alone, skips
+    messages it can't read and ends only with its connection. When another process comes to own
+    the service (a restarted daemon, whose ids name other notifications), the connection and
+    the ids it gave are let go before the next post or withdrawal. It forwards the clicked notification's activation
     token when the service sends one. The action's label is a catalog key.
+  - Media is worded by its kind (`state::notifications::message_text`: "Sent an image" in a
+    one-to-one chat, "Grace sent an image" in a group), never by its file's name; a caption shows
+    as text, an emote after the sender's name.
+  - Actions come back as a typed `ToastAction` (`clicked` maps each OS's action id and typed
+    text) and run in `State::toast_action`. Messages offer Reply (into the room, or the message's
+    thread when it is in one) and Reply in thread (not for a message already in a thread): text
+    boxes on macOS and Windows, and on Linux an inline reply where the server lists
+    `inline-reply` (KDE Plasma), else buttons that open the room or thread with its composer
+    focused (GNOME, COSMIC, mako, Omarchy, and swaync, which lists `inline-reply` even with its
+    reply box off, as it is by default; an edit left unfinished in that composer is set aside
+    like any other, so the reply is a new message). A notification takes the user elsewhere (a
+    click, a Reply button, an answer) only as the app itself would: dialogs that only show
+    something (saved messages, a source, edit history, the map) and an attachment's preview
+    and any other (a form,
+    Settings, a step under way, a voice memo being recorded) keeps the screen, since it acts for the account and room it was
+    opened over; an answer then joins the call without opening its room. A Reply button for the
+    call's room shows the call's chat beside its stage. A
+    reply goes through the composer's own
+    `take_outgoing` and `Command::Send`, which sends into a thread that isn't open; blank text
+    sends nothing. A reply that launched the app waits for its account to be signed back in, and
+    one whose account isn't (failed, or signed out), or whose send fails, says "Not sent" with
+    its words, in the window and in a notification of its own (one per failure) on the message it answered, in the thread it went to,
+    which outlasts the window's notice and whose Reply box tries again. Windows
+    hands a toast's typed text only to the process that posted it, while it runs: answering one
+    left in the notification center after quitting would need a registered toast activator
+    (Rune's `serve_activations`, with the installer's `CustomActivator` and `LocalServer32`
+    keys), not set up yet. Reply, Reply in thread and Decline
+    leave the window where it is.
+  - Linux asks the server's capabilities once per connection: actions only where it lists
+    `actions`, the body escaped where it lists `body-markup`; every notification carries
+    `desktop-entry`, `category` (`im.received`, `call.incoming`) and `urgency` (critical for
+    calls). The sender's or caller's picture is fetched (`Purpose::NotificationPicture`, the
+    avatar thumbnail), the notification held for it at most 1.5 s, and sent cropped round as
+    `image-data`. Rune's notifier has no per-notification image, so macOS and Windows show none.
 - **Wants attention:** one rule (`wants_attention`) for sidebar, rail and account menu.
   - Unread messages or mentions, or only mentions for mentions-only and muted rooms; and any
     room marked unread, whatever its mode.
@@ -221,7 +278,11 @@ Date: 2026-11-22
 - **Close to tray:** the system tray icon (a menu-bar item on macOS) shows from the window's first
   appearance until the app quits, as Discord's does, whether the window is open, minimized or
   closed. Its menu (and, on Linux and Windows, a click) brings the window forward, restoring it
-  if minimized, or quits the app. It shows from `State::settle_tray`, the end of each turn,
+  if minimized, or quits the app. While the taskbar badge counts anything, the icon shows the
+  tray dot in its bottom-right corner (`tray::mark`, red, with a clear ring so it reads apart
+  from the icon; a template shape on macOS): the badge's count is passed on in
+  `Shell::show_badge`, and a tray shown again starts with it. Linux hosts are told the picture
+  changed (ksni's update, `NewIcon`); macOS and Windows set the new icon. It shows from `State::settle_tray`, the end of each turn,
   once the window is visible: `App::on_visibility` reports only changes after the first frame.
   By default, closing the main window leaves the engine and app state running with the icon;
   a tray lost while the window shows (a panel started late, or restarting) is let go and

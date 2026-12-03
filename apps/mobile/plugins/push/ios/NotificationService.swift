@@ -5,9 +5,15 @@
 // generic text when that fails or time runs out. While the app is in front the library leaves
 // the push alone, and the app keeps it from showing (its own sync notifies).
 //
+// A message from someone shows as a communication notification, with their picture (Intents),
+// and offers Reply (its category, registered by the app). A ring is handed to the app, which
+// rings with CallKit (modules/system-notifications: PushKit wakes it), and still shows.
+//
 // Copied into ios/BetterMatrixPush by plugins/withPush.js; never edit the copy.
 
+import CallKit
 import Foundation
+import Intents
 import Security
 import UserNotifications
 
@@ -22,7 +28,10 @@ final class NotificationService: UNNotificationServiceExtension {
     withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void
   ) {
     self.contentHandler = contentHandler
-    fallback = request.content
+    // The push's own generic text, marked so the app's full notification of its event, once
+    // read, replaces it without alerting again (`alreadyUp` in notificationRules.ts).
+    let generic = Self.provisional(request.content)
+    fallback = generic
     guard
       let content = request.content.mutableCopy() as? UNMutableNotificationContent,
       let dataDir = PushEnvironment.dataDirectory,
@@ -31,17 +40,59 @@ final class NotificationService: UNNotificationServiceExtension {
       let payload = try? JSONSerialization.data(withJSONObject: userInfo),
       let json = String(data: payload, encoding: .utf8)
     else {
-      deliver(request.content)
+      deliver(generic)
       return
     }
     DispatchQueue.global(qos: .userInitiated).async {
-      if let shown = PushBridge.fetch(payload: json, dataDir: dataDir) {
-        content.title = shown.title
-        content.body = shown.body
-        content.threadIdentifier = shown.thread
+      guard let shown = PushBridge.fetch(payload: json, dataDir: dataDir) else {
+        self.deliver(generic)
+        return
       }
-      self.deliver(content)
+      // Read, but not its event (no key yet): generic too, and replaced the same way.
+      if shown.provisional == true { Self.addData(content, key: "provisional", value: "1") }
+      content.title = shown.title
+      content.body = shown.body
+      content.threadIdentifier = shown.thread
+      if let category = shown.category, !category.isEmpty { content.categoryIdentifier = category }
+      if let threadRoot = shown.threadRoot { Self.addData(content, key: "thread_root", value: threadRoot) }
+      guard let call = shown.call else {
+        self.deliver(Communication.content(content, shown: shown))
+        return
+      }
+      // Not a message: a call donates no message to Siri (CallKit reports the call itself).
+      let finished: UNNotificationContent = content
+      Ringing.handOver(call, picture: shown.sender?.picture) { handedOver in
+        // CallKit rings; the notification stays for the record, quietly: no sound, and no
+        // banner beside the call screen (passive, straight to the Notification Center).
+        if handedOver, let quiet = finished.mutableCopy() as? UNMutableNotificationContent {
+          quiet.sound = nil
+          quiet.interruptionLevel = .passive
+          self.deliver(quiet)
+        } else {
+          self.deliver(finished)
+        }
+      }
     }
+  }
+
+  /// `content` marked `provisional` in its data.
+  private static func provisional(_ content: UNNotificationContent) -> UNNotificationContent {
+    guard let marked = content.mutableCopy() as? UNMutableNotificationContent else { return content }
+    addData(marked, key: "provisional", value: "1")
+    return marked
+  }
+
+  /// Adds `key` to the notification's data: expo-notifications reads a push's data from
+  /// `userInfo["body"]` (where Expo's push service nests the gateway's), else from `userInfo`.
+  private static func addData(_ content: UNMutableNotificationContent, key: String, value: String) {
+    var userInfo = content.userInfo
+    if var body = userInfo["body"] as? [String: Any] {
+      body[key] = value
+      userInfo["body"] = body
+    } else {
+      userInfo[key] = value
+    }
+    content.userInfo = userInfo
   }
 
   override func serviceExtensionTimeWillExpire() {
@@ -75,16 +126,127 @@ enum PushEnvironment {
   }
 }
 
-/// What the library said to show.
+/// What the library said to show (`matrix_ffi::push::Shown`; snake_case keys).
 struct Shown: Decodable {
   let title: String
   let body: String
   let thread: String
+  /// The category whose actions it offers; empty or missing for none.
+  let category: String?
+  /// The thread the message is in, for a reply from the notification to join it.
+  let threadRoot: String?
+  /// Who sent it: shown as a communication notification with their picture.
+  let sender: ShownSender?
+  /// The conversation's name in a group; nil in a one-to-one chat.
+  let group: String?
+  /// The text without the sender's name before it, for a communication notification (which
+  /// names the sender itself).
+  let senderBody: String?
+  /// A call that rings: handed to the app for CallKit.
+  let call: PushCall?
+  /// The generic text for an event the library couldn't read.
+  let provisional: Bool?
+}
+
+/// `matrix_ffi::push::ShownSender`.
+struct ShownSender: Decodable {
+  let id: String
+  let name: String
+  /// Their picture, copied to a file in the App Group container.
+  let picture: String?
+}
+
+/// `matrix_core::PushCall` (the caller's avatar isn't needed: `ShownSender.picture` has it).
+struct PushCall: Decodable {
+  struct Caller: Decodable {
+    let id: String
+    let name: String
+  }
+
+  let account: String
+  let roomId: String
+  let roomName: String
+  let eventId: String
+  let caller: Caller
+  let video: Bool
+  let untilMs: Double
+  let callId: String?
 }
 
 /// The library's answer (`matrix_ffi::push::NativePush`).
 private struct NativePush: Decodable {
   let shown: Shown?
+}
+
+/// A message from someone as a communication notification: their name and picture, the
+/// conversation (and its name in a group) as Messages shows them.
+enum Communication {
+  /// `content` updated from a donated incoming `INSendMessageIntent`; `content` itself when
+  /// there is no sender or the update fails (no entitlement, say).
+  static func content(_ content: UNMutableNotificationContent, shown: Shown) -> UNNotificationContent {
+    guard let sender = shown.sender else { return content }
+    // The system names the sender itself; the plain content keeps "Grace: …" in case the
+    // update fails.
+    let communication = (content.mutableCopy() as? UNMutableNotificationContent) ?? content
+    if let senderBody = shown.senderBody { communication.body = senderBody }
+    let image = sender.picture
+      .flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }
+      .map { INImage(imageData: $0) }
+    let from = INPerson(
+      personHandle: INPersonHandle(value: sender.id, type: .unknown),
+      nameComponents: nil,
+      displayName: sender.name,
+      image: image,
+      contactIdentifier: nil,
+      customIdentifier: sender.id
+    )
+    // The account the push is for: `thread` is `account|room`.
+    let account = shown.thread.split(separator: "|", maxSplits: 1).first.map(String.init)
+    let me = INPerson(
+      personHandle: INPersonHandle(value: account, type: .unknown),
+      nameComponents: nil,
+      displayName: nil,
+      image: nil,
+      contactIdentifier: nil,
+      customIdentifier: account,
+      isMe: true
+    )
+    // More than one recipient makes it a group, titled with its name.
+    let intent = INSendMessageIntent(
+      recipients: shown.group == nil ? [me] : [me, from],
+      outgoingMessageType: .outgoingMessageText,
+      content: communication.body,
+      speakableGroupName: shown.group.map { INSpeakableString(spokenPhrase: $0) },
+      conversationIdentifier: shown.thread,
+      serviceName: nil,
+      sender: from,
+      attachments: nil
+    )
+    if let image { intent.setImage(image, forParameterNamed: \.sender) }
+    let interaction = INInteraction(intent: intent, response: nil)
+    interaction.direction = .incoming
+    interaction.donate(completion: nil)
+    return (try? communication.updating(from: intent)) ?? content
+  }
+}
+
+/// Hands a ring to the app, which rings with CallKit: iOS wakes or launches it through PushKit
+/// (modules/system-notifications, `SystemNotificationsAppDelegate`) with this payload.
+enum Ringing {
+  static func handOver(_ call: PushCall, picture: String?, done: @escaping (Bool) -> Void) {
+    var payload: [AnyHashable: Any] = [
+      "id": "\(call.account)|\(call.roomId)",
+      "account": call.account,
+      "roomId": call.roomId,
+      "callerId": call.caller.id,
+      "callerName": call.caller.name,
+      "video": call.video,
+      "untilMs": call.untilMs,
+    ]
+    if let callId = call.callId { payload["callId"] = callId }
+    if let picture { payload["picture"] = picture }
+    CXProvider.reportNewIncomingVoIPPushPayload(payload) { error in done(error == nil) }
+  }
 }
 
 /// Calls the engine's library.
@@ -117,7 +279,9 @@ enum PushBridge {
     guard let answer = bm_push_fetch(payload, dataDir, secrets) else { return nil }
     defer { bm_push_free(answer) }
     let data = Data(String(cString: answer).utf8)
-    return (try? JSONDecoder().decode(NativePush.self, from: data))?.shown
+    let decoder = JSONDecoder()
+    decoder.keyDecodingStrategy = .convertFromSnakeCase
+    return (try? decoder.decode(NativePush.self, from: data))?.shown
   }
 }
 

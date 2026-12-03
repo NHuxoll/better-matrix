@@ -323,6 +323,7 @@ export function answer(
         },
       ];
     case 'HangUp':
+    case 'HangUpIn':
       return [];
     case 'SetStatus':
       return [{ type: 'Status', data: command.data }];

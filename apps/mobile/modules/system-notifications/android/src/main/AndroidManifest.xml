@@ -1,0 +1,27 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+  <uses-permission android:name="android.permission.VIBRATE" />
+  <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+  <application>
+    <!-- A ring over the lock screen: the caller and the buttons, nothing of the app. -->
+    <activity
+      android:name="chat.bettermatrix.systemnotifications.RingActivity"
+      android:exported="false"
+      android:excludeFromRecents="true"
+      android:launchMode="singleInstance"
+      android:showWhenLocked="true"
+      android:taskAffinity="chat.bettermatrix.ring"
+      android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+      android:turnScreenOn="true" />
+    <!-- Reply and Decline from a notification: no screen comes up. -->
+    <receiver
+      android:name="chat.bettermatrix.systemnotifications.NotificationActionReceiver"
+      android:exported="false" />
+    <!-- Runs the action's JavaScript (`BetterMatrixNotificationAction`), the app running or not. -->
+    <service
+      android:name="chat.bettermatrix.systemnotifications.NotificationActionTaskService"
+      android:exported="false" />
+  </application>
+</manifest>

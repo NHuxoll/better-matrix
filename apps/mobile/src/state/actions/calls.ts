@@ -36,17 +36,30 @@ export interface CallAccess {
   ask(video: boolean): Promise<CallPermissions>;
 }
 
-const callAccess: CallAccess = {
+export const callAccess: CallAccess = {
   prepare: prepareCallMedia,
   known: knownPermissions,
   ask: askCallPermissions,
 };
 
+/**
+ * Sends a call command; a failure shows as the desktop's "The call failed: …". Resolves whether
+ * the engine took it.
+ */
+function attempt(store: Store, command: Command): Promise<boolean> {
+  return store.run(command).then(
+    () => true,
+    (error: CommandFailed) => {
+      if (!error.cancelled) notice(store, t('call.failed', { error: error.message }));
+
+      return false;
+    },
+  );
+}
+
 /** Sends a call command; a failure shows as the desktop's "The call failed: …". */
 function dispatch(store: Store, command: Command): Promise<void> {
-  return store.run(command).catch((error: CommandFailed) => {
-    if (!error.cancelled) notice(store, t('call.failed', { error: error.message }));
-  });
+  return attempt(store, command).then(() => undefined);
 }
 
 function notice(store: Store, message: string): void {
@@ -70,19 +83,19 @@ function decide(store: Store, video: boolean, allowed: CallPermissions): { video
  * Gets the native media ready and the microphone (and camera for `video`) allowed, then runs
  * `go`; at once when nothing has to be asked, so the command goes out without a wait.
  */
-function whenReady(
+function whenReady<T>(
   store: Store,
   video: boolean,
-  go: (video: boolean) => Promise<void>,
-  refused: (() => Promise<void>) | undefined,
+  go: (video: boolean) => Promise<T>,
+  refused: () => Promise<T>,
   access: CallAccess,
-): Promise<void> {
+): Promise<T> {
   access.prepare();
 
   const proceed = (allowed: CallPermissions) => {
     const decided = decide(store, video, allowed);
 
-    return decided ? go(decided.video) : (refused?.() ?? Promise.resolve());
+    return decided ? go(decided.video) : refused();
   };
 
   const known = access.known(video);
@@ -103,7 +116,7 @@ export function startCall(
     video,
     (withVideo) =>
       dispatch(store, { type: 'StartCall', data: { account, room_id: roomId, video: withVideo } }),
-    undefined,
+    () => Promise.resolve(),
     access,
   );
 }
@@ -121,22 +134,28 @@ function withoutRing(account: AccountId, roomId: string) {
   });
 }
 
-/** Answers the call ringing in a room; its card goes at once. Without the microphone, declines. */
+/**
+ * Answers the call ringing in a room; its card goes at once. Without the microphone, declines.
+ * Resolves whether the engine took the answer.
+ */
 export function answerCall(
   store: Store,
   account: AccountId,
   roomId: string,
   video: boolean,
   access: CallAccess = callAccess,
-): Promise<void> {
+): Promise<boolean> {
   store.update(withoutRing(account, roomId));
 
   return whenReady(
     store,
     video,
     (withVideo) =>
-      dispatch(store, { type: 'AnswerCall', data: { account, room_id: roomId, video: withVideo } }),
-    () => dispatch(store, { type: 'DeclineCall', data: { account, room_id: roomId } }),
+      attempt(store, { type: 'AnswerCall', data: { account, room_id: roomId, video: withVideo } }),
+    () =>
+      dispatch(store, { type: 'DeclineCall', data: { account, room_id: roomId } }).then(
+        () => false,
+      ),
     access,
   );
 }
@@ -150,6 +169,11 @@ export function declineCall(store: Store, account: AccountId, roomId: string): P
 
 export function hangUp(store: Store): Promise<void> {
   return dispatch(store, { type: 'HangUp' });
+}
+
+/** Leaves the call under way if it is the one in this room; a newer call elsewhere stays. */
+export function hangUpIn(store: Store, account: AccountId, roomId: string): Promise<void> {
+  return dispatch(store, { type: 'HangUpIn', data: { account, room_id: roomId } });
 }
 
 /** Mutes or unmutes the user in the call under way. */

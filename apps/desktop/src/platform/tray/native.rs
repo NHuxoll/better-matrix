@@ -11,19 +11,19 @@ const QUIT: &str = "better-matrix.tray.quit";
 pub struct Tray {
     // The native tray and its menu belong to Rune's UI thread on both platforms.
     _icon: tray_icon::TrayIcon,
+    /// Whether the icon shows its attention dot.
+    attention: std::cell::Cell<bool>,
     #[cfg(target_os = "windows")]
     registration: Registration,
 }
 
 impl Tray {
-    pub fn show(app: AppHandle<State>) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn show(app: AppHandle<State>, attention: bool) -> Result<Self, Box<dyn std::error::Error>> {
         let menu = Menu::with_items(&[
             &MenuItem::with_id(OPEN, t!("tray.open"), true, None),
             &MenuItem::with_id(QUIT, t!("tray.quit"), true, None),
         ])?;
-        let icon = icon()?;
-        let (width, height) = icon.dimensions();
-        let icon = tray_icon::Icon::from_rgba(icon.into_raw(), width, height)?;
+        let icon = native_icon(attention)?;
         let builder = TrayIconBuilder::new().with_tooltip(TITLE).with_menu(Box::new(menu));
         #[cfg(target_os = "macos")]
         let builder = builder.with_icon_templated(icon);
@@ -49,15 +49,40 @@ impl Tray {
         })));
         Ok(Self {
             _icon: icon,
+            attention: std::cell::Cell::new(attention),
             #[cfg(target_os = "windows")]
             registration,
         })
+    }
+
+    /// Shows the attention dot, or takes it away.
+    pub fn set_attention(&self, attention: bool) {
+        if self.attention.get() == attention {
+            return;
+        }
+        let Ok(icon) = native_icon(attention) else { return };
+        #[cfg(target_os = "macos")]
+        let shown = self._icon.set_icon_templated(Some(icon));
+        #[cfg(target_os = "windows")]
+        let shown = self._icon.set_icon(Some(icon));
+        // Kept only once shown: one that failed (Explorer restarting) is tried again next time.
+        match shown {
+            Ok(()) => self.attention.set(attention),
+            Err(error) => eprintln!("better-matrix: could not change the system tray icon: {error}"),
+        }
     }
 
     #[cfg(target_os = "windows")]
     pub fn unavailable(&mut self) -> bool {
         self.registration.unavailable(&self._icon)
     }
+}
+
+/// The tray's picture as the native tray takes it.
+fn native_icon(attention: bool) -> Result<tray_icon::Icon, Box<dyn std::error::Error>> {
+    let icon = icon(attention)?;
+    let (width, height) = icon.dimensions();
+    Ok(tray_icon::Icon::from_rgba(icon.into_raw(), width, height)?)
 }
 
 #[cfg(target_os = "windows")]

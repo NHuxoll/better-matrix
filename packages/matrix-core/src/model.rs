@@ -318,8 +318,90 @@ pub struct Notification {
     pub event_id: String,
     /// Who sent it.
     pub sender_name: String,
-    /// A plain-text preview.
+    /// The sender's user ID.
+    #[cfg_attr(feature = "ffi", serde(default))]
+    pub sender_id: String,
+    /// The sender's picture, for the notification to show.
+    #[cfg_attr(feature = "ffi", serde(default))]
+    pub sender_avatar: Option<MediaRef>,
+    /// What was sent: the apps word media ("sent an image") rather than show a file's name.
+    #[cfg_attr(feature = "ffi", serde(default))]
+    pub kind: NotificationKind,
+    /// A plain-text preview: the text of a message, a poll's question, a media message's
+    /// caption; empty for media sent without one.
     pub body: String,
+    /// The root of the thread the message is in, if it is in one: a reply to it from the
+    /// notification joins that thread.
+    #[cfg_attr(feature = "ffi", serde(default))]
+    pub thread_root: Option<String>,
+    /// When it was sent (`origin_server_ts`), in milliseconds since the Unix epoch: a
+    /// conversation's notifications keep the order of their messages however late each is read.
+    #[cfg_attr(feature = "ffi", serde(default))]
+    pub sent_ms: u64,
+}
+
+/// What kind of message a [`Notification`] is about, for the apps to word it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(serde::Serialize, serde::Deserialize, ts_rs::TS))]
+pub enum NotificationKind {
+    /// Text, a notice, or anything else read as text: the body says it.
+    #[default]
+    Text,
+    /// An emote (`/me waves`): the body is the action, said after the sender's name.
+    Emote,
+    /// A picture.
+    Image,
+    /// A video clip.
+    Video,
+    /// An audio clip.
+    Audio,
+    /// A voice memo.
+    Voice,
+    /// Any other file.
+    File,
+    /// A sticker.
+    Sticker,
+    /// A place on a map.
+    Location,
+    /// A poll: the body is its question.
+    Poll,
+}
+
+impl NotificationKind {
+    /// The kind of a message with `content`, and what its notification's body says: the text,
+    /// a poll's question, or nothing for media (a file's name says little and may say too much).
+    ///
+    /// ```
+    /// use matrix_core::{MessageContent, NotificationKind};
+    /// let text = MessageContent::Text { body: "hi".into(), html: None };
+    /// assert_eq!(NotificationKind::of(&text), (NotificationKind::Text, "hi".to_owned()));
+    /// ```
+    pub fn of(content: &MessageContent) -> (Self, String) {
+        let kind = match content {
+            MessageContent::Emote { .. } => Self::Emote,
+            MessageContent::Attachment(attachment) if attachment.sticker => Self::Sticker,
+            MessageContent::Attachment(attachment) => match attachment.kind {
+                AttachmentKind::Image => Self::Image,
+                AttachmentKind::Video => Self::Video,
+                AttachmentKind::Audio if attachment.audio.as_ref().is_some_and(|audio| audio.voice) => Self::Voice,
+                AttachmentKind::Audio => Self::Audio,
+                AttachmentKind::File => Self::File,
+            },
+            MessageContent::Location(_) => Self::Location,
+            MessageContent::Poll(_) => Self::Poll,
+            _ => Self::Text,
+        };
+        let body = match kind {
+            Self::Text | Self::Emote | Self::Poll => content.plain().into_owned(),
+            _ => String::new(),
+        };
+        (kind, body)
+    }
+
+    /// Whether the body only adds to the kind (a caption) rather than saying it all.
+    pub fn is_media(self) -> bool {
+        !matches!(self, Self::Text | Self::Emote | Self::Poll)
+    }
 }
 
 /// Where an account's pushes for this device go: the app's push gateway, which hands them to
@@ -379,8 +461,43 @@ pub enum PushContent {
         /// The event.
         event_id: String,
     },
+    /// A call rings: the phone shows it as an incoming call until it stops ringing.
+    Call(PushCall),
     /// Nothing to show: the event is gone, redacted, or the push rules say it doesn't notify.
     Nothing,
+}
+
+/// A call a push says rings: a MatrixRTC ring, or a one-to-one invite.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(serde::Serialize, serde::Deserialize, ts_rs::TS))]
+pub struct PushCall {
+    /// The account it rings for.
+    pub account: AccountId,
+    /// Its room.
+    pub room_id: String,
+    /// The room's display name.
+    pub room_name: String,
+    /// The event that rang.
+    pub event_id: String,
+    /// Who calls.
+    pub caller: Person,
+    /// Whether they started it with video.
+    pub video: bool,
+    /// When it stops ringing, in milliseconds since the epoch.
+    pub until_ms: u64,
+    /// A one-to-one invite's call ID, which declining answers; `None` for a MatrixRTC ring.
+    pub call_id: Option<String>,
+}
+
+/// A push fetched without the engine ([`push::fetch_without_engine`](crate::push)): what to
+/// show, and the sender's or caller's picture copied to a file for the system to draw.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(serde::Serialize, serde::Deserialize, ts_rs::TS))]
+pub struct FetchedPush {
+    /// What the push is about.
+    pub content: PushContent,
+    /// A small square copy of the sender's picture (a PNG or JPEG file), when they have one.
+    pub picture: Option<String>,
 }
 
 /// What one push names: whose it is, and the event that notified.

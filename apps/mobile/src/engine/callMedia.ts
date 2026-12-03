@@ -5,6 +5,7 @@
 import { useSyncExternalStore } from 'react';
 
 import { CallMedia } from '../../modules/call-media';
+import type { Store } from '../state/store';
 
 /** What the user allowed for a call. */
 export interface CallPermissions {
@@ -82,6 +83,31 @@ export function setCallAudio(active: boolean, video: boolean): void {
   CallMedia?.setAudioActive(active);
 
   if (active) setSpeaker(video);
+}
+
+/**
+ * Follows the store's call with the phone's call audio (`set`), with a screen up or not: a call
+ * answered on CallKit with no screen still starts on the loudspeaker when it is a video call.
+ * Only a call starting or ending changes the route, not its camera.
+ */
+export function installCallAudio(
+  store: Pick<Store, 'getState' | 'subscribe'>,
+  set: (active: boolean, video: boolean) => void = setCallAudio,
+): () => void {
+  let inCall: boolean | null = null;
+
+  const follow = () => {
+    const current = store.getState().call.current;
+    const now = current !== null;
+
+    if (now === inCall) return;
+    inCall = now;
+    set(now, current?.video ?? false);
+  };
+
+  follow();
+
+  return store.subscribe(follow);
 }
 
 /** Plays the call on the loudspeaker (`true`) or the earpiece. */

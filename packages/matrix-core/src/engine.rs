@@ -126,6 +126,10 @@ pub enum Command {
     /// keeping its data here; signing in as it again with `resume` carries on from it.
     /// [`Event::AccountRemoved`] follows.
     Suspend(AccountId),
+    /// Carry out a notification's action as `act_on_push` does without the engine: a reply goes
+    /// straight out under its own transaction ID, so one handed over twice (Android redelivering
+    /// it after the app died) is sent once.
+    ActOnPush(crate::push::PushAction),
     /// Send a message into a timeline: the room, or a thread (the reply joins the thread).
     Send {
         /// The sending account.
@@ -1077,6 +1081,14 @@ pub enum Command {
     },
     /// Leave the call under way.
     HangUp,
+    /// Leave the call under way if it is the one in this room: a call screen's End, which
+    /// leaves a newer call elsewhere alone.
+    HangUpIn {
+        /// Whose.
+        account: AccountId,
+        /// Where the call is.
+        room_id: String,
+    },
     /// Turn the user's microphone, camera or screen sharing on or off in the call under way.
     SetCallMedia(crate::calls::MediaToggle),
     /// Send a video of the call to `sink`, from now on.
@@ -2234,7 +2246,7 @@ const RECEIPTS_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The longest a ring rings, whatever its event says.
 #[cfg(feature = "native-media")]
-const RING_CAP: u64 = 2 * 60 * 1000;
+const RING_CAP: u64 = crate::calls::RING_CAP;
 
 /// A call ringing for the user, until it is answered, declined or lapses.
 #[derive(Clone, Debug)]
@@ -2518,12 +2530,18 @@ impl State {
         Some(ring)
     }
 
+    /// Ends the call under way if it is in `account`'s `room_id`.
+    #[cfg(feature = "native-media")]
+    fn hang_up_in(&mut self, account: &AccountId, room_id: &str) {
+        if self.call.as_ref().is_some_and(|call| call.is_in(account, room_id)) {
+            self.hang_up();
+        }
+    }
+
     /// The user is leaving (or is out of) a room: its call ends and its ring stops.
     #[cfg(feature = "native-media")]
     fn leave_calls_in(&mut self, account: &AccountId, room_id: &str) {
-        if self.call.as_ref().is_some_and(|call| call.account == *account && call.room_id == room_id) {
-            self.hang_up();
-        }
+        self.hang_up_in(account, room_id);
         self.end_ring(account, room_id);
     }
 
@@ -2898,6 +2916,12 @@ impl State {
                 return;
             }
             #[cfg(feature = "native-media")]
+            Command::HangUpIn { account, room_id } => {
+                self.hang_up_in(&account, &room_id);
+                self.sink.emit(Event::Finished { request, result: Ok(()) });
+                return;
+            }
+            #[cfg(feature = "native-media")]
             Command::SetCallMedia(toggle) => {
                 let result = match self.live_call() {
                     Some(call) => {
@@ -2948,6 +2972,7 @@ impl State {
             | Command::AnswerCall { .. }
             | Command::DeclineCall { .. }
             | Command::HangUp
+            | Command::HangUpIn { .. }
             | Command::SetCallMedia(_)
             | Command::WatchVideo { .. }
             | Command::ListCallDevices
@@ -3190,6 +3215,19 @@ impl State {
                         &event_id,
                     )?);
                     timeline?.redact(&item, None).await?;
+                    Ok(Outcome::Done)
+                })
+            }
+            Command::ActOnPush(action) => {
+                let account = self.account(action.account());
+                Box::pin(async move {
+                    crate::push::act_once_known(
+                        account?.client(),
+                        &action,
+                        crate::push::ROOM_WAIT,
+                        crate::push::SEND_WAIT,
+                    )
+                    .await?;
                     Ok(Outcome::Done)
                 })
             }
@@ -4104,7 +4142,8 @@ impl State {
                         Err(_) if key.thread.is_none() && reply_to.is_none() => {
                             account.send(&key.room_id, &message).await?;
                         }
-                        Err(error) => return Err(error),
+                        // A closed thread or a reply (from a notification): related by hand.
+                        Err(_) => account.send_related(&key, reply_to.as_deref(), &message).await?,
                     }
                     drop(sending);
                     if let Some(usage) = usage {
@@ -5714,29 +5753,6 @@ async fn typing_people(room: &matrix_sdk::Room, users: Vec<matrix_sdk::ruma::Own
     people
 }
 
-/// `content` in `thread` and answering `reply_to`, as the SDK relates the room messages it
-/// sends: it relates no other kind (stickers, polls) itself. In a thread without a reply,
-/// `latest` (the thread's latest message) is what clients without threads see it answer.
-fn related(
-    content: matrix_sdk::ruma::events::AnyMessageLikeEventContent,
-    thread: Option<&str>,
-    reply_to: Option<&str>,
-    latest: Option<&str>,
-) -> Result<matrix_sdk::ruma::events::AnyMessageLikeEventContent, Error> {
-    use matrix_sdk::ruma::events::{AnyMessageLikeEventContent, EventContentFromType, MessageLikeEventContent};
-    if thread.is_none() && reply_to.is_none() {
-        return Ok(content);
-    }
-    let event_type = content.event_type().to_string();
-    let mut json = serde_json::to_value(&content).map_err(|e| Error::Storage(e.into()))?;
-    crate::scheduled::relate(&mut json, thread, reply_to);
-    if let (Some(_), None, Some(latest)) = (thread, reply_to, latest) {
-        json["m.relates_to"]["m.in_reply_to"]["event_id"] = latest.into();
-    }
-    let raw = serde_json::value::to_raw_value(&json).map_err(|e| Error::Storage(e.into()))?;
-    AnyMessageLikeEventContent::from_parts(&event_type, &raw).map_err(|e| Error::Storage(e.into()))
-}
-
 /// Sends through an open timeline: as a reply when `reply_to` is set, into the thread when the
 /// timeline is `thread`'s.
 async fn send_in(
@@ -5766,7 +5782,9 @@ async fn send_in(
                     (Some(_), None) => timeline.latest_event_id().await.map(|id| id.to_string()),
                     _ => None,
                 };
-                timeline.send(related(content, thread, reply_to.as_deref(), latest.as_deref())?).await?;
+                timeline
+                    .send(crate::outgoing::related(content, thread, reply_to.as_deref(), latest.as_deref())?)
+                    .await?;
             }
         }
         Outgoing::Text { .. } | Outgoing::Emote { .. } | Outgoing::Location { .. } | Outgoing::Gif(_) => {}
@@ -5935,7 +5953,8 @@ mod tests {
             mimetype: Some("image/png".into()),
         };
         let content = crate::outgoing::event(&Outgoing::Sticker(image)).expect("content").expect("a sticker");
-        serde_json::to_value(related(content, thread, reply_to, Some("$latest")).expect("related")).expect("json")
+        serde_json::to_value(crate::outgoing::related(content, thread, reply_to, Some("$latest")).expect("related"))
+            .expect("json")
     }
 
     #[test]

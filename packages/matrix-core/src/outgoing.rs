@@ -86,6 +86,29 @@ fn sticker(image: &PackImage) -> Result<matrix_sdk::ruma::events::sticker::Stick
     Ok(matrix_sdk::ruma::events::sticker::StickerEventContent::new(image.body.clone(), info, url))
 }
 
+/// `content` in `thread` and answering `reply_to`, as the SDK relates the room messages it
+/// sends: it relates no other kind (stickers, polls) itself. In a thread without a reply,
+/// `latest` (the thread's latest message) is what clients without threads see it answer.
+pub(crate) fn related(
+    content: matrix_sdk::ruma::events::AnyMessageLikeEventContent,
+    thread: Option<&str>,
+    reply_to: Option<&str>,
+    latest: Option<&str>,
+) -> Result<matrix_sdk::ruma::events::AnyMessageLikeEventContent, Error> {
+    use matrix_sdk::ruma::events::{AnyMessageLikeEventContent, EventContentFromType, MessageLikeEventContent};
+    if thread.is_none() && reply_to.is_none() {
+        return Ok(content);
+    }
+    let event_type = content.event_type().to_string();
+    let mut json = serde_json::to_value(&content).map_err(|e| Error::Storage(e.into()))?;
+    crate::scheduled::relate(&mut json, thread, reply_to);
+    if let (Some(_), None, Some(latest)) = (thread, reply_to, latest) {
+        json["m.relates_to"]["m.in_reply_to"]["event_id"] = latest.into();
+    }
+    let raw = serde_json::value::to_raw_value(&json).map_err(|e| Error::Storage(e.into()))?;
+    AnyMessageLikeEventContent::from_parts(&event_type, &raw).map_err(|e| Error::Storage(e.into()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
