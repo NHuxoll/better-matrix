@@ -78,13 +78,13 @@ pub use engine::{
     StoreSharing,
 };
 pub use model::{
-    AccountId, AccountSummary, Attachment, AttachmentKind, AudioDetails, CallCard, EditVersion, EntryKind, FoundGif,
-    GifPage, HiddenEvent, HistoryVisibility, ImagePack, Invitation, LiveDuration, Location, LoginMethods, MediaRef,
-    MediaSize, Mentions, Message, MessageContent, NewPackImage, NewPackImageSource, Notification, NotificationMode,
-    Outgoing, PackEdit, PackImage, PackImageChange, PackPlace, Password, Person, Place, Poll, PollAnswer, PublicRoom,
-    PushContent, PushTarget, Pusher, Quote, Reaction, ReadReceipt, RoomChange, RoomEvent, RoomKind, RoomList,
-    RoomPriority, RoomSummary, ScheduledAction, ScheduledMessage, SignInMethod, SpaceSummary, Successor, ThreadSummary,
-    TimelineDiff, TimelineEntry, TimelineKey, Upload,
+    AccountId, AccountSummary, Attachment, AttachmentKind, AudioDetails, CallCard, EditVersion, EntryKind, FetchedPush,
+    FoundGif, GifPage, HiddenEvent, HistoryVisibility, ImagePack, Invitation, LiveDuration, Location, LoginMethods,
+    MediaRef, MediaSize, Mentions, Message, MessageContent, NewPackImage, NewPackImageSource, Notification,
+    NotificationKind, NotificationMode, Outgoing, PackEdit, PackImage, PackImageChange, PackPlace, Password, Person,
+    Place, Poll, PollAnswer, PublicRoom, PushCall, PushContent, PushTarget, Pusher, Quote, Reaction, ReadReceipt,
+    RoomChange, RoomEvent, RoomKind, RoomList, RoomPriority, RoomSummary, ScheduledAction, ScheduledMessage,
+    SignInMethod, SpaceSummary, Successor, ThreadSummary, TimelineDiff, TimelineEntry, TimelineKey, Upload,
 };
 
 /// How many messages a timeline page holds: what a room shows when it opens, and what each

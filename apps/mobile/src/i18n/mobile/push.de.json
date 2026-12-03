@@ -7,5 +7,6 @@
   "mobile.push.account_hint": "Ausschalten, um die Mitteilungen dieses Kontos nur auf diesem Gerät zu stoppen.",
   "mobile.push.unavailable": "Push ist in diesem Build nicht eingerichtet, daher kommen Mitteilungen nur, solange die App läuft.",
   "mobile.push.denied": "Mitteilungen für Better Matrix sind in den Systemeinstellungen ausgeschaltet.",
-  "mobile.push.failed": "Mitteilungen für {{account}} konnten nicht eingeschaltet werden: {{error}}"
+  "mobile.push.failed": "Mitteilungen für {{account}} konnten nicht eingeschaltet werden: {{error}}",
+  "mobile.push.ring_off_hint_ios": "Die App bleibt still. Ein Anruf auf dem Sperrbildschirm klingelt trotzdem, wie Klingelschalter und Fokus deines iPhones es vorgeben."
 }

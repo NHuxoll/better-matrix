@@ -101,6 +101,11 @@ impl CallHandle {
         let _ = self.controls.send(control);
     }
 
+    /// Whether it is the call in `account`'s `room_id`.
+    pub fn is_in(&self, account: &AccountId, room_id: &str) -> bool {
+        self.account == *account && self.room_id == room_id
+    }
+
     /// Whether the call has ended.
     pub fn is_over(&self) -> bool {
         self.task.is_finished()
@@ -901,6 +906,22 @@ mod tests {
             caller: "@them:x".into(),
             candidates: Vec::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn a_call_should_be_in_its_own_room_only() {
+        let (controls, _) = tokio::sync::mpsc::unbounded_channel();
+        let account = AccountId::new("@me:x");
+        let call = CallHandle {
+            account: account.clone(),
+            room_id: "!r".into(),
+            call_id: "c".into(),
+            controls,
+            task: tokio::spawn(async {}),
+        };
+        assert!(call.is_in(&account, "!r"));
+        assert!(!call.is_in(&account, "!other"));
+        assert!(!call.is_in(&AccountId::new("@else:x"), "!r"));
     }
 
     #[tokio::test]

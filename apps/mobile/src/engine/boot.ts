@@ -7,6 +7,7 @@ import { Directory, Paths } from 'expo-file-system';
 import { setLanguage } from '../i18n';
 import { installAccountEffects } from '../state/actions/accounts';
 import { Store } from '../state/store';
+import { installCallAudio } from './callMedia';
 import { CLIENT_NAME, CLIENT_URI, OAUTH_REDIRECT } from './identity';
 import { installNotifications } from './notifications';
 import { installGiphyKey } from './giphyKey';
@@ -36,11 +37,8 @@ export function boot(): Store {
   );
 
   const store = new Store(engine, settings);
-  installNotifications(store);
-  installAccountEffects(store);
-  installPush(store, data);
-  installGiphyKey(store);
   let saved = settings;
+  // First, so the catalog is in the new language when the listeners below re-label with it.
   store.subscribe(() => {
     const next = store.getState().settings;
 
@@ -50,6 +48,12 @@ export function boot(): Store {
     saved = next;
     saveSettings(next);
   });
+  installNotifications(store);
+  // The phone's call audio, a screen up or not (a call answered on CallKit with none).
+  installCallAudio(store);
+  installAccountEffects(store);
+  installPush(store, data);
+  installGiphyKey(store);
 
   return store;
 }

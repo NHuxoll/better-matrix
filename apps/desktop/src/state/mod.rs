@@ -32,6 +32,8 @@ mod media;
 mod message_actions;
 mod navigation;
 mod newest;
+mod notifications;
+use notifications::ToastReply;
 mod pack_manager;
 mod packs;
 mod panes;
@@ -126,7 +128,7 @@ pub use updates::Update;
 pub use widgets::{PromptKey, VideoOption, WidgetPermissions, WidgetPrompt};
 
 use crate::i18n::{Language, t, tf};
-use crate::platform::{Shell, Toast};
+use crate::platform::Shell;
 
 /// What the link ids a spoiler's words carry start with ([`State::open_link`] reveals them).
 pub const SPOILER_LINK: &str = "better-matrix:spoiler/";
@@ -779,6 +781,8 @@ enum Purpose {
     Discover,
     SignIn,
     Send,
+    /// A reply typed into a notification, whose failure gives its words back.
+    ToastReply(Box<ToastReply>),
     /// Editing one of the user's messages: what was sent, back in the field if it fails.
     Edit(Box<composer::Edit>),
     /// Deleting one of the user's messages.
@@ -822,6 +826,8 @@ enum Purpose {
         dimensions: Option<(u32, u32)>,
     },
     NotificationMode,
+    /// The sender's or caller's picture for a system notification held until it comes.
+    NotificationPicture,
     /// Marking a room unread or read, or moving it among the favourites or low priority rooms:
     /// failing, that change is taken back.
     RoomMark {
@@ -1021,6 +1027,11 @@ pub struct State {
     pub profile: ProfileForm,
     /// Saved accounts still being signed back in at launch.
     pub restoring: Vec<AccountId>,
+    /// Replies typed into a notification before their account was signed back in (the reply
+    /// launched the app): sent once it is, or said not sent with their words if it isn't.
+    pub(super) waiting_replies: Vec<ToastReply>,
+    /// Whether the engine said which saved accounts it is signing back in (`Event::Restoring`).
+    pub(super) restoring_known: bool,
     /// The attachment shown full size over the window, if any.
     pub preview: Option<Preview>,
     /// The top bar's search.
@@ -1159,6 +1170,10 @@ pub struct State {
     pub call: Option<Call>,
     /// Calls ringing for the user, oldest first.
     pub rings: Vec<matrix_core::IncomingCall>,
+    /// System notifications waiting a moment for their sender's picture.
+    held_toasts: notifications::HeldToasts,
+    /// The messages each conversation's notification shows.
+    conversations: notifications::Conversations,
     /// The ring sounding while a call rings (unless the user silenced it).
     ring_sound: Option<crate::platform::sound::Ring>,
     /// The microphones, speakers and cameras there are, once listed.
@@ -1220,6 +1235,8 @@ impl State {
             thread_composer: Composer::default(),
             profile: ProfileForm::default(),
             restoring: Vec::new(),
+            waiting_replies: Vec::new(),
+            restoring_known: false,
             preview: None,
             search: PeopleSearch::default(),
             message_jump: None,
@@ -1286,6 +1303,8 @@ impl State {
             keyword_drafts: HashMap::new(),
             call: None,
             rings: Vec::new(),
+            held_toasts: notifications::HeldToasts::default(),
+            conversations: notifications::Conversations::default(),
             ring_sound: None,
             call_devices: None,
             name_format_draft: NameFormatDraft::of(&settings.custom_names),
@@ -1480,12 +1499,15 @@ impl State {
                     self.nav.account = None;
                 }
                 self.restoring = accounts;
+                self.restoring_known = true;
+                self.fail_waiting_replies(|account, s| !s.restoring.contains(account));
             }
             // Every refused request reports the ended session again: only the first counts.
             Event::SessionEnded { account, .. } if matches!(&self.modal, Some(Modal::SessionEnded { account: shown, .. }) if *shown == account) =>
                 {}
             Event::SessionEnded { account, kept } => {
                 self.restoring.retain(|id| *id != account);
+                self.fail_waiting_replies(|waiting, _| *waiting == account);
                 // Signed out softly, the account stops but its data stays for signing in again;
                 // one suspended in an earlier run is already stopped.
                 if !kept {
@@ -1525,6 +1547,7 @@ impl State {
                 let again = self.accounts.get(&summary.id).is_some();
                 let id = summary.id.clone();
                 self.accounts.upsert(summary);
+                self.send_waiting_replies(&id);
                 if again {
                     self.open_timelines.retain(|(account, _)| *account != id);
                     self.sync_timeline();
@@ -1882,38 +1905,14 @@ impl State {
                     self.preview_loaded(visit, bytes);
                 }
                 Some(Purpose::CopyImage) => self.shell.copy_image(bytes),
+                Some(Purpose::NotificationPicture) => self.toast_picture_loaded(request, bytes),
                 Some(Purpose::Media { dimensions, .. }) => {
                     let dimensions = *dimensions;
                     self.media.loaded(media, bytes, dimensions);
                 }
                 _ => {}
             },
-            Event::Notification(notification) => {
-                let looking = self.window_focused
-                    && self.nav.account.as_ref() == Some(&notification.account)
-                    && self.active_room_id() == Some(notification.room_id.as_str());
-                if !looking {
-                    let sender = self.settings.person_name(&notification.sender_name);
-                    let conversation = if notification.one_to_one {
-                        sender.into_owned()
-                    } else {
-                        tf!("notify.message_in_room", sender = sender, room = notification.room_name)
-                    };
-                    let title = match self.accounts.get(&notification.account) {
-                        Some(account) if self.accounts.iter().nth(1).is_some() => {
-                            format!("{conversation} · {}", self.settings.person_name(&account.summary.display_name))
-                        }
-                        _ => conversation,
-                    };
-                    self.shell.notify(&Toast {
-                        id: notification.event_id,
-                        title,
-                        body: notification.body,
-                        account: notification.account.to_string(),
-                        room_id: notification.room_id,
-                    });
-                }
-            }
+            Event::Notification(notification) => self.notify_message(notification, tx),
             Event::AccountError { account, error } => {
                 // A saved account that couldn't be signed back in: the sign-in screen takes over.
                 self.restoring.retain(|id| *id != account);
@@ -1921,6 +1920,9 @@ impl State {
                     self.nav.account = self.accounts.iter().next().map(|data| data.summary.id.clone());
                 }
                 self.notice = Some(Notice::problem(tf!("notice.account", account = account, error = error)));
+                // Its replies won't go: their words, rather than the error, which the sign-in
+                // screen shows again.
+                self.fail_waiting_replies(|waiting, _| *waiting == account);
             }
             Event::CallUpdated(info) => {
                 self.call_updated(*info);
@@ -1964,24 +1966,14 @@ impl State {
             }
             Event::IncomingCall(ring) => {
                 if !self.window_focused {
-                    let kind = if ring.video { t!("call.incoming_video") } else { t!("call.incoming") };
-                    self.shell.notify(&Toast {
-                        id: format!("ring-{}-{}", ring.account, ring.room_id),
-                        title: ring.caller.name.clone(),
-                        body: kind.to_owned(),
-                        account: ring.account.to_string(),
-                        room_id: ring.room_id.clone(),
-                    });
+                    self.notify_ring(&ring, tx);
                 }
                 self.rings.retain(|known| !(known.account == ring.account && known.room_id == ring.room_id));
                 self.rings.push(*ring);
                 self.sound_ring();
                 self.request_avatars();
             }
-            Event::RingEnded { account, room_id } => {
-                self.rings.retain(|ring| !(ring.account == account && ring.room_id == room_id));
-                self.sound_ring();
-            }
+            Event::RingEnded { account, room_id } => self.end_ring(&account, &room_id),
             Event::CallDevices(devices) => self.call_devices = Some(devices),
             Event::Threads { account, room_id, threads } => self.accounts.set_threads(&account, room_id, threads),
             Event::PinnedMessages { account, room_id, messages } => {
@@ -2041,6 +2033,7 @@ impl State {
             Event::PlacesFound { request, places } => self.places_found(request, places),
         }
         self.settle_widget_prompts();
+        self.settle_conversations();
         self.remember_account();
         self.show_taskbar();
         if !location.is_current(self) {
@@ -2124,19 +2117,20 @@ impl State {
         self.dispatch(Command::StartCall { account, room_id, video }, Purpose::Call);
     }
 
-    /// Answers a ringing call and opens its room.
+    /// Answers a ringing call and opens its room, unless a dialog holds the screen
+    /// ([`State::free_to_navigate`]).
     pub fn answer_call(&mut self, account: &AccountId, room_id: &str, video: bool) {
-        self.rings.retain(|ring| !(ring.account == *account && ring.room_id == room_id));
-        self.sound_ring();
+        self.end_ring(account, room_id);
         self.show_taskbar();
-        self.open_room(account, room_id);
+        if self.free_to_navigate() {
+            self.open_room(account, room_id);
+        }
         let command = Command::AnswerCall { account: account.clone(), room_id: room_id.to_owned(), video };
         self.dispatch(command, Purpose::Call);
     }
 
     pub fn decline_call(&mut self, account: &AccountId, room_id: &str) {
-        self.rings.retain(|ring| !(ring.account == *account && ring.room_id == room_id));
-        self.sound_ring();
+        self.end_ring(account, room_id);
         self.show_taskbar();
         self.dispatch(Command::DeclineCall { account: account.clone(), room_id: room_id.to_owned() }, Purpose::Call);
     }
@@ -2228,6 +2222,10 @@ impl State {
         self.search.finished(request, result.is_err());
         self.receipts.finished(request, result.is_ok(), std::time::Instant::now());
         let Some(purpose) = self.pending.remove(&request) else { return };
+        // A picture that failed, or never came, lets its notification go without it.
+        if purpose == Purpose::NotificationPicture {
+            self.toast_picture_missing(request);
+        }
         let Err(error) = result else {
             match &purpose {
                 Purpose::Forward if matches!(self.modal, Some(Modal::Forward { sending: Some(waiting), .. }) if waiting == request) => {
@@ -2318,6 +2316,7 @@ impl State {
                 self.schedule_retry();
             }
             Purpose::Send => self.notice = Some(Notice::problem(tf!("notice.not_sent", error = error))),
+            Purpose::ToastReply(reply) => self.reply_not_sent(&reply),
             Purpose::Edit(edit) => {
                 self.notice = Some(Notice::problem(tf!("notice.not_changed", error = error)));
                 // It comes back as the user left it: now, or once its timeline and composer are
@@ -2328,6 +2327,8 @@ impl State {
             Purpose::MessageAction => self.notice = Some(Notice::problem(tf!("notice.message_action", error = error))),
             Purpose::Command => self.notice = Some(Notice::problem(tf!("notice.command", error = error))),
             Purpose::Packs | Purpose::ListScheduled => {}
+            // Its notification went without it.
+            Purpose::NotificationPicture => {}
             Purpose::PackEdit { account, added } => self.pack_edited(request, account, added, Some(error)),
             Purpose::GifSearch => self.picker.gifs.failed(request, error),
             Purpose::Position => self.position_failed(request, error),
@@ -2741,6 +2742,7 @@ impl State {
         for (account, key) in self.open_timelines.clone() {
             self.unmark(&account, &key.room_id);
             self.accounts.mark_read(&account, &key.room_id);
+            self.conversation_seen(&account, &key.room_id);
             let marker = self
                 .accounts
                 .get(&account)
@@ -2757,6 +2759,7 @@ impl State {
     /// scrolled near its top. True when it changed state.
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
         let mut changed = self.expire_notice(tx);
+        self.post_overdue_toasts(std::time::Instant::now(), tx);
         changed |= self.expire_locations(now_ms(), tx);
         #[cfg(target_os = "windows")]
         {
@@ -4495,6 +4498,7 @@ impl State {
         let Some(account) = self.nav.account.clone() else { return };
         self.unmark(&account, room_id);
         self.accounts.mark_read(&account, room_id);
+        self.conversation_seen(&account, room_id);
         let direct = self
             .accounts
             .get(&account)
@@ -4855,6 +4859,7 @@ impl State {
             )
         } else if before.unread > 0 || before.mentions > 0 {
             self.accounts.mark_read(&account, &room_id);
+            self.conversation_seen(&account, &room_id);
             // Reading to the latest message supersedes positions held back in the room, which
             // would otherwise follow it and move the marker back.
             self.receipts.supersede(&account, &room_id);
@@ -4866,6 +4871,7 @@ impl State {
             (Command::MarkRoomRead { account: account.clone(), room_id }, undo)
         } else {
             self.accounts.mark_read(&account, &room_id);
+            self.conversation_seen(&account, &room_id);
             (
                 Command::SetUnread { account: account.clone(), room_id, unread },
                 accounts::RoomUndo::Mark(before.marked_unread),

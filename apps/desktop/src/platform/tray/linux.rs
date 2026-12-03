@@ -2,6 +2,8 @@
 //! closed in case the user disables the extension or restarts their panel.
 
 use std::future::Future;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_channel::{Receiver, Sender};
@@ -31,26 +33,41 @@ enum Availability {
 pub struct Tray {
     // Dropped on reopen to stop the worker. The worker closes the channel if there is no tray.
     service: Sender<()>,
+    /// Whether the icon shows its attention dot, read when the host asks for the picture.
+    attention: Arc<AtomicBool>,
+    /// Tells the worker the picture changed, so the host asks again.
+    changed: Sender<()>,
 }
 
 impl Tray {
-    pub fn show(app: AppHandle<State>) -> std::io::Result<Self> {
+    pub fn show(app: AppHandle<State>, attention: bool) -> std::io::Result<Self> {
         let (stop, cancelled) = async_channel::bounded(1);
+        let (changed, changes) = async_channel::bounded(1);
+        let shown = Arc::new(AtomicBool::new(attention));
         let labels = (t!("tray.open"), t!("tray.quit"));
+        let item_attention = shown.clone();
         std::thread::Builder::new().name("system-tray".into()).spawn(move || {
-            if let Ok(pixels) = icon() {
-                let item = Item { app: app.clone(), labels, pixels };
-                block_on(register(item, &cancelled));
+            if let (Ok(pixels), Ok(marked)) = (icon(false), icon(true)) {
+                let item = Item { app: app.clone(), labels, pixels, marked, attention: item_attention };
+                block_on(register(item, &cancelled, &changes));
             }
             if cancelled.close() {
                 app.wake();
             }
         })?;
-        Ok(Self { service: stop })
+        Ok(Self { service: stop, attention: shown, changed })
     }
 
     pub fn unavailable(&self) -> bool {
         self.service.is_closed()
+    }
+
+    /// Shows the attention dot, or takes it away.
+    pub fn set_attention(&self, attention: bool) {
+        if self.attention.swap(attention, Ordering::Relaxed) != attention {
+            // One change waiting is enough: the host reads the latest when it asks.
+            let _ = self.changed.try_send(());
+        }
     }
 }
 
@@ -58,6 +75,9 @@ struct Item {
     app: AppHandle<State>,
     labels: (&'static str, &'static str),
     pixels: image::RgbaImage,
+    /// `pixels` with the attention dot.
+    marked: image::RgbaImage,
+    attention: Arc<AtomicBool>,
 }
 
 impl Item {
@@ -84,7 +104,8 @@ impl ksni::Tray for Item {
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        let mut pixels = self.pixels.as_raw().clone();
+        let shown = if self.attention.load(Ordering::Relaxed) { &self.marked } else { &self.pixels };
+        let mut pixels = shown.as_raw().clone();
         for pixel in pixels.as_chunks_mut::<4>().0 {
             pixel.rotate_right(1);
         }
@@ -109,7 +130,7 @@ impl ksni::Tray for Item {
     }
 }
 
-async fn register(item: Item, cancelled: &Receiver<()>) {
+async fn register(item: Item, cancelled: &Receiver<()>, changes: &Receiver<()>) {
     let Some(Ok(tray)) = race(
         async {
             let _ = cancelled.recv().await;
@@ -123,37 +144,43 @@ async fn register(item: Item, cancelled: &Receiver<()>) {
     };
     // ksni checks the host on registration and watches the watcher's bus name. A watcher can
     // keep its name while its last host disappears, so also check the live host property.
-    race(
-        async {
-            let _ = cancelled.recv().await;
-        },
-        async {
-            let Some(Ok(connection)) = timed(RPC_TIMEOUT, Connection::session()).await else { return };
-            let Ok(watcher) = host_watcher(&connection).await else { return };
-            let Ok(bus) = DBusProxy::new(&connection).await else { return };
-            let item_prefix = format!("org.kde.StatusNotifierItem-{}-", std::process::id());
-            let mut failures = 0;
-            let mut was_available = false;
-            while !tray.is_closed() {
-                match timed(RPC_TIMEOUT, availability(&watcher, &bus, &item_prefix)).await {
-                    Some(Ok(Availability::Ready)) => {
-                        failures = 0;
-                        was_available = true;
-                    }
-                    Some(Ok(Availability::MissingHost)) if !was_available => break,
-                    // A working panel may briefly go away during a restart. ksni registers
-                    // the existing icon again when a new watcher takes over.
-                    _ => {
-                        failures += 1;
-                        if failures == HOST_CHECK_ATTEMPTS {
-                            break;
-                        }
+    let redraw = async {
+        // The host reads the new picture once told the item changed.
+        while changes.recv().await.is_ok() {
+            if tray.update(|_| ()).await.is_none() {
+                return;
+            }
+        }
+    };
+    let cancel = async {
+        let _ = cancelled.recv().await;
+    };
+    race(race(cancel, redraw), async {
+        let Some(Ok(connection)) = timed(RPC_TIMEOUT, Connection::session()).await else { return };
+        let Ok(watcher) = host_watcher(&connection).await else { return };
+        let Ok(bus) = DBusProxy::new(&connection).await else { return };
+        let item_prefix = format!("org.kde.StatusNotifierItem-{}-", std::process::id());
+        let mut failures = 0;
+        let mut was_available = false;
+        while !tray.is_closed() {
+            match timed(RPC_TIMEOUT, availability(&watcher, &bus, &item_prefix)).await {
+                Some(Ok(Availability::Ready)) => {
+                    failures = 0;
+                    was_available = true;
+                }
+                Some(Ok(Availability::MissingHost)) if !was_available => break,
+                // A working panel may briefly go away during a restart. ksni registers
+                // the existing icon again when a new watcher takes over.
+                _ => {
+                    failures += 1;
+                    if failures == HOST_CHECK_ATTEMPTS {
+                        break;
                     }
                 }
-                async_io::Timer::after(HOST_CHECK_INTERVAL).await;
             }
-        },
-    )
+            async_io::Timer::after(HOST_CHECK_INTERVAL).await;
+        }
+    })
     .await;
     let _ = timed(RPC_TIMEOUT, tray.shutdown()).await;
 }

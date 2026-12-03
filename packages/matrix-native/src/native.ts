@@ -1,8 +1,15 @@
 // Starts the real engine: the Rust bridge from packages/matrix-ffi behind the typed client.
 
 import { Engine } from './client/engine';
-import type { PushContent, PushTarget } from './generated/types';
-import { Bridge, CameraFailure, fetchPush, registerNativeCamera, SecretFailure } from './index';
+import type { FetchedPush, PushAction, PushTarget } from './generated/types';
+import {
+  actOnPush,
+  Bridge,
+  CameraFailure,
+  fetchPush,
+  registerNativeCamera,
+  SecretFailure,
+} from './index';
 
 /** The platform's secret storage, as the app implements it. Calls may block. */
 export interface SecretStore {
@@ -73,20 +80,43 @@ function nativeSecrets(secrets: SecretStore) {
 
 /**
  * Fetches and decrypts what a push is about without the engine (`matrix_ffi::push`): opens the
- * account's store under `dataDir`, reads the event, closes it. For a JavaScript context that
- * hasn't started the engine (Android's headless push task); with the engine running, send it
- * `FetchNotification` instead. Never rejects for the event: what can't be read is `Hidden`.
+ * account's store under `dataDir`, reads the event and copies the sender's picture to a file,
+ * closes it. For a JavaScript context that hasn't started the engine (Android's headless push
+ * task); with the engine running, send it `FetchNotification` instead. Never rejects for the
+ * event: what can't be read is `Hidden`.
  */
 export function fetchPushWithoutEngine(
   dataDir: string,
   target: PushTarget,
   secrets: SecretStore,
-): Promise<PushContent> {
+): Promise<FetchedPush> {
   return new Promise((resolve, reject) => {
     try {
       fetchPush(dataDir, JSON.stringify(target), nativeSecrets(secrets), {
-        // SAFETY: the Rust fetch_push callback serializes the generated PushContent union.
-        onContent: (json) => resolve(JSON.parse(json) as PushContent),
+        // SAFETY: the Rust fetch_push callback serializes the generated FetchedPush.
+        onContent: (json) => resolve(JSON.parse(json) as FetchedPush),
+      });
+    } catch (error) {
+      reject(error instanceof Error ? error : new Error(String(error)));
+    }
+  });
+}
+
+/**
+ * Carries out a notification's action without the engine (`matrix_ffi::push::act_on_push`): a
+ * reply, or declining a call. For a JavaScript context that hasn't started the engine
+ * (Android's headless task after a notification's button); with the engine running, send it
+ * the command instead. Rejects with what failed.
+ */
+export function actOnPushWithoutEngine(
+  dataDir: string,
+  action: PushAction,
+  secrets: SecretStore,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    try {
+      actOnPush(dataDir, JSON.stringify(action), nativeSecrets(secrets), {
+        onDone: (error) => (error ? reject(new Error(error)) : resolve()),
       });
     } catch (error) {
       reject(error instanceof Error ? error : new Error(String(error)));

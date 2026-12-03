@@ -1,6 +1,9 @@
 import { apply, initialState } from '../../state/reducer';
 import type { PusherRegistration } from '../../state/types';
 import { ADA, GRACE, roomSummary, summary } from '../../test/fixtures';
+import type { FetchedPush } from '@better-matrix/matrix-native/types';
+
+import { DEFAULT_SETTINGS } from '../../state/settings';
 import {
   badgeCount,
   isPush,
@@ -18,7 +21,10 @@ import {
   tokenFetcher,
   tokenRetryMs,
   wantedAccounts,
+  handlePushIn,
+  type PushSurroundings,
 } from '../pushRules';
+import { inTurns } from '../notificationRules';
 
 const NOTIFY = 'https://push.example.org/_matrix/push/v1/notify';
 
@@ -348,5 +354,166 @@ describe('badgeCount', () => {
     badgeCount(state.accounts);
     state = withUnread(3);
     expect(badgeCount(state.accounts)).toBe(1);
+  });
+});
+
+describe('handlePushIn', () => {
+  const ring: FetchedPush = {
+    content: {
+      type: 'Call',
+      data: {
+        account: ADA,
+        room_id: '!r',
+        room_name: 'Grace',
+        event_id: '$e',
+        caller: { id: '@g:x', name: 'Grace', avatar: null },
+        video: false,
+        until_ms: Date.now() + 60_000,
+        call_id: null,
+      },
+    },
+    picture: null,
+  };
+
+  const message = (body: string): FetchedPush => ({
+    content: {
+      type: 'Message',
+      data: {
+        account: ADA,
+        room_id: '!r',
+        room_name: 'Team',
+        one_to_one: false,
+        event_id: `$${body}`,
+        sender_name: 'Grace',
+        sender_id: '@grace:example.org',
+        sender_avatar: null,
+        kind: 'Text',
+        body,
+        thread_root: null,
+        sent_ms: 0,
+      },
+    },
+    picture: null,
+  });
+
+  const bodyOf = (shown: FetchedPush) =>
+    shown.content.type === 'Message' ? shown.content.data.body : shown.content.type;
+
+  const push = { notification: null, data: { account: ADA, room_id: '!r', event_id: '$e' } };
+  const app = { getState: () => ({ settings: DEFAULT_SETTINGS }) };
+
+  const hidden: FetchedPush = {
+    content: {
+      type: 'Hidden',
+      data: { account: ADA, room_id: '!r', room_name: 'Team', event_id: '$e' },
+    },
+    picture: null,
+  };
+
+  function surroundings() {
+    const shown: FetchedPush[] = [];
+    const world = { booted: false, inFront: false, shown };
+    // The events shown, as `notified` keeps them.
+    const marked = new Set<string>();
+    // Each push's read, finished by the test in any order.
+    const reads: Array<(push: FetchedPush) => void> = [];
+
+    const around: PushSurroundings<typeof app> = {
+      running: () => (world.booted ? app : null),
+      inFront: () => world.inFront,
+      readSettings: () => DEFAULT_SETTINGS,
+      fetchThroughEngine: async () => ring,
+      fetchWithoutEngine: () => new Promise((resolve) => reads.push(resolve)),
+      firstTime: ({ event_id }) => !marked.has(event_id) && Boolean(marked.add(event_id)),
+      wasShown: ({ event_id }) => marked.has(event_id),
+      inTurn: inTurns(),
+      show: async (shown) => {
+        world.shown.push(shown);
+      },
+    };
+
+    const fetched = (push: FetchedPush, read = 0) => reads[read]?.(push);
+
+    return { world, around, fetched };
+  }
+
+  it('a push read with nothing running should show what it was', async () => {
+    const { world, around, fetched } = surroundings();
+    const handled = handlePushIn(push, around);
+    fetched(ring);
+    await handled;
+    expect(world.shown).toEqual([ring]);
+  });
+
+  it('a later message read sooner should still post after the earlier one', async () => {
+    const { world, around, fetched } = surroundings();
+    const first = handlePushIn(push, around);
+    const second = handlePushIn({ ...push, data: { ...push.data, event_id: '$later' } }, around);
+    fetched(message('later'), 1);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(world.shown).toEqual([]);
+    fetched(message('earlier'), 0);
+    await Promise.all([first, second]);
+    expect(world.shown.map(bodyOf)).toEqual(['earlier', 'later']);
+  });
+
+  it('the engine hearing a message a push is still reading should keep it in its place', async () => {
+    const { world, around, fetched } = surroundings();
+    const first = handlePushIn(push, around);
+    const second = handlePushIn({ ...push, data: { ...push.data, event_id: '$later' } }, around);
+
+    // The running engine's notification of the earlier message, as notifications.ts presents it.
+    const heard = around.inTurn(`${ADA}|!r`, Promise.resolve(null), () => {
+      if (around.firstTime({ ...push.data, unread: null })) world.shown.push(message('heard'));
+    });
+
+    fetched(message('later'), 1);
+    fetched(message('earlier'), 0);
+    await Promise.all([first, second, heard]);
+    expect(world.shown.map(bodyOf)).toEqual(['earlier', 'later']);
+  });
+
+  it('a call should ring without waiting for a message still being read', async () => {
+    const { world, around, fetched } = surroundings();
+    const slow = handlePushIn(push, around);
+    const call = handlePushIn({ ...push, data: { ...push.data, event_id: '$call' } }, around);
+    fetched(ring, 1);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(world.shown).toEqual([ring]);
+    fetched(message('hi'), 0);
+    await Promise.all([slow, call]);
+    expect(world.shown.map(bodyOf)).toEqual(['Call', 'hi']);
+  });
+
+  it("a message a push couldn't read should still show in full once it can be", async () => {
+    const { world, around, fetched } = surroundings();
+    const first = handlePushIn(push, around);
+    fetched(hidden, 0);
+    await first;
+    const again = handlePushIn(push, around);
+    fetched(message('e'), 1);
+    await again;
+    expect(world.shown.map(bodyOf)).toEqual(['Hidden', 'e']);
+  });
+
+  it("a message shown in full shouldn't turn generic when a later push can't read it", async () => {
+    const { world, around, fetched } = surroundings();
+    const first = handlePushIn(push, around);
+    fetched(message('e'), 0);
+    await first;
+    const again = handlePushIn(push, around);
+    fetched(hidden, 1);
+    await again;
+    expect(world.shown.map(bodyOf)).toEqual(['e']);
+  });
+
+  it('a push read while the app opened should leave the ring to the app', async () => {
+    const { world, around, fetched } = surroundings();
+    const handled = handlePushIn(push, around);
+    world.booted = true;
+    world.inFront = true;
+    fetched(ring);
+    await handled;
+    expect(world.shown).toEqual([]);
   });
 });

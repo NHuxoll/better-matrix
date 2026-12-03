@@ -11,7 +11,12 @@
 
 import { z } from 'zod';
 import { fetchPushWithoutEngine } from '@better-matrix/matrix-native/native';
-import type { AccountId, PushContent, PushTarget } from '@better-matrix/matrix-native/types';
+import type {
+  AccountId,
+  FetchedPush,
+  PushContent,
+  PushTarget,
+} from '@better-matrix/matrix-native/types';
 import * as Device from 'expo-device';
 import { type Directory, File } from 'expo-file-system';
 import * as Notifications from 'expo-notifications';
@@ -21,8 +26,7 @@ import { locale, setLanguage, t } from '../i18n';
 import { addNotice } from '../state/reducer';
 import type { Store } from '../state/store';
 import type { PusherRegistration, State } from '../state/types';
-import { pushContentOf } from './notificationRules';
-import { notified, presentContent } from './notifications';
+import { notified, pictureOf, posting, showPush } from './notifications';
 import { dataDirectory, pathOf, readSettings } from './paths';
 import { pushConfig } from './pushConfig';
 import {
@@ -33,11 +37,11 @@ import {
   PUSH_TASK,
   type PushStrings,
   carryOut,
+  handlePushIn,
+  type PushSurroundings,
   plan,
-  pushAllowed,
   tokenFetcher,
   pusherOf,
-  targetOfPush,
   unavailable,
   wantedAccounts,
 } from './pushRules';
@@ -79,11 +83,34 @@ function writeRegistrations(data: Directory, pushers: State['pushers']): void {
 
 /** The texts the Notification Service Extension words notifications with, in the app's language. */
 function pushStrings(): PushStrings {
+  const keep = { sender: '{{sender}}', body: '{{body}}' };
+
+  const kinds = [
+    'image',
+    'video',
+    'audio',
+    'voice',
+    'file',
+    'sticker',
+    'location',
+    'poll',
+  ] as const;
+
+  // The extension's keys are the engine's `NotificationKind` names: `image` → `Image`.
+  const named = (kind: string) => kind.charAt(0).toUpperCase() + kind.slice(1);
+
   return {
     app_name: t('app.name'),
-    preview: t('overview.preview', { sender: '{{sender}}', body: '{{body}}' }),
+    preview: t('overview.preview', keep),
     hidden: t('mobile.push.new_message'),
     invite: t('mobile.push.invite', { sender: '{{sender}}' }),
+    kinds: Object.fromEntries(kinds.map((kind) => [named(kind), t(`notify.kind.${kind}`, keep)])),
+    kinds_by: Object.fromEntries(
+      kinds.map((kind) => [named(kind), t(`notify.kind_by.${kind}`, keep)]),
+    ),
+    emote: t('notify.emote', keep),
+    call: t('call.incoming'),
+    video_call: t('call.incoming_video'),
   };
 }
 
@@ -325,8 +352,22 @@ function hiddenOf(target: PushTarget): PushContent {
   };
 }
 
-/** Asks the running engine what a push is about. */
-async function fetchThroughEngine(store: Store, target: PushTarget): Promise<PushContent> {
+/** Asks the running engine what a push is about, and for the sender's picture. */
+async function fetchThroughEngine(store: Store, target: PushTarget): Promise<FetchedPush> {
+  const content = await contentThroughEngine(store, target);
+
+  const media =
+    content.type === 'Message'
+      ? content.data.sender_avatar
+      : content.type === 'Call'
+        ? content.data.caller.avatar
+        : null;
+
+  // As the sync's notifications: the picture waits at most a moment.
+  return { content, picture: await pictureOf(store, target.account, media) };
+}
+
+async function contentThroughEngine(store: Store, target: PushTarget): Promise<PushContent> {
   let content = hiddenOf(target);
 
   try {
@@ -346,36 +387,27 @@ async function fetchThroughEngine(store: Store, target: PushTarget): Promise<Pus
   return content;
 }
 
-/**
- * Handles one push the system handed the app's JavaScript (Android's push task): fetches and
- * decrypts its event, through the running engine or, with none, from the account's store, and
- * shows it once. In front, the running engine notifies itself and the push is left alone.
- */
-export async function handlePush(payload: Notifications.NotificationTaskPayload): Promise<void> {
-  if ('actionIdentifier' in payload) return;
-  const target = targetOfPush(payload.data);
-
-  if (!target) return;
-  const store = running;
-
-  if (store && AppState.currentState === 'active') return;
-  // Headless: nothing booted, so the settings (and the language) come from the saved file.
-  const settings = store ? store.getState().settings : readSettings();
-
-  if (!pushAllowed(target.account, settings)) return;
-  let content: PushContent;
-
-  if (store) {
-    content = await fetchThroughEngine(store, target);
-  } else {
+/** Handling a push in this app: its store, app state, saved settings and native engine. */
+const surroundings: PushSurroundings<Store> = {
+  running: () => running,
+  inFront: () => AppState.currentState === 'active',
+  readSettings,
+  fetchThroughEngine,
+  fetchWithoutEngine: (target, settings) => {
     setLanguage(settings.language);
-    content = await fetchPushWithoutEngine(pathOf(dataDirectory().uri), target, secureStore).catch(
-      () => hiddenOf(target),
-    );
-  }
 
-  const shown = pushContentOf(content, settings.nameFormat);
+    return fetchPushWithoutEngine(pathOf(dataDirectory().uri), target, secureStore).catch(() => ({
+      content: hiddenOf(target),
+      picture: null,
+    }));
+  },
+  firstTime: (target) => notified.mark(target.account, target.event_id),
+  wasShown: (target) => notified.has(target.account, target.event_id),
+  inTurn: posting,
+  show: showPush,
+};
 
-  if (!shown || !notified.mark(target.account, target.event_id)) return;
-  await presentContent(shown);
+/** Handles one push the system handed the app's JavaScript (Android's push task). */
+export function handlePush(payload: Notifications.NotificationTaskPayload): Promise<void> {
+  return handlePushIn(payload, surroundings);
 }

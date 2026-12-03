@@ -7,5 +7,6 @@
   "mobile.push.account_hint": "Désactivez pour ne plus recevoir les notifications de ce compte sur cet appareil uniquement.",
   "mobile.push.unavailable": "Le push n'est pas configuré dans cette version : les notifications n'arrivent que pendant que l'application tourne.",
   "mobile.push.denied": "Les notifications de Better Matrix sont désactivées dans les réglages du système.",
-  "mobile.push.failed": "Impossible d'activer les notifications pour {{account}} : {{error}}"
+  "mobile.push.failed": "Impossible d'activer les notifications pour {{account}} : {{error}}",
+  "mobile.push.ring_off_hint_ios": "L'application reste silencieuse. Un appel sur l'écran verrouillé sonne quand même, selon la sonnerie et le mode Concentration de votre iPhone."
 }

@@ -1,0 +1,21 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'chat.bettermatrix'
+version = '0.0.2'
+
+android {
+  namespace "chat.bettermatrix.systemnotifications"
+  defaultConfig {
+    versionCode 1
+    versionName '0.0.2'
+  }
+}
+
+dependencies {
+  // NotificationCompat (CallStyle, MessagingStyle, Person) and the headless JS task service.
+  implementation 'androidx.core:core-ktx:1.17.0'
+  implementation 'com.facebook.react:react-android'
+}

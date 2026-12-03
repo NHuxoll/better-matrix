@@ -21,7 +21,9 @@ use std::sync::{Arc, Mutex};
 use rune::AppHandle;
 use rune::prefs::Prefs;
 
-pub use notify::Toast;
+#[cfg(test)]
+pub use notify::Recorded;
+pub use notify::{Toast, ToastAction, ToastKind, ToastTarget};
 pub use secrets::{system_keychain, system_secrets};
 pub use taskbar::Taskbar;
 
@@ -187,8 +189,8 @@ impl Shell {
 
     /// Like [`Shell::headless`], but keeps every notification it is asked to show.
     #[cfg(test)]
-    pub fn recording() -> (Self, std::sync::Arc<std::sync::Mutex<Vec<Toast>>>) {
-        let posted = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    pub fn recording() -> (Self, std::sync::Arc<std::sync::Mutex<notify::Recorded>>) {
+        let posted = std::sync::Arc::new(std::sync::Mutex::new(notify::Recorded::default()));
         let prefs = Arc::new(Mutex::new(Prefs::memory()));
         (
             Self {
@@ -336,7 +338,7 @@ impl Shell {
             // A lost tray goes first: on Windows and macOS its drop clears the process-wide menu
             // handler the new tray sets.
             self.tray = None;
-            self.tray = tray::show(app);
+            self.tray = tray::show(app, self.taskbar.count() > 0);
         }
     }
 
@@ -518,10 +520,21 @@ impl Shell {
         self.widget_windows.calls()
     }
 
-    /// Shows a notification, and flashes the taskbar button. A click opens its room.
+    /// Shows a notification, and flashes the taskbar button. Its actions come back as
+    /// [`State::toast_action`].
     pub fn notify(&self, toast: &Toast) {
         self.notifier.post(toast);
         self.taskbar.flash();
+    }
+
+    /// Takes back the notification `id` (a ring that ended), if it shows.
+    pub fn withdraw_notification(&self, id: &str) {
+        self.notifier.withdraw(id);
+    }
+
+    /// Whether notifications show the sender's picture: only then is it worth waiting for.
+    pub fn notifications_show_pictures(&self) -> bool {
+        self.notifier.shows_pictures()
     }
 
     /// Brings the window forward, restoring it if minimised: a link from the system opened
@@ -532,9 +545,13 @@ impl Shell {
         true
     }
 
-    /// Shows `count` on the taskbar badge; 0 hides it.
+    /// Shows `count` on the taskbar badge (0 hides it), and the tray icon's attention dot while
+    /// it isn't 0.
     pub fn show_badge(&self, count: u32) {
         self.taskbar.show(count);
+        if let Some(tray) = &self.tray {
+            tray.set_attention(count > 0);
+        }
     }
 
     /// The count the taskbar badge shows.

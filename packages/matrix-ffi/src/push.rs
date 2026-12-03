@@ -9,26 +9,36 @@
 
 #![expect(unsafe_code, reason = "the Notification Service Extension's entry point is a C function")]
 
+use std::collections::BTreeMap;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use matrix_core::push::fetch_without_engine;
-use matrix_core::{PushContent, PushTarget, SecretError, SecretStore};
+use matrix_core::push::{PushAction, act_without_engine, fetch_without_engine};
+use matrix_core::{
+    FetchedPush, Notification, NotificationKind, PushCall, PushContent, PushTarget, SecretError, SecretStore,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{BridgeError, NativeSecrets, Secrets};
 
-/// Hears the answer to [`fetch_push`]: a JSON `PushContent`.
+/// Hears the answer to [`fetch_push`]: a JSON `FetchedPush`.
 #[uniffi::export(with_foreign)]
 pub trait PushListener: Send + Sync {
-    /// The push's content, once fetched (or given up on).
+    /// The push's content and the sender's picture, once fetched (or given up on).
     fn on_content(&self, content: String);
 }
 
+/// Hears how [`act_on_push`] went: `None` when it was done, else what failed.
+#[uniffi::export(with_foreign)]
+pub trait PushActionListener: Send + Sync {
+    /// The action was carried out (`error` is `None`) or failed.
+    fn on_done(&self, error: Option<String>);
+}
+
 /// Fetches what a push is about without the engine, on a thread of its own; `listener` hears
-/// the answer, a JSON `PushContent`. `target` is a JSON `PushTarget`; `data_dir` the engine's.
+/// the answer, a JSON `FetchedPush`. `target` is a JSON `PushTarget`; `data_dir` the engine's.
 /// Never call it for an account the running engine has open in this JavaScript context: send
 /// `FetchNotification` to the engine instead.
 #[uniffi::export]
@@ -53,22 +63,56 @@ pub fn fetch_push(
     Ok(())
 }
 
-/// [`fetch_without_engine`] on a runtime of its own, for a thread that may block.
-fn fetch_blocking(data_dir: &Path, secrets: Arc<dyn SecretStore>, target: &PushTarget) -> PushContent {
+/// Carries out a notification's action without the engine (a reply, declining a call), on a
+/// thread of its own; `listener` hears how it went. `action` is a JSON `PushAction`;
+/// `data_dir` the engine's. Like [`fetch_push`], never for an account the running engine has
+/// open in this JavaScript context: send the engine the command instead.
+#[uniffi::export]
+pub fn act_on_push(
+    data_dir: String,
+    action: String,
+    secrets: Arc<dyn NativeSecrets>,
+    listener: Arc<dyn PushActionListener>,
+) -> Result<(), BridgeError> {
+    let action: PushAction =
+        serde_json::from_str(&action).map_err(|e| BridgeError::Command { reason: e.to_string() })?;
+    std::thread::Builder::new()
+        .name("push-action".into())
+        .spawn(move || {
+            let secrets: Arc<dyn SecretStore> = Arc::new(Secrets(secrets));
+            let done = blocking(
+                || Err(matrix_core::Error::Push("no runtime".into())),
+                |runtime| runtime.block_on(act_without_engine(Path::new(&data_dir), secrets, &action)),
+            );
+            listener.on_done(done.err().map(|error| error.to_string()));
+        })
+        .map_err(|e| BridgeError::Start { reason: e.to_string() })?;
+    Ok(())
+}
+
+/// Runs `work` on a runtime of its own, for a thread that may block; `failed` when there is
+/// none.
+fn blocking<T>(failed: impl FnOnce() -> T, work: impl FnOnce(&tokio::runtime::Runtime) -> T) -> T {
     matrix_core::push::install_tls();
     let runtime = match tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() {
         Ok(runtime) => runtime,
         Err(error) => {
             tracing::error!("no runtime for a push: {error}");
-            return matrix_core::push::hidden(target);
+            return failed();
         }
     };
-    let content = runtime
-        .block_on(fetch_without_engine(data_dir, secrets, target))
-        .unwrap_or_else(|_| matrix_core::push::hidden(target));
+    let done = work(&runtime);
     // Blocking work still running (a keychain call) needn't hold the push up.
     runtime.shutdown_background();
-    content
+    done
+}
+
+/// [`fetch_without_engine`] on a runtime of its own, for a thread that may block.
+fn fetch_blocking(data_dir: &Path, secrets: Arc<dyn SecretStore>, target: &PushTarget) -> FetchedPush {
+    let hidden = || FetchedPush { content: matrix_core::push::hidden(target), picture: None };
+    blocking(hidden, |runtime| {
+        runtime.block_on(fetch_without_engine(data_dir, secrets, target)).unwrap_or_else(|_| hidden())
+    })
 }
 
 // ----- iOS: the Notification Service Extension ----------------------------------------------
@@ -93,16 +137,86 @@ pub struct PushStrings {
     pub hidden: String,
     /// An invite, `{{sender}}`.
     pub invite: String,
+    /// What media says in a one-to-one chat, by [`NotificationKind`] as JSON names it
+    /// (`Image`: "Sent an image"); a poll's takes `{{body}}`.
+    pub kinds: BTreeMap<String, String>,
+    /// What media says in a group, by kind, with `{{sender}}` ("{{sender}} sent an image").
+    pub kinds_by: BTreeMap<String, String>,
+    /// An emote, `{{sender}}` and `{{body}}`.
+    pub emote: String,
+    /// A ringing voice call.
+    pub call: String,
+    /// A ringing video call.
+    pub video_call: String,
 }
 
 impl Default for PushStrings {
     fn default() -> Self {
+        let kinds = |pairs: [(&str, &str); 8]| pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
         Self {
             app_name: "Better Matrix".into(),
             preview: "{{sender}}: {{body}}".into(),
             hidden: "New message".into(),
             invite: "{{sender}} invited you".into(),
+            kinds: kinds([
+                ("Image", "Sent an image"),
+                ("Video", "Sent a video"),
+                ("Audio", "Sent an audio clip"),
+                ("Voice", "Sent a voice memo"),
+                ("File", "Sent a file"),
+                ("Sticker", "Sent a sticker"),
+                ("Location", "Shared a location"),
+                ("Poll", "Started a poll: {{body}}"),
+            ]),
+            kinds_by: kinds([
+                ("Image", "{{sender}} sent an image"),
+                ("Video", "{{sender}} sent a video"),
+                ("Audio", "{{sender}} sent an audio clip"),
+                ("Voice", "{{sender}} sent a voice memo"),
+                ("File", "{{sender}} sent a file"),
+                ("Sticker", "{{sender}} sent a sticker"),
+                ("Location", "{{sender}} shared a location"),
+                ("Poll", "{{sender}} started a poll: {{body}}"),
+            ]),
+            emote: "{{sender}} {{body}}".into(),
+            call: "Incoming call".into(),
+            video_call: "Incoming video call".into(),
         }
+    }
+}
+
+/// The notification category of a message the user can answer from it: its actions (Reply,
+/// Reply in thread) are registered by the app (`apps/mobile/src/engine/notifications.ts`).
+pub const MESSAGE_CATEGORY: &str = "message";
+/// The category of a message already in a thread: Reply only, which answers in the thread.
+pub const THREAD_MESSAGE_CATEGORY: &str = "message-in-thread";
+
+/// The body of a message's notification, as `apps/mobile/src/engine/notificationRules.ts`
+/// words it: the text (after the sender in a group), an emote after the sender's name, and
+/// media by its kind ("Sent an image", "Grace sent an image") unless it has a caption.
+pub fn message_body(n: &Notification, strings: &PushStrings) -> String {
+    let group = !(n.one_to_one || n.sender_name == n.room_name);
+    let fill = |template: &str| template.replace("{{sender}}", &n.sender_name).replace("{{body}}", &n.body);
+    let kind = serde_json::to_value(n.kind).ok().and_then(|kind| kind.as_str().map(str::to_owned)).unwrap_or_default();
+    let worded = if group { strings.kinds_by.get(&kind) } else { strings.kinds.get(&kind) };
+    match n.kind {
+        NotificationKind::Emote => fill(&strings.emote),
+        NotificationKind::Text => {
+            if group {
+                fill(&strings.preview)
+            } else {
+                n.body.clone()
+            }
+        }
+        // A caption says more than the kind.
+        kind if kind.is_media() && !n.body.trim().is_empty() => {
+            if group {
+                fill(&strings.preview)
+            } else {
+                n.body.clone()
+            }
+        }
+        _ => worded.map_or_else(|| n.body.clone(), |template| fill(template)),
     }
 }
 
@@ -122,8 +236,8 @@ pub struct NativePush {
     pub shown: Option<Shown>,
 }
 
-/// A notification's text.
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+/// A notification's text, and what else the extension needs to show it.
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
 pub struct Shown {
     /// The title: the room.
     pub title: String,
@@ -131,34 +245,84 @@ pub struct Shown {
     pub body: String,
     /// Groups a room's notifications (`account|room`, as the app's own notifications do).
     pub thread: String,
+    /// The category whose actions it offers ([`MESSAGE_CATEGORY`], [`THREAD_MESSAGE_CATEGORY`]);
+    /// empty for none.
+    pub category: String,
+    /// The thread the message is in, for a reply from the notification to join it.
+    pub thread_root: Option<String>,
+    /// Who sent it, for iOS to show as a communication notification with their picture.
+    pub sender: Option<ShownSender>,
+    /// The conversation's name in a group; `None` in a one-to-one chat.
+    pub group: Option<String>,
+    /// The text as it reads beside the sender's name (no "Grace:" before it), for a
+    /// communication notification, which names the sender itself.
+    pub sender_body: Option<String>,
+    /// A call that rings: the extension hands it to the app, which shows the system's call screen.
+    pub call: Option<PushCall>,
+    /// The generic text for an event it couldn't read: marked so, the app's full notification
+    /// of the event replaces it once the sync reads it (`alreadyUp` in notificationRules.ts).
+    pub provisional: bool,
 }
 
-/// The text of a notification for `content`, as `apps/mobile/src/engine/notificationRules.ts`
-/// words it: the sender as title in a one-to-one direct chat, and the room in a group.
-pub fn shown(content: &PushContent, strings: &PushStrings) -> Option<Shown> {
+/// The person a notification is from.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct ShownSender {
+    /// Their user ID.
+    pub id: String,
+    /// Their name.
+    pub name: String,
+    /// Their picture, copied to a file, when they have one.
+    pub picture: Option<String>,
+}
+
+/// The notification for `fetched`, as `apps/mobile/src/engine/notificationRules.ts` words it:
+/// the sender as title in a one-to-one direct chat, and the room in a group.
+pub fn shown(fetched: &FetchedPush, strings: &PushStrings) -> Option<Shown> {
     let fill = |template: &str, pairs: &[(&str, &str)]| {
         pairs.iter().fold(template.to_owned(), |text, (name, value)| text.replace(&format!("{{{{{name}}}}}"), value))
     };
     let thread = |account: &matrix_core::AccountId, room: &str| format!("{account}|{room}");
-    match content {
+    match &fetched.content {
         PushContent::Message(n) => Some(Shown {
             title: if n.one_to_one { n.sender_name.clone() } else { n.room_name.clone() },
-            body: if n.one_to_one || n.sender_name == n.room_name {
-                n.body.clone()
-            } else {
-                fill(&strings.preview, &[("sender", &n.sender_name), ("body", &n.body)])
-            },
+            body: message_body(n, strings),
             thread: thread(&n.account, &n.room_id),
+            category: if n.thread_root.is_some() { THREAD_MESSAGE_CATEGORY } else { MESSAGE_CATEGORY }.to_owned(),
+            thread_root: n.thread_root.clone(),
+            sender: Some(ShownSender {
+                id: n.sender_id.clone(),
+                name: n.sender_name.clone(),
+                picture: fetched.picture.clone(),
+            }),
+            group: (!n.one_to_one).then(|| n.room_name.clone()),
+            sender_body: Some(message_body(&Notification { one_to_one: true, ..n.clone() }, strings)),
+            call: None,
+            provisional: false,
         }),
         PushContent::Invite { account, room_id, room_name, sender_name, .. } => Some(Shown {
             title: room_name.clone(),
             body: fill(&strings.invite, &[("sender", sender_name)]),
             thread: thread(account, room_id),
+            ..Shown::default()
         }),
         PushContent::Hidden { account, room_id, room_name, .. } => Some(Shown {
             title: room_name.clone().unwrap_or_else(|| strings.app_name.clone()),
             body: strings.hidden.clone(),
             thread: thread(account, room_id),
+            provisional: true,
+            ..Shown::default()
+        }),
+        PushContent::Call(call) => Some(Shown {
+            title: call.caller.name.clone(),
+            body: if call.video { strings.video_call.clone() } else { strings.call.clone() },
+            thread: thread(&call.account, &call.room_id),
+            sender: Some(ShownSender {
+                id: call.caller.id.clone(),
+                name: call.caller.name.clone(),
+                picture: fetched.picture.clone(),
+            }),
+            call: Some(call.clone()),
+            ..Shown::default()
         }),
         PushContent::Nothing => None,
     }
@@ -330,20 +494,40 @@ mod tests {
             one_to_one: false,
             event_id: "$e".into(),
             sender_name: sender.into(),
+            sender_id: "@grace:example.org".into(),
+            sender_avatar: None,
+            kind: NotificationKind::Text,
             body: "hi".into(),
+            thread_root: None,
+            sent_ms: 0,
         })
+    }
+
+    /// `content` as fetched, without a picture.
+    fn fetched(content: PushContent) -> FetchedPush {
+        FetchedPush { content, picture: None }
+    }
+
+    /// The message from `sender` in `room` as `kind`, with `body`.
+    fn media(sender: &str, room: &str, kind: NotificationKind, body: &str) -> FetchedPush {
+        let mut content = message(sender, room);
+        if let PushContent::Message(n) = &mut content {
+            n.kind = kind;
+            n.body = body.into();
+        }
+        fetched(content)
     }
 
     #[test]
     fn a_message_should_be_titled_by_its_room_and_name_its_sender() {
-        let shown = shown(&message("Grace", "Team"), &PushStrings::default()).unwrap();
+        let shown = shown(&fetched(message("Grace", "Team")), &PushStrings::default()).unwrap();
         assert_eq!((shown.title.as_str(), shown.body.as_str()), ("Team", "Grace: hi"));
         assert_eq!(shown.thread, "@ada:example.org|!r");
     }
 
     #[test]
     fn a_direct_chat_named_after_the_sender_should_not_repeat_the_name() {
-        assert_eq!(shown(&message("Grace", "Grace"), &PushStrings::default()).unwrap().body, "hi");
+        assert_eq!(shown(&fetched(message("Grace", "Grace")), &PushStrings::default()).unwrap().body, "hi");
     }
 
     #[test]
@@ -351,7 +535,7 @@ mod tests {
         let mut content = message("Grace", "Grace, Ada");
         let PushContent::Message(notification) = &mut content else { unreachable!() };
         notification.one_to_one = true;
-        let shown = shown(&content, &PushStrings::default()).unwrap();
+        let shown = shown(&fetched(content), &PushStrings::default()).unwrap();
         assert_eq!((shown.title.as_str(), shown.body.as_str()), ("Grace", "hi"));
     }
 
@@ -360,8 +544,16 @@ mod tests {
         let strings = PushStrings { hidden: "Neue Nachricht".into(), ..PushStrings::default() };
         let hidden =
             PushContent::Hidden { account: account(), room_id: "!r".into(), room_name: None, event_id: "$e".into() };
-        let shown = shown(&hidden, &strings).unwrap();
+        let shown = shown(&fetched(hidden), &strings).unwrap();
         assert_eq!((shown.title.as_str(), shown.body.as_str()), ("Better Matrix", "Neue Nachricht"));
+    }
+
+    #[test]
+    fn an_unreadable_event_should_be_marked_for_its_full_notification_to_replace() {
+        let hidden =
+            PushContent::Hidden { account: account(), room_id: "!r".into(), room_name: None, event_id: "$e".into() };
+        assert!(shown(&fetched(hidden), &PushStrings::default()).unwrap().provisional);
+        assert!(!shown(&fetched(message("Grace", "Team")), &PushStrings::default()).unwrap().provisional);
     }
 
     #[test]
@@ -373,12 +565,83 @@ mod tests {
             event_id: "$e".into(),
             sender_name: "Grace".into(),
         };
-        assert_eq!(shown(&invite, &PushStrings::default()).unwrap().body, "Grace invited you");
+        assert_eq!(shown(&fetched(invite), &PushStrings::default()).unwrap().body, "Grace invited you");
+    }
+
+    #[test]
+    fn an_image_in_a_one_to_one_chat_should_say_it_was_sent_rather_than_its_file_name() {
+        let mut push = media("Grace", "Grace", NotificationKind::Image, "");
+        if let PushContent::Message(n) = &mut push.content {
+            n.one_to_one = true;
+        }
+        assert_eq!(shown(&push, &PushStrings::default()).unwrap().body, "Sent an image");
+    }
+
+    #[test]
+    fn an_image_in_a_group_should_name_who_sent_it() {
+        let push = media("Grace", "Team", NotificationKind::Image, "");
+        assert_eq!(shown(&push, &PushStrings::default()).unwrap().body, "Grace sent an image");
+    }
+
+    #[test]
+    fn a_captioned_image_should_show_its_caption() {
+        let push = media("Grace", "Team", NotificationKind::Image, "the view from here");
+        assert_eq!(shown(&push, &PushStrings::default()).unwrap().body, "Grace: the view from here");
+    }
+
+    #[test]
+    fn an_emote_should_follow_the_senders_name() {
+        let push = media("Grace", "Team", NotificationKind::Emote, "waves");
+        assert_eq!(shown(&push, &PushStrings::default()).unwrap().body, "Grace waves");
+    }
+
+    #[test]
+    fn a_poll_should_say_its_question() {
+        let push = media("Grace", "Team", NotificationKind::Poll, "Lunch?");
+        assert_eq!(shown(&push, &PushStrings::default()).unwrap().body, "Grace started a poll: Lunch?");
+    }
+
+    #[test]
+    fn a_message_should_offer_replies_and_carry_its_sender_and_picture() {
+        let push =
+            FetchedPush { picture: Some("/data/p".into()), ..media("Grace", "Team", NotificationKind::Text, "hi") };
+        let shown = shown(&push, &PushStrings::default()).unwrap();
+        assert_eq!(shown.category, MESSAGE_CATEGORY);
+        assert_eq!(shown.group.as_deref(), Some("Team"));
+        assert_eq!((shown.body.as_str(), shown.sender_body.as_deref()), ("Grace: hi", Some("hi")));
+        assert_eq!(shown.sender.and_then(|sender| sender.picture).as_deref(), Some("/data/p"));
+    }
+
+    #[test]
+    fn a_message_in_a_thread_should_offer_only_a_reply_into_it() {
+        let mut push = media("Grace", "Team", NotificationKind::Text, "hi");
+        if let PushContent::Message(n) = &mut push.content {
+            n.thread_root = Some("$root".into());
+        }
+        let shown = shown(&push, &PushStrings::default()).unwrap();
+        assert_eq!((shown.category.as_str(), shown.thread_root.as_deref()), (THREAD_MESSAGE_CATEGORY, Some("$root")));
+    }
+
+    #[test]
+    fn a_ringing_call_should_be_handed_on_with_its_caller() {
+        let call = PushCall {
+            account: account(),
+            room_id: "!r".into(),
+            room_name: "Grace".into(),
+            event_id: "$e".into(),
+            caller: matrix_core::Person { id: "@grace:example.org".into(), name: "Grace".into(), avatar: None },
+            video: true,
+            until_ms: 31_000,
+            call_id: None,
+        };
+        let shown = shown(&fetched(PushContent::Call(call.clone())), &PushStrings::default()).unwrap();
+        assert_eq!((shown.title.as_str(), shown.body.as_str()), ("Grace", "Incoming video call"));
+        assert_eq!(shown.call, Some(call));
     }
 
     #[test]
     fn nothing_should_keep_the_pushes_own_text() {
-        assert_eq!(shown(&PushContent::Nothing, &PushStrings::default()), None);
+        assert_eq!(shown(&fetched(PushContent::Nothing), &PushStrings::default()), None);
     }
 
     #[test]

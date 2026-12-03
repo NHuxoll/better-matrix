@@ -4,6 +4,7 @@
 
 import * as Notifications from 'expo-notifications';
 import { Fragment, useEffect, useState } from 'react';
+import { Platform } from 'react-native';
 
 import { t } from '../../i18n';
 import { personName } from '../../state/names';
@@ -57,6 +58,10 @@ export default function NotificationsScreen() {
       ? t('mobile.push.denied')
       : t('mobile.push.device_hint');
 
+  // On iOS CallKit rings a call that comes while the app is closed, as the phone says.
+  const ringOffHint =
+    Platform.OS === 'ios' ? t('mobile.push.ring_off_hint_ios') : t('settings.ring_off_hint');
+
   return (
     <SettingsPage title={t('settings.notifications')} testID="notification-settings">
       <ListSection footer={pushFooter}>
@@ -73,7 +78,7 @@ export default function NotificationsScreen() {
       </ListSection>
       <ListSection
         title={t('settings.ring')}
-        footer={ringSound ? t('settings.ring_on_hint') : t('settings.ring_off_hint')}
+        footer={ringSound ? t('settings.ring_on_hint') : ringOffHint}
       >
         <ListRow
           testID="ring-sound"

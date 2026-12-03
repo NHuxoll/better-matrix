@@ -9,7 +9,10 @@
   "mobile.shell.move_to_section": "In Abschnitt verschieben",
   "mobile.shell.remove_from_section": "Aus Abschnitt entfernen",
   "mobile.shell.channel_messages": "Nachrichten",
+  "mobile.shell.channel_calls": "Anrufe",
+  "mobile.shell.channel_calls_silent": "Anrufe ohne Ton",
   "mobile.shell.switch_space": "Zwischen Start und Spaces wechseln",
   "mobile.shell.spaces": "Start und Spaces",
-  "mobile.shell.account_menu": "{{name}}: Konten und Einstellungen"
+  "mobile.shell.account_menu": "{{name}}: Konten und Einstellungen",
+  "mobile.shell.reply_not_sent": "Nicht gesendet: {{text}}"
 }

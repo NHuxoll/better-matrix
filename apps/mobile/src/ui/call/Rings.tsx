@@ -7,12 +7,12 @@ import type { IncomingCall } from '@better-matrix/matrix-native/types';
 import { createAudioPlayer } from 'expo-audio';
 import * as Haptics from 'expo-haptics';
 import { usePathname, useRouter } from 'expo-router';
-import { useEffect, useRef } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, { FadeInUp, FadeOutUp } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { setCallAudio } from '../../engine/callMedia';
+import { SystemNotifications } from '../../../modules/system-notifications';
 import { t } from '../../i18n';
 import { answerCall, callEffect, declineCall } from '../../state/actions/calls';
 import { shallow, useAppStore, useStore } from '../../state/react';
@@ -138,7 +138,6 @@ function CallEffects() {
   const router = useRouter();
   const pathname = usePathname();
   const call = useStore((s) => s.call.current?.call ?? null);
-  const video = useStore((s) => s.call.current?.video ?? false);
   const ringCount = useStore((s) => s.call.rings.length);
   const ringSound = useStore((s) => s.settings.ringSound);
 
@@ -154,14 +153,6 @@ function CallEffects() {
     if (pathname !== '/call') router.push(routes.call());
   }, [call, pathname, router]);
 
-  // The phone's call audio while a call runs; a video call starts on the loudspeaker.
-  const inCall = call !== null;
-  useEffect(() => {
-    setCallAudio(inCall, video);
-    // Only a call starting or ending changes the route, not its camera.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [inCall]);
-
   // A buzz for each new ring.
   const rung = useRef(0);
   useEffect(() => {
@@ -170,18 +161,35 @@ function CallEffects() {
     rung.current = ringCount;
   }, [ringCount]);
 
-  // The ring sound while something rings, unless the user made rings silent.
-  const ringing = ringSound && ringCount > 0;
+  // The ring sound while something rings, unless the user made rings silent. Out of front the
+  // system's call screen rings instead (engine/notifications.ts), and while CallKit still rings
+  // in front (for a ring it showed before) its ringtone is the one heard.
+  const inFront = useAppInFront();
+  const ringing = ringSound && ringCount > 0 && inFront;
   useEffect(() => {
-    if (!ringing) return;
+    if (!ringing || (SystemNotifications?.ringingOnCallScreen() ?? 0) > 0) return;
     const player = createAudioPlayer(RING_SOUND);
     player.loop = true;
     player.play();
 
     return () => player.remove();
-  }, [ringing]);
+  }, [ringing, ringCount]);
 
   return null;
+}
+
+/** Whether the app is in front, following it as it comes and goes. */
+function useAppInFront(): boolean {
+  const [inFront, setInFront] = useState(AppState.currentState === 'active');
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) =>
+      setInFront(state === 'active'),
+    );
+
+    return () => subscription.remove();
+  }, []);
+
+  return inFront;
 }
 
 const styles = StyleSheet.create({

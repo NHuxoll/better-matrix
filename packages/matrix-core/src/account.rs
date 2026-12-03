@@ -322,14 +322,28 @@ impl Holder {
         }
     }
 
-    /// The name it holds the SDK's cross-process locks under; none when it holds none.
-    fn name(self) -> Option<&'static str> {
+    /// The name it holds the SDK's cross-process locks under; none when it holds none. A push's
+    /// is new each time (see [`push_holder`]): ask once per client.
+    fn name(self) -> Option<String> {
         match self {
             Self::Alone => None,
-            Self::Engine => Some("main"),
-            Self::Push => Some("push"),
+            Self::Engine => Some("main".to_owned()),
+            Self::Push => Some(push_holder()),
         }
     }
+}
+
+/// The name a push holds the SDK's cross-process locks under.
+pub(crate) const PUSH_LOCK: &str = "push";
+
+/// A name of its own for one client opened beside the engine (a push's fetch, a reply, a
+/// decline): the SDK lets a lease's holder take it again, so two such clients (two quick
+/// replies, a reply beside a fetch) under one name would both get in, to the crypto store or to
+/// refreshing the same token.
+pub(crate) fn push_holder() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{PUSH_LOCK}-{}-{next}", std::process::id())
 }
 
 /// The most connections the engine opens to each of an account's databases. The SDK's default
@@ -373,7 +387,9 @@ async fn build_client_with_encryption(
     encryption: EncryptionSettings,
 ) -> Result<(Client, Crypto), Error> {
     use matrix_sdk::cross_process_lock::CrossProcessLockConfig;
-    let locks = holder.name().map_or(CrossProcessLockConfig::SingleProcess, CrossProcessLockConfig::multi_process);
+    // One name for all of this client's locks.
+    let name = holder.name();
+    let locks = name.clone().map_or(CrossProcessLockConfig::SingleProcess, CrossProcessLockConfig::multi_process);
     let base = base_client(&store_config(store_dir, holder).passphrase(Some(passphrase)), &locks).await?;
     let client = crate::tls::sdk(Client::builder())
         .homeserver_url(homeserver_url)
@@ -386,8 +402,8 @@ async fn build_client_with_encryption(
         .build()
         .await?;
     // Only OAuth sessions use it; it takes effect when the session is restored.
-    if let Some(name) = holder.name() {
-        client.oauth().enable_cross_process_refresh_lock(name.to_owned()).await?;
+    if let Some(name) = name {
+        client.oauth().enable_cross_process_refresh_lock(name).await?;
     }
     let (reload, save) = (sessions.clone(), sessions.clone());
     client
@@ -654,7 +670,7 @@ impl Account {
         // A push handled without the engine may write the crypto store (ADR 0010): with the
         // lock, each sync waits for a push to finish and reloads what it changed (`sync_once_locked`).
         if let Some(name) = holder.name()
-            && let Err(error) = client.encryption().enable_cross_process_store_lock(name.to_owned()).await
+            && let Err(error) = client.encryption().enable_cross_process_store_lock(name).await
         {
             eprintln!("matrix-core: could not share the crypto store with pushes: {error}");
         }
@@ -1065,6 +1081,25 @@ impl Account {
         list.spaces.sort_by_cached_key(|space| space.name.to_lowercase());
         list.invitations.sort_by_cached_key(|invite| invite.name.to_lowercase());
         Some(list)
+    }
+
+    /// Sends `message` into `key`'s thread, or as a reply to `reply_to`, without an open
+    /// timeline (from a notification): the relations are added by hand, the room's thread
+    /// root standing in as the message answered in a thread. Uploads need the timeline.
+    pub async fn send_related(
+        &self,
+        key: &TimelineKey,
+        reply_to: Option<&str>,
+        message: &Outgoing,
+    ) -> Result<(), Error> {
+        let room = self.joined_room(&key.room_id)?;
+        let Some(content) = crate::outgoing::event(message)? else {
+            return Err(Error::Unsupported("sending a file into a thread that isn't open"));
+        };
+        let thread = key.thread.as_deref();
+        let content = crate::outgoing::related(content, thread, reply_to, thread)?;
+        room.send_queue().send(content).await?;
+        Ok(())
     }
 
     /// Queues a message for a joined room. The send queue persists it and retries until the
@@ -1711,7 +1746,7 @@ mod tests {
         client.restore_session(session).await.expect("restore test session");
         // As `ready` does for the engine, and the notification client for a push.
         if let Some(name) = holder.name() {
-            client.encryption().enable_cross_process_store_lock(name.to_owned()).await.expect("store lock");
+            client.encryption().enable_cross_process_store_lock(name).await.expect("store lock");
         }
         Account {
             id: AccountId::new("@a:example.org"),
@@ -1784,6 +1819,53 @@ mod tests {
         let push = sharing(&server.url(), &dir, Holder::Push).await;
         drop(push.client().encryption().spin_lock_store(None).await.expect("lock"));
         assert_eq!(engine.sync_once_locked(quick_sync()).await.expect("sync").next_batch, "s1");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_headless_action_should_not_run_while_the_engine_holds_the_crypto_store() {
+        let server = sync_server();
+        let dir = shared_dir("act-held");
+        let engine = sharing(&server.url(), &dir, Holder::Engine).await;
+        let push = sharing(&server.url(), &dir, Holder::Alone).await;
+        let _held =
+            engine.client().encryption().spin_lock_store(None).await.expect("lock").expect("multi-process locking");
+        let decline =
+            crate::push::PushAction::Decline { account: push.id().clone(), room_id: "!r:x".into(), call_id: None };
+        assert!(crate::push::act_locked(push.client(), &decline, Some(10)).await.is_err());
+    }
+
+    #[test]
+    fn two_clients_opened_for_pushes_should_hold_their_locks_under_names_of_their_own() {
+        assert_ne!(Holder::Push.name(), Holder::Push.name());
+        assert_eq!(Holder::Engine.name(), Holder::Engine.name());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_headless_action_should_not_run_while_another_one_holds_the_crypto_store() {
+        let server = sync_server();
+        let dir = shared_dir("act-two");
+        let first = sharing(&server.url(), &dir, Holder::Alone).await;
+        let second = sharing(&server.url(), &dir, Holder::Alone).await;
+        first.client().encryption().enable_cross_process_store_lock(push_holder()).await.expect("store lock");
+        let _held =
+            first.client().encryption().spin_lock_store(None).await.expect("lock").expect("multi-process locking");
+        let decline =
+            crate::push::PushAction::Decline { account: second.id().clone(), room_id: "!r:x".into(), call_id: None };
+        assert!(crate::push::act_locked(second.client(), &decline, Some(10)).await.is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_headless_action_should_run_once_the_crypto_store_is_free() {
+        let server = sync_server();
+        let dir = shared_dir("act-free");
+        let engine = sharing(&server.url(), &dir, Holder::Engine).await;
+        let push = sharing(&server.url(), &dir, Holder::Alone).await;
+        drop(engine.client().encryption().spin_lock_store(None).await.expect("lock"));
+        let decline =
+            crate::push::PushAction::Decline { account: push.id().clone(), room_id: "!r:x".into(), call_id: None };
+        // Letting go is written to the store a moment later: the default wait covers it.
+        let result = crate::push::act_locked(push.client(), &decline, None).await;
+        assert!(result.is_ok(), "{result:?}");
     }
 
     #[tokio::test(flavor = "multi_thread")]

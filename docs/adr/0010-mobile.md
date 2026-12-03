@@ -354,6 +354,115 @@ Date: 2026-11-16
   the microphone (and camera) first and send at once when they're already allowed. Rings buzz
   and loop the desktop's chime (`assets/sounds/ring.wav`, rendered from its `chime`) unless
   rings are silent.
+- **The call screen and conversation notifications** come from a native module of the app's own
+  (`modules/system-notifications`), where expo-notifications can't reach:
+  - _Rings:_ while the app isn't in front, a ring rings on the system's call screen
+    (`showCall`): CallKit on iOS (one call per ring, its UUID derived from `account|room`, so a
+    ring reported by a push and again by the engine is one call; ended at its lapse, or by
+    `endCall` when the ring leaves the store), Android's call-style notification on a ringtone
+    channel with Decline, Answer (voice) and, for a video call, Answer with video, as the ring
+    cards. Over the lock screen the full-screen intent opens the ring's own screen
+    (`RingActivity`: the caller and the same buttons, nothing of the app), whose answers ask to
+    unlock before the app opens. In front, the app's own ring cards ring as before, and their
+    chime plays only then; a ring moves with the app (to the call screen when it goes to the
+    background, back to the card on Android when it comes to front or the ring reaches the store
+    in front, even one a push put on the call screen; a push read while the app came to front
+    posts nothing), and `RingEnded` takes the
+    call screen down even for a ring that never reached the store (out of front the call screen rings; with ring sounds off Android's
+    rings silently, on a channel of its own without sound, since `setSilent` would keep its
+    full-screen call screen from showing on a locked phone; CallKit as the phone's settings say). A ring answered on the call screen
+    stays there until its own call ends (`CallEnded` for its room), so CallKit holds the call;
+    a CallKit reset hangs up the calls it answered.
+    CallKit keeps a tombstone of a ring declined on its screen or lapsed, so the engine hearing
+    it later doesn't ring again; the app ending a ring (`endCall`, its ring left the store) is
+    final and clears it, so a redial rings. A push's ring rings at most two minutes, as the
+    engine's (`RING_CAP`), and one the running engine saw end while the push was read stays
+    down. With nothing running, a push's ring stops at its own lifetime (Element Call's is 30 s)
+    rather than when the caller gives up: nothing syncs without the engine, and a MatrixRTC
+    call's end is a membership change no push rule sends.
+  - _Actions_ come back as `NotificationAction`s (answer, decline, hangUp, reply, open): through
+    the module's `onAction` while JavaScript listens, else queued for `takePendingActions` (an
+    Answer that launched the app), never both. An answer or decline waits up to 30 s for its ring
+    to reach the store (`whenRinging`: a cold start's first sync); an answer whose ring never
+    comes, or that the engine doesn't take (the microphone refused, the ring gone), takes the
+    call screen down; a hang-up before the engine took the answer declines the ring instead
+    (once it reaches the store), and the call screen keeps its memory of it meanwhile. A
+    hang-up after it is `HangUpIn` the ring's room: the engine, not the lagging store, decides
+    whether that is still the call under way, so a late End never ends a newer call. A reply
+    waits the same for its account to be restored; on iOS, a reply holds background time until
+    it is queued: taken natively when the response arrives (`ReplyTime`, a delegate of
+    expo-notifications' notification center from launch, since expo-notifications completes the
+    response at once) and ended by JavaScript, on expiry or after 25 s, whichever is first. Android's activity is the launcher, which any app may
+    start: it takes only answer and open, and only from intents carrying the install's secret
+    (`Actions.token`). A conversation's messages post in the order they came
+    (`inTurns`, one queue for pushes and the running engine: a push takes its turn when it
+    arrives, and whether the message was shown already is asked in the turn), whatever each
+    sender's picture or read waits; a call rings as soon as it is read. A push that couldn't
+    read its message ("New message") is provisional: it doesn't count as shown, and the full
+    notification, once the sync or a later push reads it, replaces it without alerting again
+    (`MessageNotification.quiet`, silent on Android). What is up for a message is asked of the
+    system (`alreadyUp`): the push that posted it may have run in a JavaScript context gone since,
+    or in the iOS extension, which marks the generic text it delivers `provisional` (its own
+    fallback, and the library's `Shown.provisional` for an event it couldn't decrypt). On Android
+    a message already in its conversation notification is left as it is (`showsMessage`, asked
+    before a generic one too), and each message takes its place at the time it was sent
+    (`Notification::sent_ms`), however late it was read, the newest keeping the tap and the
+    replies. On iOS a
+    replacement shown in front is listed without a banner. A
+    message
+    up in full already (the extension's, while the app was suspended) isn't shown again. A first room
+    list doesn't clear conversations it finds read: it comes from the local cache, written
+    before a message notified while the app was closed. Android's copy of a
+    posted notification lags `notify`, so the module keeps each conversation as last posted for
+    a few seconds (dropped when swiped away). One notification response expo-notifications hands
+    over twice (its saved copy and its event) acts once. A reply waits up to 10 s for a room the
+    first sync hasn't brought (joined elsewhere a moment ago); one that didn't go says so with
+    its words in a notification of its own, awaited before the task ends (on Android not inside the conversation, which reading the room takes down; one that went joins the conversation). A tap drops the module's cached copy of a conversation as a swipe does. A conversation's notification is the room's: reading one thread of it leaves it up until the room is read. A room
+    read in the app takes its conversation's notification down (`conversationsRead`), with any generic one a push posted for it (`genericIn`; a "Not sent" reply stays), so the
+    next message doesn't bring the read ones back. A push for a poll reads as its question. Each message's reply boxes are their own pending intents, so a newer
+    message can't retarget a reply being typed. On Android, Decline and the
+    replies go through a broadcast receiver to the headless JS task
+    `BetterMatrixNotificationAction` (`engine/notificationActionTask.ts`), which uses the running
+    engine or, with none, `act_on_push` (holding the crypto store's cross-process lock under a
+    name of its own per client, so neither the engine's sync nor a second reply writes it
+    meanwhile, and under a transaction ID per reply typed, so Android redelivering the task
+    after the app died sends it once; with the engine running such a reply is `ActOnPush`, the
+    same send under the same ID, once the engine's sync knows the room, since the send queue
+    makes its own IDs, given up after `SEND_WAIT` (15 s, a server's 429 asking longer) so the
+    task, 60 s, still says "Not sent"; either way the reply carries the body and HTML the
+    composer makes of it, `outgoingText`, so a spoiler's words never reach the plain body, and
+    its conversation shows that body); Answer and taps open the activity (Android 12 forbids
+    notification trampolines). CallKit's mute and hold aren't wired and spring back.
+  - _iOS with no screen up_: under the scene life cycle (Expo SDK 58) React Native starts only
+    when a screen connects, and iOS launches the app for a VoIP push, CallKit's Answer or End,
+    or a notification's reply without one (expo/expo#52878). `ScreenlessStart` starts it without
+    a screen then (`initializeReactHost`, handed over by the app delegate, which owns the React
+    Native factory a module's pod can't reach: `plugins/withScreenlessStart.js`, release builds
+    only), and `notificationActionTask.ts` boots the engine, which carries out the queued action
+    or the reply's notification response; a screen connecting later finds that engine running
+    (`runningStore`). A cold launch's link then reaches `Linking`'s events, not
+    `getInitialURL`. In front, the app's chime stays quiet while CallKit still rings for the
+    same calls, and a VoIP push arriving in front is ended at once (the app's card rings).
+  - _Android messages_ show as conversations (`MessagingStyle`, `showMessage`): one notification
+    per room, messages stacking, the sender as a `Person` with their picture, the room's name in
+    a group, RemoteInput boxes for Reply and Reply in thread; the conversation is posted again
+    at once, so the system's spinner stops, and the reply joins it once the engine took it
+    (queued), or "Not sent: …" when it failed (`showReply`). Without the module (Expo Go) messages
+    fall back to expo-notifications with the same categories, and calls to the ring cards.
+  - _iOS messages_ stay with expo-notifications (categories `message` and `message-in-thread`,
+    whose text-input actions don't open the app) and the extension, which sets the category,
+    puts `thread_root` in the push's data, and shows a communication notification
+    (`INSendMessageIntent` with the sender's `INPerson` and picture; the app has the
+    communication notifications entitlement). Its text then leaves out "Grace:" (`sender_body`):
+    the system names the sender.
+  - _Rings while the app isn't running:_ a push that is a ring (`PushContent::Call`) rings the
+    same call screen. Android's push task shows it from the headless fetch. iOS's extension hands
+    it to the app with `CXProvider.reportNewIncomingVoIPPushPayload`; the app, registered with
+    PushKit for VoIP at launch (no VoIP token is sent anywhere: no direct VoIP pushes, so the
+    gateway and Expo stay as they are), reports it to CallKit before PushKit's completion, as iOS
+    requires, and ends at once a payload that names no live ring. The extension's own
+    notification still shows (it can't drop a push), without its sound and passive (no banner
+    beside the call screen; a call notification donates no message to Siri).
 - **Call layouts are the desktop's, ported as pure TypeScript** (ADR 0009):
   - _Planner:_ `state/callLayout.ts` is `state::call_layout` line for line (Auto, Grid, Focus;
     tile identity by participant key and surface kind; equal 16:9 cells paging before 160×90 pt,
@@ -428,7 +537,8 @@ Date: 2026-11-16
     `front`, `back`, … and the stage's switch button picks the next.
   - _Audio route:_ communication mode while a call runs (`AudioManager` on Android, the
     `voiceChat` session on iOS), the earpiece for voice calls and the loudspeaker for video
-    calls, switchable on the stage.
+    calls, switchable on the stage. The store's call sets it (`installCallAudio`, from `boot`),
+    not a view, so a call answered on CallKit with no screen up gets it too.
     Without the module (Expo Go, tests) calls still work as voice: the stage shows faces and hides
     the camera and speaker controls.
 - **Screen sharing** is desktop-only: libwebrtc has no desktop capturer on phones, so
@@ -678,9 +788,12 @@ Date: 2026-11-16
     user's language), which the gateway sends as a mutable alert; Android's are data only.
   - _Engine:_ `Command::RegisterPusher` / `RemovePusher` (matrix-sdk's pusher API) and
     `Command::FetchNotification`, answered by `Event::PushContent` (`Message`, `Invite`,
-    `Hidden` for what can't be read, `Nothing` for what doesn't notify), fetched with
-    matrix-sdk-ui's `NotificationClient` (sliding sync, else `/context`, decrypting with the
-    account's store; `MultipleProcesses`, since the engine's own sync runs beside it).
+    `Call` for a ring, `Hidden` for what can't be read, `Nothing` for what doesn't notify),
+    fetched with matrix-sdk-ui's `NotificationClient` (sliding sync, else `/context`,
+    decrypting with the account's store; `MultipleProcesses`, since the engine's own sync runs
+    beside it). A ring is read as the sync reads it (`calls::ring_of`: a MatrixRTC `ring`, or a
+    one-to-one invite for this user); one already over, or the user's own, is `Nothing`. A
+    message carries its `NotificationKind`, the thread it is in and the sender's picture.
   - _Without the engine_ (`matrix_core::push::fetch_without_engine`): one account's store
     opened from the data directory and the secret store, the event fetched, the store closed,
     within 22 s. Its clients hold the SDK's cross-process locks as `push`, the engine's as
@@ -722,7 +835,27 @@ Date: 2026-11-16
     the app keeps them from showing; in the background the app leaves notifications of accounts
     with a pusher to the extension, since the two processes can't agree on what showed.
   - _Notification wording:_ the app and iOS extension use the sender's name as the title
-    for a one-to-one direct chat. Group notifications show the room and sender.
+    for a one-to-one direct chat. Group notifications show the room and sender. Media is worded
+    by its kind with the desktop's keys (`notify.kind.*` alone, `notify.kind_by.*` in a group:
+    "Sent an image", "Grace sent an image"), never by its file's name; a caption shows as text
+    (a spoiler in it hidden, as in text),
+    an emote after the sender's name (`messageBody`, and `matrix_ffi::push::message_body` from
+    `push-strings.json` in the extension).
+  - _Pictures:_ a push handled without the engine copies the sender's (or caller's) picture,
+    fetched at 192 px within 4 s, to `notification-pictures/` under the data directory
+    (`push::picture`, named by a hash of the media, fetched once; the folder keeps the newest
+    256, the rest fetched again when needed), and answers `FetchedPush`
+    with its path; with the engine running the app fetches it through `FetchMedia` and waits
+    at most 2 s. A notification never waits longer for its picture.
+  - _Replies from notifications:_ a message's notification offers Reply (into the
+    conversation, or the message's thread when it is in one) and Reply in thread (a thread on
+    the message; not offered for a message already in a thread): the categories `message` and
+    `message-in-thread`. The running engine sends them as the composer would (`replyCommand`:
+    Markdown, no mentions) with `Command::Send`, which now also sends into a thread whose
+    timeline isn't open (`Account::send_related` relates it by hand). Without the engine
+    (Android's headless action task) `push::act_without_engine` opens the account's store and
+    sends (`PushAction::Reply`), or declines a ringing call (`PushAction::Decline`: a one-to-one
+    invite is rejected; a MatrixRTC ring only stops ringing, as `DeclineCall` does), within 22 s.
   - _App:_ pushers follow the accounts, the push token and the settings (_Notifications on this
     device_, and per account when there are several) in `engine/push.ts`, deciding in
     `engine/pushRules.ts`; what this device registered is kept in `pushers.json`, and signing
@@ -752,7 +885,15 @@ Date: 2026-11-16
   engine's static library to export the `bm_*` symbols to the module's pod (the header is
   `MatrixCallMedia.h`) and `-ObjC` for libwebrtc's categories, and CallKit / Android's
   `ConnectionService` and a foreground service so calls survive the app going to the
-  background; incoming calls ring only while the app runs (no VoIP push). Frames are converted
+  background. The call screen (CallKit, PushKit's hand-off from the extension, and the audio
+  session CallKit activates, passed to libwebrtc's `RTCAudioSession` found at run time) was
+  written without Xcode: whether call audio starts after answering from the lock screen must be
+  checked on a device (`docs/push.md`). `reportNewIncomingVoIPPushPayload` needs Apple's
+  Notification Service Extension Filtering entitlement, granted on request: the push plugin's
+  `ringFromExtension` adds it, and until then a ring reaching a closed iPhone shows as a
+  notification. Android's conversation
+  notifications have no long-lived shortcuts yet, so Android 11+ doesn't list them under
+  Conversations. Frames are converted
   to RGBA and drawn by the CPU (fine for a handful of tiles; GPU textures would be cheaper).
   Screen sharing from phones isn't offered.
 - Push, still open: the extension and its linking were written without Xcode, and the extension
@@ -765,7 +906,7 @@ Date: 2026-11-16
   push (that needs Apple's notification-filtering entitlement), so a pusher whose removal
   failed may still show a generic notification on iOS until it is removed. iOS may kill a suspended app that holds SQLite locks in the shared container
   (`0xdead10cc`). An extension can't drop a push, so one that turns out to be nothing still
-  shows the generic text. Pushes don't update the badge. Calls still don't ring through push.
+  shows the generic text. Pushes don't update the badge.
 - Composer extras, still open: a room mention is made by room ID (`RoomSummary` carries no
   canonical alias, so `#` suggestions link `!id` without `via`); custom emoji in received HTML
   need their media handle written by the app (`mxcMedia`), which ties it to the engine's

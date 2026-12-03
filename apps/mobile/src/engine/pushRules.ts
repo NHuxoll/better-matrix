@@ -6,12 +6,15 @@
 import { z } from 'zod';
 import type {
   AccountId,
+  FetchedPush,
   Pusher,
   PushTarget,
   RoomSummary,
 } from '@better-matrix/matrix-native/types';
+import type { NotificationTaskPayload } from 'expo-notifications';
 
 import { wantsAttention } from '../state/sections';
+import { conversationOf, type InTurns } from './notificationRules';
 import type { Settings } from '../state/settings';
 import type { AccountData, PusherRegistration } from '../state/types';
 
@@ -320,6 +323,11 @@ export class Seen {
 
   constructor(private readonly limit = 500) {}
 
+  /** Whether the event was seen. */
+  has(account: AccountId, eventId: string): boolean {
+    return this.set.has(`${account}|${eventId}`);
+  }
+
   /** Marks the event seen; false when it was already. */
   mark(account: AccountId, eventId: string): boolean {
     const key = `${account}|${eventId}`;
@@ -376,4 +384,81 @@ export interface PushStrings {
   preview: string;
   hidden: string;
   invite: string;
+  /** What media says in a one-to-one chat, by the engine's `NotificationKind`. */
+  kinds: Record<string, string>;
+  /** What media says in a group, with `{{sender}}`. */
+  kinds_by: Record<string, string>;
+  emote: string;
+  call: string;
+  video_call: string;
+}
+
+/** What handling a push reaches outside itself (push.ts gives the app's; tests their own). */
+export interface PushSurroundings<S extends { getState(): { settings: Settings } }> {
+  /** The running app's store, once it booted (it may boot while a push is read). */
+  running(): S | null;
+  inFront(): boolean;
+  /** The saved settings, for a push read with nothing booted. */
+  readSettings(): Settings;
+  fetchThroughEngine(store: S, target: PushTarget): Promise<FetchedPush>;
+  fetchWithoutEngine(target: PushTarget, settings: Settings): Promise<FetchedPush>;
+  /** Whether the event wasn't shown yet, marking it shown. */
+  firstTime(target: PushTarget): boolean;
+  /** Whether the event was shown, without marking it. */
+  wasShown(target: PushTarget): boolean;
+  /** Its conversation's turns, shared with the running engine's notifications. */
+  inTurn: InTurns;
+  show(fetched: FetchedPush, settings: Settings, heardAt: number): Promise<void>;
+}
+
+/**
+ * Handles one push: fetches and decrypts its event, through the running engine or, with none,
+ * from the account's store, and shows it once. In front, the running engine notifies itself and
+ * the push is left alone.
+ */
+export async function handlePushIn<S extends { getState(): { settings: Settings } }>(
+  payload: NotificationTaskPayload,
+  around: PushSurroundings<S>,
+): Promise<void> {
+  if ('actionIdentifier' in payload) return;
+  const target = targetOfPush(payload.data);
+
+  if (!target) return;
+  const store = around.running();
+
+  if (store && around.inFront()) return;
+  // Headless: nothing booted, so the settings (and the language) come from the saved file.
+  const settings = store ? store.getState().settings : around.readSettings();
+
+  if (!pushAllowed(target.account, settings)) return;
+  const heardAt = Date.now();
+
+  const fetching = store
+    ? around.fetchThroughEngine(store, target)
+    : around.fetchWithoutEngine(target, settings);
+
+  const show = async (fetched: FetchedPush) => {
+    // Brought to front while it was read (perhaps booted then): the running engine has it (and
+    // a ring its card) now.
+    if (around.running() && around.inFront()) return;
+
+    if (fetched.content.type === 'Nothing') return;
+    // What couldn't be read is provisional: the running engine, reading it later, still shows
+    // it in full in its place.
+    const provisional = fetched.content.type === 'Hidden';
+
+    if (provisional ? around.wasShown(target) : !around.firstTime(target)) return;
+    await around.show(fetched, settings, heardAt);
+  };
+
+  const isCall = (fetched: FetchedPush) => fetched.content.type === 'Call';
+
+  // A call rings as soon as it is read. Anything else takes its conversation's turn now, so a
+  // later message read sooner still posts after it.
+  await Promise.all([
+    fetching.then((fetched) => (isCall(fetched) ? show(fetched) : undefined)),
+    around.inTurn(conversationOf(target.account, target.room_id), fetching, (fetched) =>
+      isCall(fetched) ? undefined : show(fetched),
+    ),
+  ]);
 }

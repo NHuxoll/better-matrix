@@ -116,6 +116,9 @@ typedef void (*UniffiCallbackInterfaceNativeCameraMethod1)(
 typedef void (*UniffiCallbackInterfaceNativeCameraMethod2)(
     uint64_t uniffi_handle, void *uniffi_out_return,
     RustCallStatus *rust_call_status);
+typedef void (*UniffiCallbackInterfacePushActionListenerMethod0)(
+    uint64_t uniffi_handle, RustBuffer error, void *uniffi_out_return,
+    RustCallStatus *rust_call_status);
 typedef void (*UniffiCallbackInterfacePushListenerMethod0)(
     uint64_t uniffi_handle, RustBuffer content, void *uniffi_out_return,
     RustCallStatus *rust_call_status);
@@ -138,6 +141,11 @@ typedef struct UniffiVTableCallbackInterfaceNativeCamera {
   UniffiCallbackInterfaceNativeCameraMethod1 start;
   UniffiCallbackInterfaceNativeCameraMethod2 stop;
 } UniffiVTableCallbackInterfaceNativeCamera;
+typedef struct UniffiVTableCallbackInterfacePushActionListener {
+  UniffiCallbackInterfaceFree uniffi_free;
+  UniffiCallbackInterfaceClone uniffi_clone;
+  UniffiCallbackInterfacePushActionListenerMethod0 on_done;
+} UniffiVTableCallbackInterfacePushActionListener;
 typedef struct UniffiVTableCallbackInterfacePushListener {
   UniffiCallbackInterfaceFree uniffi_free;
   UniffiCallbackInterfaceClone uniffi_clone;
@@ -188,6 +196,14 @@ void uniffi_matrix_ffi_fn_method_nativecamera_start(
     /*handle*/ uint64_t ptr, RustBuffer device, RustCallStatus *uniffi_out_err);
 void uniffi_matrix_ffi_fn_method_nativecamera_stop(
     /*handle*/ uint64_t ptr, RustCallStatus *uniffi_out_err);
+/*handle*/ uint64_t uniffi_matrix_ffi_fn_clone_pushactionlistener(
+    /*handle*/ uint64_t handle, RustCallStatus *uniffi_out_err);
+void uniffi_matrix_ffi_fn_free_pushactionlistener(
+    /*handle*/ uint64_t handle, RustCallStatus *uniffi_out_err);
+void uniffi_matrix_ffi_fn_init_callback_vtable_pushactionlistener(
+    UniffiVTableCallbackInterfacePushActionListener *vtable);
+void uniffi_matrix_ffi_fn_method_pushactionlistener_on_done(
+    /*handle*/ uint64_t ptr, RustBuffer error, RustCallStatus *uniffi_out_err);
 /*handle*/ uint64_t uniffi_matrix_ffi_fn_clone_pushlistener(
     /*handle*/ uint64_t handle, RustCallStatus *uniffi_out_err);
 void uniffi_matrix_ffi_fn_free_pushlistener(
@@ -199,6 +215,11 @@ void uniffi_matrix_ffi_fn_method_pushlistener_on_content(
     RustCallStatus *uniffi_out_err);
 void uniffi_matrix_ffi_fn_func_register_native_camera(
     /*handle*/ uint64_t camera, RustCallStatus *uniffi_out_err);
+void uniffi_matrix_ffi_fn_func_act_on_push(RustBuffer data_dir,
+                                           RustBuffer action,
+                                           /*handle*/ uint64_t secrets,
+                                           /*handle*/ uint64_t listener,
+                                           RustCallStatus *uniffi_out_err);
 void uniffi_matrix_ffi_fn_func_fetch_push(RustBuffer data_dir,
                                           RustBuffer target,
                                           /*handle*/ uint64_t secrets,
@@ -322,6 +343,7 @@ void ffi_matrix_ffi_rust_future_free_void(
 void ffi_matrix_ffi_rust_future_complete_void(
     /*handle*/ uint64_t handle, RustCallStatus *uniffi_out_err);
 uint16_t uniffi_matrix_ffi_checksum_func_register_native_camera();
+uint16_t uniffi_matrix_ffi_checksum_func_act_on_push();
 uint16_t uniffi_matrix_ffi_checksum_func_fetch_push();
 uint16_t uniffi_matrix_ffi_checksum_method_bridge_send();
 uint16_t uniffi_matrix_ffi_checksum_method_eventlistener_on_event();
@@ -331,6 +353,7 @@ uint16_t uniffi_matrix_ffi_checksum_method_nativesecrets_delete();
 uint16_t uniffi_matrix_ffi_checksum_method_nativecamera_cameras();
 uint16_t uniffi_matrix_ffi_checksum_method_nativecamera_start();
 uint16_t uniffi_matrix_ffi_checksum_method_nativecamera_stop();
+uint16_t uniffi_matrix_ffi_checksum_method_pushactionlistener_on_done();
 uint16_t uniffi_matrix_ffi_checksum_method_pushlistener_on_content();
 uint16_t uniffi_matrix_ffi_checksum_constructor_bridge_start();
 uint32_t ffi_matrix_ffi_uniffi_contract_version();
@@ -1163,6 +1186,118 @@ static void cleanup() {
 }
 } // namespace
   // uniffi::matrix_ffi::st::vtablecallbackinterfacenativecamera::vtablecallbackinterfacenativecamera::free
+
+// Callback function:
+// uniffi::matrix_ffi::st::vtablecallbackinterfacepushactionlistener::vtablecallbackinterfacepushactionlistener::free::UniffiCallbackInterfaceFree
+//
+// We have the following constraints:
+// - we need to pass a function pointer to Rust.
+// - we need a jsi::Runtime and jsi::Function to call into JS.
+// - function pointers can't store state, so we can't use a lamda.
+//
+// For this, we store a lambda as a global, as `rsLambda`. The `callback`
+// function calls the lambda, which itself calls the `body` which then calls
+// into JS.
+//
+// We then give the `callback` function pointer to Rust which will call the
+// lambda sometime in the future.
+namespace uniffi::matrix_ffi::st::vtablecallbackinterfacepushactionlistener::
+    vtablecallbackinterfacepushactionlistener::free {
+using namespace facebook;
+
+// We need to store a lambda in a global so we can call it from
+// a function pointer. The function pointer is passed to Rust.
+static std::function<void(uint64_t)> rsLambda = nullptr;
+
+// This is the main body of the callback. It's called from the lambda,
+// which itself is called from the callback function which is passed to Rust.
+static void body(jsi::Runtime &rt,
+                 std::shared_ptr<uniffi_runtime::UniffiCallInvoker> callInvoker,
+                 std::shared_ptr<jsi::Value> callbackValue,
+                 uint64_t rs_handle) {
+
+  // Convert the arguments from Rust, into jsi::Values.
+  // We'll use the Bridging class to do this…
+  auto js_handle =
+      uniffi_jsi::Bridging<uint64_t>::toJs(rt, callInvoker, rs_handle);
+
+  // Now we are ready to call the callback.
+  // We are already on the JS thread, because this `body` function was
+  // invoked from the CallInvoker.
+  try {
+    // Getting the callback function
+    auto cb = callbackValue->asObject(rt).asFunction(rt);
+    auto uniffiResult = cb.call(rt, js_handle);
+
+  } catch (const jsi::JSError &error) {
+    std::cout << "Error in callback UniffiCallbackInterfaceFree: "
+              << error.what() << std::endl;
+    throw error;
+  }
+}
+
+static void callback(uint64_t rs_handle) {
+  // If the runtime has shutdown, then there is no point in trying to
+  // call into Javascript. BUT how do we tell if the runtime has shutdown?
+  //
+  // Answer: the module destructor calls into callback `cleanup` method,
+  // which nulls out the rsLamda.
+  //
+  // If rsLamda is null, then there is no runtime to call into.
+  if (rsLambda == nullptr) {
+    // This only occurs when destructors are calling into Rust free/drop,
+    // which causes the JS callback to be dropped.
+    return;
+  }
+
+  // The runtime, the actual callback jsi::funtion, and the callInvoker
+  // are all in the lambda.
+  rsLambda(rs_handle);
+}
+
+[[maybe_unused]] static UniffiCallbackInterfaceFree
+makeCallbackFunction( // uniffi::matrix_ffi::st::vtablecallbackinterfacepushactionlistener::vtablecallbackinterfacepushactionlistener::free
+    jsi::Runtime &rt,
+    std::shared_ptr<uniffi_runtime::UniffiCallInvoker> callInvoker,
+    const jsi::Value &value) {
+  if (rsLambda != nullptr) {
+    // `makeCallbackFunction` is called in two circumstances:
+    //
+    // 1. at startup, when initializing callback interface vtables.
+    // 2. when polling futures. This happens at least once per future that is
+    //    exposed to Javascript. We know that this is always the same function,
+    //    `uniffiFutureContinuationCallback` in `async-rust-calls.ts`.
+    //
+    // We can therefore return the callback function without making anything
+    // new if we've been initialized already.
+    return callback;
+  }
+  auto callbackFunction = value.asObject(rt).asFunction(rt);
+  auto callbackValue = std::make_shared<jsi::Value>(rt, callbackFunction);
+  rsLambda = [&rt, callInvoker, callbackValue](uint64_t rs_handle) {
+    // We immediately make a lambda which will do the work of transforming the
+    // arguments into JSI values and calling the callback.
+    uniffi_runtime::UniffiCallFunc jsLambda =
+        [callInvoker, callbackValue, rs_handle](jsi::Runtime &rt) mutable {
+          body(rt, callInvoker, callbackValue, rs_handle);
+        };
+    // We'll then call that lambda from the callInvoker which will
+    // look after calling it on the correct thread.
+
+    callInvoker->invokeNonBlocking(rt, jsLambda);
+  };
+  return callback;
+}
+
+// This method is called from the destructor of NativeMatrixFfi, which only
+// happens when the jsi::Runtime is being destroyed.
+static void cleanup() {
+  // The lambda holds a reference to the the Runtime, so when this is nulled
+  // out, then the pointer will no longer be left dangling.
+  rsLambda = nullptr;
+}
+} // namespace
+  // uniffi::matrix_ffi::st::vtablecallbackinterfacepushactionlistener::vtablecallbackinterfacepushactionlistener::free
 
 // Callback function:
 // uniffi::matrix_ffi::st::vtablecallbackinterfacepushlistener::vtablecallbackinterfacepushlistener::free::UniffiCallbackInterfaceFree
@@ -3547,6 +3682,301 @@ template <> struct Bridging<UniffiVTableCallbackInterfaceNativeCamera> {
 
 } // namespace uniffi::matrix_ffi
   // Implementation of CallbackInterfaceClone for vtable field uniffi_clone in
+  // VTableCallbackInterfacePushActionListener
+
+// Callback function:
+// uniffi::matrix_ffi::cb::callbackinterfaceclone::vtablecallbackinterfacepushactionlistener::UniffiCallbackInterfaceClone
+//
+// We have the following constraints:
+// - we need to pass a function pointer to Rust.
+// - we need a jsi::Runtime and jsi::Function to call into JS.
+// - function pointers can't store state, so we can't use a lamda.
+//
+// For this, we store a lambda as a global, as `rsLambda`. The `callback`
+// function calls the lambda, which itself calls the `body` which then calls
+// into JS.
+//
+// We then give the `callback` function pointer to Rust which will call the
+// lambda sometime in the future.
+namespace uniffi::matrix_ffi::cb::callbackinterfaceclone::
+    vtablecallbackinterfacepushactionlistener {
+using namespace facebook;
+
+// We need to store a lambda in a global so we can call it from
+// a function pointer. The function pointer is passed to Rust.
+static std::function<void(uint64_t, uint64_t *)> rsLambda = nullptr;
+
+// This is the main body of the callback. It's called from the lambda,
+// which itself is called from the callback function which is passed to Rust.
+static void body(jsi::Runtime &rt,
+                 std::shared_ptr<uniffi_runtime::UniffiCallInvoker> callInvoker,
+                 std::shared_ptr<jsi::Value> callbackValue, uint64_t rs_handle,
+                 uint64_t *uniffi_direct_return) {
+
+  // Convert the arguments from Rust, into jsi::Values.
+  // We'll use the Bridging class to do this…
+  auto js_handle =
+      uniffi_jsi::Bridging<uint64_t>::toJs(rt, callInvoker, rs_handle);
+
+  // Now we are ready to call the callback.
+  // We are already on the JS thread, because this `body` function was
+  // invoked from the CallInvoker.
+  try {
+    // Getting the callback function
+    auto cb = callbackValue->asObject(rt).asFunction(rt);
+    auto uniffiResult = cb.call(rt, js_handle);
+
+    // Write the direct return value back to the caller.
+    if (uniffi_direct_return != nullptr) {
+      *uniffi_direct_return =
+          uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, uniffiResult);
+    }
+  } catch (const jsi::JSError &error) {
+    std::cout << "Error in callback UniffiCallbackInterfaceClone: "
+              << error.what() << std::endl;
+    throw error;
+  }
+}
+
+static uint64_t callback(uint64_t rs_handle) {
+  // If the runtime has shutdown, then there is no point in trying to
+  // call into Javascript. BUT how do we tell if the runtime has shutdown?
+  //
+  // Answer: the module destructor calls into callback `cleanup` method,
+  // which nulls out the rsLamda.
+  //
+  // If rsLamda is null, then there is no runtime to call into.
+  if (rsLambda == nullptr) {
+    // This only occurs when destructors are calling into Rust free/drop,
+    // which causes the JS callback to be dropped.
+    return 0;
+  }
+  uint64_t uniffi_result = 0;
+
+  // The runtime, the actual callback jsi::funtion, and the callInvoker
+  // are all in the lambda.
+  rsLambda(rs_handle, &uniffi_result);
+  return uniffi_result;
+}
+
+[[maybe_unused]] static UniffiCallbackInterfaceClone
+makeCallbackFunction( // uniffi::matrix_ffi::cb::callbackinterfaceclone::vtablecallbackinterfacepushactionlistener
+    jsi::Runtime &rt,
+    std::shared_ptr<uniffi_runtime::UniffiCallInvoker> callInvoker,
+    const jsi::Value &value) {
+  if (rsLambda != nullptr) {
+    // `makeCallbackFunction` is called in two circumstances:
+    //
+    // 1. at startup, when initializing callback interface vtables.
+    // 2. when polling futures. This happens at least once per future that is
+    //    exposed to Javascript. We know that this is always the same function,
+    //    `uniffiFutureContinuationCallback` in `async-rust-calls.ts`.
+    //
+    // We can therefore return the callback function without making anything
+    // new if we've been initialized already.
+    return callback;
+  }
+  auto callbackFunction = value.asObject(rt).asFunction(rt);
+  auto callbackValue = std::make_shared<jsi::Value>(rt, callbackFunction);
+  rsLambda = [&rt, callInvoker, callbackValue](uint64_t rs_handle,
+                                               uint64_t *uniffi_direct_return) {
+    // We immediately make a lambda which will do the work of transforming the
+    // arguments into JSI values and calling the callback.
+    uniffi_runtime::UniffiCallFunc jsLambda =
+        [callInvoker, callbackValue, rs_handle,
+         uniffi_direct_return](jsi::Runtime &rt) mutable {
+          body(rt, callInvoker, callbackValue, rs_handle, uniffi_direct_return);
+        };
+    // We'll then call that lambda from the callInvoker which will
+    // look after calling it on the correct thread.
+    callInvoker->invokeBlocking(rt, jsLambda);
+  };
+  return callback;
+}
+
+// This method is called from the destructor of NativeMatrixFfi, which only
+// happens when the jsi::Runtime is being destroyed.
+static void cleanup() {
+  // The lambda holds a reference to the the Runtime, so when this is nulled
+  // out, then the pointer will no longer be left dangling.
+  rsLambda = nullptr;
+}
+} // namespace
+  // uniffi::matrix_ffi::cb::callbackinterfaceclone::vtablecallbackinterfacepushactionlistener
+  // Implementation of CallbackInterfacePushActionListenerMethod0 for vtable
+  // field on_done in VTableCallbackInterfacePushActionListener
+
+// Callback function:
+// uniffi::matrix_ffi::cb::callbackinterfacepushactionlistenermethod0::vtablecallbackinterfacepushactionlistener::UniffiCallbackInterfacePushActionListenerMethod0
+//
+// We have the following constraints:
+// - we need to pass a function pointer to Rust.
+// - we need a jsi::Runtime and jsi::Function to call into JS.
+// - function pointers can't store state, so we can't use a lamda.
+//
+// For this, we store a lambda as a global, as `rsLambda`. The `callback`
+// function calls the lambda, which itself calls the `body` which then calls
+// into JS.
+//
+// We then give the `callback` function pointer to Rust which will call the
+// lambda sometime in the future.
+namespace uniffi::matrix_ffi::cb::callbackinterfacepushactionlistenermethod0::
+    vtablecallbackinterfacepushactionlistener {
+using namespace facebook;
+
+// We need to store a lambda in a global so we can call it from
+// a function pointer. The function pointer is passed to Rust.
+static std::function<void(uint64_t, RustBuffer, void *, RustCallStatus *)>
+    rsLambda = nullptr;
+
+// This is the main body of the callback. It's called from the lambda,
+// which itself is called from the callback function which is passed to Rust.
+static void body(jsi::Runtime &rt,
+                 std::shared_ptr<uniffi_runtime::UniffiCallInvoker> callInvoker,
+                 std::shared_ptr<jsi::Value> callbackValue,
+                 uint64_t rs_uniffiHandle, RustBuffer rs_error,
+                 void *rs_uniffiOutReturn, RustCallStatus *uniffi_call_status) {
+
+  // Convert the arguments from Rust, into jsi::Values.
+  // We'll use the Bridging class to do this…
+  auto js_uniffiHandle =
+      uniffi_jsi::Bridging<uint64_t>::toJs(rt, callInvoker, rs_uniffiHandle);
+  auto js_error =
+      uniffi::matrix_ffi::Bridging<RustBuffer>::toJs(rt, callInvoker, rs_error);
+
+  // Now we are ready to call the callback.
+  // We are already on the JS thread, because this `body` function was
+  // invoked from the CallInvoker.
+  try {
+    // Getting the callback function
+    auto cb = callbackValue->asObject(rt).asFunction(rt);
+    auto uniffiResult = cb.call(rt, js_uniffiHandle, js_error);
+
+    // Now copy the result back from JS into the RustCallStatus object.
+    uniffi::matrix_ffi::Bridging<RustCallStatus>::copyFromJs(
+        rt, callInvoker, uniffiResult, uniffi_call_status);
+
+    if (uniffi_call_status->code != UNIFFI_CALL_STATUS_OK) {
+      // The JS callback finished abnormally, so we cannot retrieve the return
+      // value.
+      return;
+    }
+
+  } catch (const jsi::JSError &error) {
+    std::cout << "Error in callback "
+                 "UniffiCallbackInterfacePushActionListenerMethod0: "
+              << error.what() << std::endl;
+    throw error;
+  }
+}
+
+static void callback(uint64_t rs_uniffiHandle, RustBuffer rs_error,
+                     void *rs_uniffiOutReturn,
+                     RustCallStatus *uniffi_call_status) {
+  // If the runtime has shutdown, then there is no point in trying to
+  // call into Javascript. BUT how do we tell if the runtime has shutdown?
+  //
+  // Answer: the module destructor calls into callback `cleanup` method,
+  // which nulls out the rsLamda.
+  //
+  // If rsLamda is null, then there is no runtime to call into.
+  if (rsLambda == nullptr) {
+    // This only occurs when destructors are calling into Rust free/drop,
+    // which causes the JS callback to be dropped.
+    return;
+  }
+
+  // The runtime, the actual callback jsi::funtion, and the callInvoker
+  // are all in the lambda.
+  rsLambda(rs_uniffiHandle, rs_error, rs_uniffiOutReturn, uniffi_call_status);
+}
+
+[[maybe_unused]] static UniffiCallbackInterfacePushActionListenerMethod0
+makeCallbackFunction( // uniffi::matrix_ffi::cb::callbackinterfacepushactionlistenermethod0::vtablecallbackinterfacepushactionlistener
+    jsi::Runtime &rt,
+    std::shared_ptr<uniffi_runtime::UniffiCallInvoker> callInvoker,
+    const jsi::Value &value) {
+  if (rsLambda != nullptr) {
+    // `makeCallbackFunction` is called in two circumstances:
+    //
+    // 1. at startup, when initializing callback interface vtables.
+    // 2. when polling futures. This happens at least once per future that is
+    //    exposed to Javascript. We know that this is always the same function,
+    //    `uniffiFutureContinuationCallback` in `async-rust-calls.ts`.
+    //
+    // We can therefore return the callback function without making anything
+    // new if we've been initialized already.
+    return callback;
+  }
+  auto callbackFunction = value.asObject(rt).asFunction(rt);
+  auto callbackValue = std::make_shared<jsi::Value>(rt, callbackFunction);
+  rsLambda = [&rt, callInvoker, callbackValue](
+                 uint64_t rs_uniffiHandle, RustBuffer rs_error,
+                 void *rs_uniffiOutReturn, RustCallStatus *uniffi_call_status) {
+    // We immediately make a lambda which will do the work of transforming the
+    // arguments into JSI values and calling the callback.
+    uniffi_runtime::UniffiCallFunc jsLambda =
+        [callInvoker, callbackValue, rs_uniffiHandle, rs_error,
+         rs_uniffiOutReturn, uniffi_call_status](jsi::Runtime &rt) mutable {
+          body(rt, callInvoker, callbackValue, rs_uniffiHandle, rs_error,
+               rs_uniffiOutReturn, uniffi_call_status);
+        };
+    // We'll then call that lambda from the callInvoker which will
+    // look after calling it on the correct thread.
+    callInvoker->invokeBlocking(rt, jsLambda);
+  };
+  return callback;
+}
+
+// This method is called from the destructor of NativeMatrixFfi, which only
+// happens when the jsi::Runtime is being destroyed.
+static void cleanup() {
+  // The lambda holds a reference to the the Runtime, so when this is nulled
+  // out, then the pointer will no longer be left dangling.
+  rsLambda = nullptr;
+}
+} // namespace
+  // uniffi::matrix_ffi::cb::callbackinterfacepushactionlistenermethod0::vtablecallbackinterfacepushactionlistener
+namespace uniffi::matrix_ffi {
+using namespace facebook;
+using CallInvoker = uniffi_runtime::UniffiCallInvoker;
+
+template <> struct Bridging<UniffiVTableCallbackInterfacePushActionListener> {
+  static UniffiVTableCallbackInterfacePushActionListener
+  fromJs(jsi::Runtime &rt, std::shared_ptr<CallInvoker> callInvoker,
+         const jsi::Value &jsValue) {
+    // Check if the input is an object
+    if (!jsValue.isObject()) {
+      throw jsi::JSError(rt, "Expected an object for "
+                             "UniffiVTableCallbackInterfacePushActionListener");
+    }
+
+    // Get the object from the jsi::Value
+    auto jsObject = jsValue.getObject(rt);
+
+    // Create the vtable struct
+    UniffiVTableCallbackInterfacePushActionListener rsObject;
+
+    // Create the vtable from the js callbacks.
+    rsObject.uniffi_free =
+        uniffi::matrix_ffi::st::vtablecallbackinterfacepushactionlistener::
+            vtablecallbackinterfacepushactionlistener::free::
+                makeCallbackFunction(rt, callInvoker,
+                                     jsObject.getProperty(rt, "uniffi_free"));
+    rsObject.uniffi_clone = uniffi::matrix_ffi::cb::callbackinterfaceclone::
+        vtablecallbackinterfacepushactionlistener::makeCallbackFunction(
+            rt, callInvoker, jsObject.getProperty(rt, "uniffi_clone"));
+    rsObject.on_done =
+        uniffi::matrix_ffi::cb::callbackinterfacepushactionlistenermethod0::
+            vtablecallbackinterfacepushactionlistener::makeCallbackFunction(
+                rt, callInvoker, jsObject.getProperty(rt, "on_done"));
+
+    return rsObject;
+  }
+};
+
+} // namespace uniffi::matrix_ffi
+  // Implementation of CallbackInterfaceClone for vtable field uniffi_clone in
   // VTableCallbackInterfacePushListener
 
 // Callback function:
@@ -4137,6 +4567,53 @@ NativeMatrixFfi::NativeMatrixFfi(
             return this->cpp_uniffi_matrix_ffi_fn_method_nativecamera_stop(
                 rt, thisVal, args, count);
           });
+  props["ubrn_uniffi_matrix_ffi_fn_clone_pushactionlistener"] =
+      jsi::Function::createFromHostFunction(
+          rt,
+          jsi::PropNameID::forAscii(
+              rt, "ubrn_uniffi_matrix_ffi_fn_clone_pushactionlistener"),
+          1,
+          [this](jsi::Runtime &rt, const jsi::Value &thisVal,
+                 const jsi::Value *args, size_t count) -> jsi::Value {
+            return this->cpp_uniffi_matrix_ffi_fn_clone_pushactionlistener(
+                rt, thisVal, args, count);
+          });
+  props["ubrn_uniffi_matrix_ffi_fn_free_pushactionlistener"] =
+      jsi::Function::createFromHostFunction(
+          rt,
+          jsi::PropNameID::forAscii(
+              rt, "ubrn_uniffi_matrix_ffi_fn_free_pushactionlistener"),
+          1,
+          [this](jsi::Runtime &rt, const jsi::Value &thisVal,
+                 const jsi::Value *args, size_t count) -> jsi::Value {
+            return this->cpp_uniffi_matrix_ffi_fn_free_pushactionlistener(
+                rt, thisVal, args, count);
+          });
+  props["ubrn_uniffi_matrix_ffi_fn_init_callback_vtable_pushactionlistener"] =
+      jsi::Function::createFromHostFunction(
+          rt,
+          jsi::PropNameID::forAscii(rt, "ubrn_uniffi_matrix_ffi_fn_init_"
+                                        "callback_vtable_pushactionlistener"),
+          1,
+          [this](jsi::Runtime &rt, const jsi::Value &thisVal,
+                 const jsi::Value *args, size_t count) -> jsi::Value {
+            return this
+                ->cpp_uniffi_matrix_ffi_fn_init_callback_vtable_pushactionlistener(
+                    rt, thisVal, args, count);
+          });
+  props["ubrn_uniffi_matrix_ffi_fn_method_pushactionlistener_on_done"] =
+      jsi::Function::createFromHostFunction(
+          rt,
+          jsi::PropNameID::forAscii(
+              rt,
+              "ubrn_uniffi_matrix_ffi_fn_method_pushactionlistener_on_done"),
+          2,
+          [this](jsi::Runtime &rt, const jsi::Value &thisVal,
+                 const jsi::Value *args, size_t count) -> jsi::Value {
+            return this
+                ->cpp_uniffi_matrix_ffi_fn_method_pushactionlistener_on_done(
+                    rt, thisVal, args, count);
+          });
   props["ubrn_uniffi_matrix_ffi_fn_clone_pushlistener"] =
       jsi::Function::createFromHostFunction(
           rt,
@@ -4195,6 +4672,17 @@ NativeMatrixFfi::NativeMatrixFfi(
             return this->cpp_uniffi_matrix_ffi_fn_func_register_native_camera(
                 rt, thisVal, args, count);
           });
+  props["ubrn_uniffi_matrix_ffi_fn_func_act_on_push"] =
+      jsi::Function::createFromHostFunction(
+          rt,
+          jsi::PropNameID::forAscii(
+              rt, "ubrn_uniffi_matrix_ffi_fn_func_act_on_push"),
+          4,
+          [this](jsi::Runtime &rt, const jsi::Value &thisVal,
+                 const jsi::Value *args, size_t count) -> jsi::Value {
+            return this->cpp_uniffi_matrix_ffi_fn_func_act_on_push(rt, thisVal,
+                                                                   args, count);
+          });
   props["ubrn_uniffi_matrix_ffi_fn_func_fetch_push"] =
       jsi::Function::createFromHostFunction(
           rt,
@@ -4218,6 +4706,17 @@ NativeMatrixFfi::NativeMatrixFfi(
             return this
                 ->cpp_uniffi_matrix_ffi_checksum_func_register_native_camera(
                     rt, thisVal, args, count);
+          });
+  props["ubrn_uniffi_matrix_ffi_checksum_func_act_on_push"] =
+      jsi::Function::createFromHostFunction(
+          rt,
+          jsi::PropNameID::forAscii(
+              rt, "ubrn_uniffi_matrix_ffi_checksum_func_act_on_push"),
+          0,
+          [this](jsi::Runtime &rt, const jsi::Value &thisVal,
+                 const jsi::Value *args, size_t count) -> jsi::Value {
+            return this->cpp_uniffi_matrix_ffi_checksum_func_act_on_push(
+                rt, thisVal, args, count);
           });
   props["ubrn_uniffi_matrix_ffi_checksum_func_fetch_push"] =
       jsi::Function::createFromHostFunction(
@@ -4328,6 +4827,18 @@ NativeMatrixFfi::NativeMatrixFfi(
                 ->cpp_uniffi_matrix_ffi_checksum_method_nativecamera_stop(
                     rt, thisVal, args, count);
           });
+  props["ubrn_uniffi_matrix_ffi_checksum_method_pushactionlistener_on_done"] =
+      jsi::Function::createFromHostFunction(
+          rt,
+          jsi::PropNameID::forAscii(rt, "ubrn_uniffi_matrix_ffi_checksum_"
+                                        "method_pushactionlistener_on_done"),
+          0,
+          [this](jsi::Runtime &rt, const jsi::Value &thisVal,
+                 const jsi::Value *args, size_t count) -> jsi::Value {
+            return this
+                ->cpp_uniffi_matrix_ffi_checksum_method_pushactionlistener_on_done(
+                    rt, thisVal, args, count);
+          });
   props["ubrn_uniffi_matrix_ffi_checksum_method_pushlistener_on_content"] =
       jsi::Function::createFromHostFunction(
           rt,
@@ -4413,6 +4924,18 @@ NativeMatrixFfi::NativeMatrixFfi(
                 ->cpp_uniffi_internal_fn_method_nativecamera_ffi__bless_pointer(
                     rt, thisVal, args, count);
           });
+  props["ubrn_uniffi_internal_fn_method_pushactionlistener_ffi__bless_"
+        "pointer"] = jsi::Function::createFromHostFunction(
+      rt,
+      jsi::PropNameID::forAscii(rt, "ubrn_uniffi_internal_fn_method_"
+                                    "pushactionlistener_ffi__bless_pointer"),
+      1,
+      [this](jsi::Runtime &rt, const jsi::Value &thisVal,
+             const jsi::Value *args, size_t count) -> jsi::Value {
+        return this
+            ->cpp_uniffi_internal_fn_method_pushactionlistener_ffi__bless_pointer(
+                rt, thisVal, args, count);
+      });
   props["ubrn_uniffi_internal_fn_method_pushlistener_ffi__bless_pointer"] =
       jsi::Function::createFromHostFunction(
           rt,
@@ -4571,6 +5094,8 @@ NativeMatrixFfi::~NativeMatrixFfi() {
       vtablecallbackinterfacenativesecrets::free::cleanup();
   uniffi::matrix_ffi::st::vtablecallbackinterfacenativecamera::
       vtablecallbackinterfacenativecamera::free::cleanup();
+  uniffi::matrix_ffi::st::vtablecallbackinterfacepushactionlistener::
+      vtablecallbackinterfacepushactionlistener::free::cleanup();
   uniffi::matrix_ffi::st::vtablecallbackinterfacepushlistener::
       vtablecallbackinterfacepushlistener::free::cleanup();
   uniffi::matrix_ffi::cb::callbackinterfaceclone::
@@ -4593,6 +5118,10 @@ NativeMatrixFfi::~NativeMatrixFfi() {
       vtablecallbackinterfacenativecamera::cleanup();
   uniffi::matrix_ffi::cb::callbackinterfacenativecameramethod2::
       vtablecallbackinterfacenativecamera::cleanup();
+  uniffi::matrix_ffi::cb::callbackinterfaceclone::
+      vtablecallbackinterfacepushactionlistener::cleanup();
+  uniffi::matrix_ffi::cb::callbackinterfacepushactionlistenermethod0::
+      vtablecallbackinterfacepushactionlistener::cleanup();
   uniffi::matrix_ffi::cb::callbackinterfaceclone::
       vtablecallbackinterfacepushlistener::cleanup();
   uniffi::matrix_ffi::cb::callbackinterfacepushlistenermethod0::
@@ -4680,6 +5209,21 @@ NativeMatrixFfi::cpp_uniffi_internal_fn_method_nativecamera_ffi__bless_pointer(
   auto static destructor = [](uint64_t p) {
     RustCallStatus status = {0};
     uniffi_matrix_ffi_fn_free_nativecamera(p, &status);
+  };
+  auto ptrObj =
+      std::make_shared<uniffi_jsi::DestructibleObject>(pointer, destructor);
+  auto obj = jsi::Object::createFromHostObject(rt, ptrObj);
+  return jsi::Value(rt, obj);
+}
+jsi::Value NativeMatrixFfi::
+    cpp_uniffi_internal_fn_method_pushactionlistener_ffi__bless_pointer(
+        jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
+        size_t count) {
+  auto pointer =
+      uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[0]);
+  auto static destructor = [](uint64_t p) {
+    RustCallStatus status = {0};
+    uniffi_matrix_ffi_fn_free_pushactionlistener(p, &status);
   };
   auto ptrObj =
       std::make_shared<uniffi_jsi::DestructibleObject>(pointer, destructor);
@@ -5009,6 +5553,66 @@ jsi::Value NativeMatrixFfi::cpp_uniffi_matrix_ffi_fn_method_nativecamera_stop(
 
   return jsi::Value::undefined();
 }
+jsi::Value NativeMatrixFfi::cpp_uniffi_matrix_ffi_fn_clone_pushactionlistener(
+    jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
+    size_t count) {
+  RustCallStatus status =
+      uniffi::matrix_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
+  auto value = uniffi_matrix_ffi_fn_clone_pushactionlistener(
+      uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker,
+                                                        args[0]),
+      &status);
+  uniffi::matrix_ffi::Bridging<RustCallStatus>::copyIntoJs(
+      rt, callInvoker, status, args[count - 1]);
+
+  return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker,
+                                                         value);
+}
+jsi::Value NativeMatrixFfi::cpp_uniffi_matrix_ffi_fn_free_pushactionlistener(
+    jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
+    size_t count) {
+  RustCallStatus status =
+      uniffi::matrix_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
+  uniffi_matrix_ffi_fn_free_pushactionlistener(
+      uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker,
+                                                        args[0]),
+      &status);
+  uniffi::matrix_ffi::Bridging<RustCallStatus>::copyIntoJs(
+      rt, callInvoker, status, args[count - 1]);
+
+  return jsi::Value::undefined();
+}
+jsi::Value NativeMatrixFfi::
+    cpp_uniffi_matrix_ffi_fn_init_callback_vtable_pushactionlistener(
+        jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
+        size_t count) {
+  auto vtableInstance = uniffi::matrix_ffi::Bridging<
+      UniffiVTableCallbackInterfacePushActionListener>::fromJs(rt, callInvoker,
+                                                               args[0]);
+
+  std::lock_guard<std::mutex> lock(uniffi::matrix_ffi::registry::vtableMutex);
+  uniffi_matrix_ffi_fn_init_callback_vtable_pushactionlistener(
+      uniffi::matrix_ffi::registry::putTable(
+          "UniffiVTableCallbackInterfacePushActionListener", vtableInstance));
+  return jsi::Value::undefined();
+}
+jsi::Value
+NativeMatrixFfi::cpp_uniffi_matrix_ffi_fn_method_pushactionlistener_on_done(
+    jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
+    size_t count) {
+  RustCallStatus status =
+      uniffi::matrix_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
+  uniffi_matrix_ffi_fn_method_pushactionlistener_on_done(
+      uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker,
+                                                        args[0]),
+      uniffi::matrix_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker,
+                                                       args[1]),
+      &status);
+  uniffi::matrix_ffi::Bridging<RustCallStatus>::copyIntoJs(
+      rt, callInvoker, status, args[count - 1]);
+
+  return jsi::Value::undefined();
+}
 jsi::Value NativeMatrixFfi::cpp_uniffi_matrix_ffi_fn_clone_pushlistener(
     jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
     size_t count) {
@@ -5084,6 +5688,26 @@ NativeMatrixFfi::cpp_uniffi_matrix_ffi_fn_func_register_native_camera(
 
   return jsi::Value::undefined();
 }
+jsi::Value NativeMatrixFfi::cpp_uniffi_matrix_ffi_fn_func_act_on_push(
+    jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
+    size_t count) {
+  RustCallStatus status =
+      uniffi::matrix_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
+  uniffi_matrix_ffi_fn_func_act_on_push(
+      uniffi::matrix_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker,
+                                                       args[0]),
+      uniffi::matrix_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker,
+                                                       args[1]),
+      uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker,
+                                                        args[2]),
+      uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker,
+                                                        args[3]),
+      &status);
+  uniffi::matrix_ffi::Bridging<RustCallStatus>::copyIntoJs(
+      rt, callInvoker, status, args[count - 1]);
+
+  return jsi::Value::undefined();
+}
 jsi::Value NativeMatrixFfi::cpp_uniffi_matrix_ffi_fn_func_fetch_push(
     jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
     size_t count) {
@@ -5109,6 +5733,13 @@ NativeMatrixFfi::cpp_uniffi_matrix_ffi_checksum_func_register_native_camera(
     jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
     size_t count) {
   auto value = uniffi_matrix_ffi_checksum_func_register_native_camera();
+
+  return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
+}
+jsi::Value NativeMatrixFfi::cpp_uniffi_matrix_ffi_checksum_func_act_on_push(
+    jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
+    size_t count) {
+  auto value = uniffi_matrix_ffi_checksum_func_act_on_push();
 
   return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
@@ -5179,6 +5810,14 @@ NativeMatrixFfi::cpp_uniffi_matrix_ffi_checksum_method_nativecamera_stop(
     jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
     size_t count) {
   auto value = uniffi_matrix_ffi_checksum_method_nativecamera_stop();
+
+  return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
+}
+jsi::Value NativeMatrixFfi::
+    cpp_uniffi_matrix_ffi_checksum_method_pushactionlistener_on_done(
+        jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
+        size_t count) {
+  auto value = uniffi_matrix_ffi_checksum_method_pushactionlistener_on_done();
 
   return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }

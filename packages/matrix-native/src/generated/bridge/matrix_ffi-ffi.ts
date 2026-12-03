@@ -75,12 +75,16 @@ interface NativeModuleInterface {
     ubrn_uniffi_matrix_ffi_fn_free_nativecamera(ptr: bigint, uniffi_out_err: UniffiRustCallStatus): void;
     ubrn_uniffi_matrix_ffi_fn_clone_nativesecrets(ptr: bigint, uniffi_out_err: UniffiRustCallStatus): bigint;
     ubrn_uniffi_matrix_ffi_fn_free_nativesecrets(ptr: bigint, uniffi_out_err: UniffiRustCallStatus): void;
+    ubrn_uniffi_matrix_ffi_fn_clone_pushactionlistener(ptr: bigint, uniffi_out_err: UniffiRustCallStatus): bigint;
+    ubrn_uniffi_matrix_ffi_fn_free_pushactionlistener(ptr: bigint, uniffi_out_err: UniffiRustCallStatus): void;
     ubrn_uniffi_matrix_ffi_fn_clone_pushlistener(ptr: bigint, uniffi_out_err: UniffiRustCallStatus): bigint;
     ubrn_uniffi_matrix_ffi_fn_free_pushlistener(ptr: bigint, uniffi_out_err: UniffiRustCallStatus): void;
     ubrn_uniffi_matrix_ffi_fn_init_callback_vtable_eventlistener(vtable: UniffiVTableCallbackInterfaceMatrixFfiEventListener): void;
     ubrn_uniffi_matrix_ffi_fn_init_callback_vtable_nativecamera(vtable: UniffiVTableCallbackInterfaceMatrixFfiNativeCamera): void;
     ubrn_uniffi_matrix_ffi_fn_init_callback_vtable_nativesecrets(vtable: UniffiVTableCallbackInterfaceMatrixFfiNativeSecrets): void;
+    ubrn_uniffi_matrix_ffi_fn_init_callback_vtable_pushactionlistener(vtable: UniffiVTableCallbackInterfaceMatrixFfiPushActionListener): void;
     ubrn_uniffi_matrix_ffi_fn_init_callback_vtable_pushlistener(vtable: UniffiVTableCallbackInterfaceMatrixFfiPushListener): void;
+    ubrn_uniffi_matrix_ffi_fn_func_act_on_push(dataDir: Uint8Array, action: Uint8Array, secrets: bigint, listener: bigint, uniffi_out_err: UniffiRustCallStatus): void;
     ubrn_uniffi_matrix_ffi_fn_func_fetch_push(dataDir: Uint8Array, target: Uint8Array, secrets: bigint, listener: bigint, uniffi_out_err: UniffiRustCallStatus): void;
     ubrn_uniffi_matrix_ffi_fn_func_register_native_camera(camera: bigint, uniffi_out_err: UniffiRustCallStatus): void;
     ubrn_uniffi_matrix_ffi_fn_constructor_bridge_start(config: Uint8Array, secrets: bigint, listener: bigint, uniffi_out_err: UniffiRustCallStatus): bigint;
@@ -92,8 +96,10 @@ interface NativeModuleInterface {
     ubrn_uniffi_matrix_ffi_fn_method_nativesecrets_get(uniffiSelf: bigint, key: Uint8Array, uniffi_out_err: UniffiRustCallStatus): Uint8Array;
     ubrn_uniffi_matrix_ffi_fn_method_nativesecrets_set(uniffiSelf: bigint, key: Uint8Array, value: Uint8Array, uniffi_out_err: UniffiRustCallStatus): void;
     ubrn_uniffi_matrix_ffi_fn_method_nativesecrets_delete(uniffiSelf: bigint, key: Uint8Array, uniffi_out_err: UniffiRustCallStatus): void;
+    ubrn_uniffi_matrix_ffi_fn_method_pushactionlistener_on_done(uniffiSelf: bigint, error: Uint8Array, uniffi_out_err: UniffiRustCallStatus): void;
     ubrn_uniffi_matrix_ffi_fn_method_pushlistener_on_content(uniffiSelf: bigint, content: Uint8Array, uniffi_out_err: UniffiRustCallStatus): void;
     ubrn_ffi_matrix_ffi_uniffi_contract_version(): number;
+    ubrn_uniffi_matrix_ffi_checksum_func_act_on_push(): number;
     ubrn_uniffi_matrix_ffi_checksum_func_fetch_push(): number;
     ubrn_uniffi_matrix_ffi_checksum_func_register_native_camera(): number;
     ubrn_uniffi_matrix_ffi_checksum_constructor_bridge_start(): number;
@@ -105,11 +111,13 @@ interface NativeModuleInterface {
     ubrn_uniffi_matrix_ffi_checksum_method_nativesecrets_get(): number;
     ubrn_uniffi_matrix_ffi_checksum_method_nativesecrets_set(): number;
     ubrn_uniffi_matrix_ffi_checksum_method_nativesecrets_delete(): number;
+    ubrn_uniffi_matrix_ffi_checksum_method_pushactionlistener_on_done(): number;
     ubrn_uniffi_matrix_ffi_checksum_method_pushlistener_on_content(): number;
     ubrn_uniffi_internal_fn_method_bridge_ffi__bless_pointer(pointer: bigint, uniffi_out_err: UniffiRustCallStatus): UniffiGcObject;
     ubrn_uniffi_internal_fn_method_eventlistener_ffi__bless_pointer(pointer: bigint, uniffi_out_err: UniffiRustCallStatus): UniffiGcObject;
     ubrn_uniffi_internal_fn_method_nativecamera_ffi__bless_pointer(pointer: bigint, uniffi_out_err: UniffiRustCallStatus): UniffiGcObject;
     ubrn_uniffi_internal_fn_method_nativesecrets_ffi__bless_pointer(pointer: bigint, uniffi_out_err: UniffiRustCallStatus): UniffiGcObject;
+    ubrn_uniffi_internal_fn_method_pushactionlistener_ffi__bless_pointer(pointer: bigint, uniffi_out_err: UniffiRustCallStatus): UniffiGcObject;
     ubrn_uniffi_internal_fn_method_pushlistener_ffi__bless_pointer(pointer: bigint, uniffi_out_err: UniffiRustCallStatus): UniffiGcObject;
     // Codegen call sites use these via `nativeModule().rustbuffer_alloc(...)`
     // and `nativeModule().rustbuffer_free(...)`. The JSI host object exposes
@@ -160,6 +168,14 @@ export type UniffiVTableCallbackInterfaceMatrixFfiNativeSecrets = {
   get: UniffiCallbackInterfaceMatrixFfiNativeSecretsMethod0;
   set: UniffiCallbackInterfaceMatrixFfiNativeSecretsMethod1;
   delete: UniffiCallbackInterfaceMatrixFfiNativeSecretsMethod2;
+};
+type UniffiCallbackInterfaceMatrixFfiPushActionListenerMethod0 = (uniffiHandle: bigint, error: Uint8Array) => UniffiResult<void>;
+type UniffiCallbackInterfaceCloneMatrixFfiPushActionListener = (handle: bigint) => UniffiResult<void>;
+type UniffiCallbackInterfaceFreeMatrixFfiPushActionListener = (handle: bigint) => void;
+export type UniffiVTableCallbackInterfaceMatrixFfiPushActionListener = {
+  uniffi_free: UniffiCallbackInterfaceFreeMatrixFfiPushActionListener;
+  uniffi_clone: UniffiCallbackInterfaceCloneMatrixFfiPushActionListener;
+  on_done: UniffiCallbackInterfaceMatrixFfiPushActionListenerMethod0;
 };
 type UniffiCallbackInterfaceMatrixFfiPushListenerMethod0 = (uniffiHandle: bigint, content: Uint8Array) => UniffiResult<void>;
 type UniffiCallbackInterfaceCloneMatrixFfiPushListener = (handle: bigint) => UniffiResult<void>;

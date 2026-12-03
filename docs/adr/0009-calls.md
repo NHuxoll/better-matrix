@@ -190,7 +190,9 @@ Date: 2026-11-16
   card in the timeline and group calls don't ring.
 - **Ringing:** MatrixRTC ring notifications (`m.rtc.notification`) and one-to-one invites raise
   `Event::IncomingCall`; the desktop shows a card with answer and decline, a notification
-  while the window is in the background, and rings a soft chime on the picked speaker
+  while the window is in the background (Answer, Answer with video for a video call, and
+  Decline; taken back with `Notifier::withdraw` when the ring ends, is answered or declined), and
+  rings a soft chime on the picked speaker
   (`platform::sound::Ring`) unless the user made rings silent. A ring expires after its
   lifetime, at most 2 minutes; each ring is numbered so a lapse ends only its own, and its card
   shows (after the caller's name is looked up) only if that ring still rings; its lapse is timed
@@ -199,7 +201,9 @@ Date: 2026-11-16
   still has someone in it; it stops when the session empties or the user joins it from another
   device (one of their memberships besides this device's own). A one-to-one invite naming no invitee
   rings only in a direct chat. A one-to-one invite's
-  candidates that arrive while it rings are kept and used when answering.
+  candidates that arrive while it rings are kept and used when answering. Phones ring on the
+  system's call screen while the app isn't in front, and from a push while it isn't running
+  (ADR 0010).
 - **Devices:** `Command::ListCallDevices` lists microphones and speakers (the audio device
   module) and cameras (nokhwa, or the platform camera) by name; `Command::ChooseCallDevice`
   picks one by name for the next calls and switches the one under way (a camera switch feeds the same track, so nothing

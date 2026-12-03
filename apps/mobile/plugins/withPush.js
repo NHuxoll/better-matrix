@@ -10,10 +10,19 @@
 //   listed), and the Notification Service Extension target `BetterMatrixPush`,
 //   which links the engine's static library (packages/matrix-native/build) and decrypts pushes.
 //   EAS learns about the extension from `extra.eas.build.experimental.ios.appExtensions`.
+//   The extension shows messages as communication notifications (Intents), which needs the app's
+//   Communication Notifications entitlement and `INSendMessageIntent` among its activity types,
+//   and hands rings to the app with CallKit (modules/system-notifications wakes it by PushKit).
 //
 //   `aps-environment` comes from expo-notifications' own plugin (its `mode` option).
 //
-// Options: { appGroup, googleServicesFile, notificationServiceExtension: boolean }.
+//   Handing a ring to CallKit from the extension needs Apple's Notification Service Extension
+//   Filtering entitlement, which Apple grants on request: `ringFromExtension: true` adds it once
+//   the team has it (docs/push.md). Without it a ring reaching a closed app shows as a
+//   notification instead.
+//
+// Options: { appGroup, googleServicesFile, notificationServiceExtension: boolean,
+//   ringFromExtension: boolean }.
 
 const fs = require('node:fs');
 
@@ -22,10 +31,14 @@ const path = require('node:path');
 const {
   withDangerousMod,
   withEntitlementsPlist,
+  withInfoPlist,
   withXcodeProject,
 } = require('expo/config-plugins');
 
 const TARGET = 'BetterMatrixPush';
+
+/** Lets the extension report a ring to CallKit (`reportNewIncomingVoIPPushPayload`). */
+const FILTERING = 'com.apple.developer.usernotifications.filtering';
 
 const SOURCES = path.join(__dirname, 'push', 'ios');
 
@@ -60,7 +73,10 @@ function withGoogleServices(config, options) {
   return config;
 }
 
-/** The app's own entitlements: the App Group and the shared keychain group. */
+/**
+ * The app's own entitlements: the App Group, the shared keychain group, and, with the extension,
+ * communication notifications (its messages with the sender's picture).
+ */
 function withAppEntitlements(config, options) {
   const bundleId = config.ios?.bundleIdentifier;
 
@@ -77,6 +93,22 @@ function withAppEntitlements(config, options) {
     );
 
     entitlements['keychain-access-groups'] = [keychainGroup(bundleId), ...groups];
+
+    if (options.notificationServiceExtension) {
+      entitlements['com.apple.developer.usernotifications.communication'] = true;
+    }
+
+    return config;
+  });
+}
+
+/** The app handles the message intents the extension donates (communication notifications). */
+function withMessageIntents(config) {
+  return withInfoPlist(config, (config) => {
+    config.modResults.NSUserActivityTypes = addUnique(
+      config.modResults.NSUserActivityTypes,
+      'INSendMessageIntent',
+    );
 
     return config;
   });
@@ -136,7 +168,13 @@ function entitlementsPlist(config, options) {
   <key>keychain-access-groups</key>
   <array>
     <string>${keychainGroup(config.ios?.bundleIdentifier)}</string>
-  </array>
+  </array>${
+    options.ringFromExtension
+      ? `
+  <key>${FILTERING}</key>
+  <true/>`
+      : ''
+  }
 </dict>
 </plist>
 `;
@@ -274,6 +312,11 @@ function withExtensionTarget(config) {
           '"CoreGraphics"',
           '"-framework"',
           '"QuartzCore"',
+          // Communication notifications, and handing rings to the app.
+          '"-framework"',
+          '"Intents"',
+          '"-framework"',
+          '"CallKit"',
         ],
         // The engine is big; only what the push path reaches is kept.
         DEAD_CODE_STRIPPING: 'YES',
@@ -282,6 +325,15 @@ function withExtensionTarget(config) {
 
     return config;
   });
+}
+
+/** The extension's entitlements, as EAS provisions them. */
+function extensionEntitlements(options) {
+  const entitlements = { 'com.apple.security.application-groups': [options.appGroup] };
+
+  if (options.ringFromExtension) entitlements[FILTERING] = true;
+
+  return entitlements;
 }
 
 /** Tells EAS about the extension, so its credentials (bundle ID, App Group) are made too. */
@@ -308,7 +360,7 @@ function withEasExtension(config, options) {
               {
                 targetName: TARGET,
                 bundleIdentifier,
-                entitlements: { 'com.apple.security.application-groups': [options.appGroup] },
+                entitlements: extensionEntitlements(options),
               },
             ],
           },
@@ -325,6 +377,7 @@ module.exports = function withPush(config, input = {}) {
     appGroup: input.appGroup ?? `group.${config.ios?.bundleIdentifier}`,
     googleServicesFile: input.googleServicesFile ?? './google-services.json',
     notificationServiceExtension: input.notificationServiceExtension !== false,
+    ringFromExtension: input.ringFromExtension === true,
   };
 
   config.extra = { ...config.extra, push: { ...config.extra?.push, appGroup: options.appGroup } };
@@ -332,6 +385,7 @@ module.exports = function withPush(config, input = {}) {
   config = withAppEntitlements(config, options);
 
   if (options.notificationServiceExtension) {
+    config = withMessageIntents(config);
     config = withEasExtension(config, options);
     config = withExtensionFiles(config, options);
     config = withExtensionTarget(config);

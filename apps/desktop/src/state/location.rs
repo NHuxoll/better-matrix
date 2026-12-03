@@ -145,6 +145,9 @@ const MAP_PIXELS: (u32, u32) = (480, 284);
 pub struct LocationForm {
     /// The composer the place goes from.
     pub target: Option<ComposerTarget>,
+    /// The timeline the place goes to: the composer's when the dialog opened, wherever the user
+    /// is by the time it's sent (a notification's Reply may open another room behind it).
+    pub destination: Option<(AccountId, TimelineKey)>,
     /// What to look for: a place's name, or coordinates.
     pub search: TextEdit,
     /// The search on its way.
@@ -201,7 +204,8 @@ impl State {
         self.popover = None;
         let mut search = TextEdit::default();
         search.focused = true;
-        self.location = LocationForm { target: Some(target), search, ..LocationForm::default() };
+        let destination = self.nav.account.clone().zip(self.composer_key(target));
+        self.location = LocationForm { target: Some(target), destination, search, ..LocationForm::default() };
         self.modal = Some(Modal::Location);
         self.locate_position(false);
     }
@@ -436,12 +440,10 @@ impl State {
     }
 
     pub fn start_live_location(&mut self, duration: LiveDuration) {
-        let (Some(account), Some(target), Some(place)) =
-            (self.nav.account.clone(), self.location.target, self.location.chosen.as_ref())
+        let (Some((account, key)), Some(place)) = (self.location.destination.clone(), self.location.chosen.as_ref())
         else {
             return;
         };
-        let Some(key) = self.composer_key(target) else { return };
         if key.thread.is_some()
             || self.location.estimated != Some(false)
             || self.live_share(&account, &key.room_id, None).is_some()
@@ -545,13 +547,23 @@ impl State {
 
     /// Sends the chosen place from the dialog's composer and closes the dialog.
     pub fn send_location(&mut self, tx: &mut Tx) {
-        let (Some(target), Some(place)) = (self.location.target, self.location.chosen.clone()) else { return };
+        let (Some(target), Some((account, key)), Some(place)) =
+            (self.location.target, self.location.destination.clone(), self.location.chosen.clone())
+        else {
+            return;
+        };
         self.modal = None;
         self.location = LocationForm::default();
         // A place found by coordinates is named by them, which the message says anyway.
         let description = (matrix_core::geo::describe(&place.geo_uri) != place.name).then_some(place.name);
-        let reply = self.composer_mut(target).reply_to.take();
-        self.send_from(target, reply, vec![Outgoing::Location { geo_uri: place.geo_uri, description }], tx);
+        // The reply being written goes with it while its composer still writes to that timeline.
+        let still_there =
+            self.nav.account.as_ref() == Some(&account) && self.composer_key(target).as_ref() == Some(&key);
+        let reply_to =
+            if still_there { self.composer_mut(target).reply_to.take().map(|reply| reply.event_id) } else { None };
+        let message = Outgoing::Location { geo_uri: place.geo_uri, description };
+        self.dispatch(Command::Send { account, key, reply_to, message }, Purpose::Send);
+        tx.scroll_to_bottom(super::timeline_view(target));
     }
 }
 

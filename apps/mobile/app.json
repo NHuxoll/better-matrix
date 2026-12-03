@@ -118,6 +118,7 @@
           "googleServicesFile": "./google-services.json"
         }
       ],
+      "./plugins/withScreenlessStart",
       "@maplibre/maplibre-react-native"
     ],
     "experiments": {
