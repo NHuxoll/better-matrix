@@ -615,10 +615,13 @@ pub fn timeline(
     let readers = super::readers::column_width(reader_faces) + MESSAGE_GAP;
     let readers_column = !cx.in_thread() && beside - readers >= super::readers::MIN_CONTENT;
     let content_width = if readers_column { beside - readers } else { beside };
+    // One selection across the messages, as a web page's paragraphs are: a drag carries from one
+    // message into the next, through rows not yet built, and Cmd+C copies them all.
     let mut list = col()
         .w_full()
         .py(16.0)
         .growth(rune::GrowthSpec::default())
+        .selection_group(true)
         .virtual_rows(
             plan.len(),
             ESTIMATED_ROW,
@@ -1770,7 +1773,7 @@ fn call_card(cx: &Context<'_>, event_id: &str, card: &CallCard, latest_call: boo
 fn text_body(message: &Message, plain: &str, rich: Option<&RichText>, cx: &Context<'_>, p: &Palette) -> El {
     let event_id = &message.event_id;
     match rich {
-        Some(rich) => super::message_text::formatted(&format!("rich-{event_id}"), rich, cx.look(message), p),
+        Some(rich) => super::message_text::formatted_joined(&format!("rich-{event_id}"), rich, cx.look(message), p),
         // Its own handler keeps the clicks, and those just beside it: a double-click takes a
         // word, a triple-click the paragraph, rather than opening the thread.
         None => super::message_text::reach(
@@ -1799,7 +1802,8 @@ fn emote_body(item: &TimelineItem, body: &str, rich: Option<&RichText>, cx: &Con
             .items_start()
             .child(text(format!("* {name}")).font(font::BODY.italic()).color(p.text_muted))
             .child(
-                super::message_text::formatted(&format!("rich-{event_id}"), rich, cx.look(&item.message), p).shrink(),
+                super::message_text::formatted_joined(&format!("rich-{event_id}"), rich, cx.look(&item.message), p)
+                    .shrink(),
             ),
         None => super::message_text::reach(
             text(format!("* {name} {body}"))

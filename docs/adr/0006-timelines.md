@@ -309,6 +309,13 @@ see who is typing there.
     Links and media keep their own actions. The pinned framework hit-tests the full text
     rectangle, so space following shorter lines within a multiline box stays selectable.
     Per-line hit regions require framework support and are not enabled.
+  - A timeline's messages are one selection, as a web page's paragraphs are: the virtual list
+    is a Rune selection group, so a drag carries from one message into the next (through rows
+    not yet built), and Cmd+C copies the selected messages' text, a blank line around formatted
+    ones. Message text there joins that group (`message_text::formatted_joined`) rather than
+    being its own; formatted text elsewhere (edit history, a room's topic) stays its own
+    selection. Senders' names and times aren't selectable, so copies hold only what was said.
+    Double- and triple-clicks still take a word or paragraph of one message.
 - **Polls** (MSC3381, unstable events as clients send them): `MessageContent::Poll` from the
   SDK's poll results, with each answer's votes, the user's picks, the voters and whether it
   ended. A card shows the question and answers; a press votes (`Command::VotePoll`; in a

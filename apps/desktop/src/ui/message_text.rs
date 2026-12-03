@@ -48,19 +48,38 @@ enum Fit {
     Line(TextStyle, Color),
 }
 
+/// Whether formatted text is a selection of its own or joins the selection group around it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Selection {
+    /// A drag stays within the text, and Cmd+A selects all of it.
+    Own,
+    /// A drag carries on into the texts beside it: a timeline's other messages.
+    Joined,
+}
+
 pub fn formatted(key: &str, rich: &RichText, look: Look<'_>, p: &Palette) -> El {
     formatted_in(key, rich, look, p.text, p)
+}
+
+/// [`formatted`] text that joins the selection group around it rather than being one of its
+/// own: a timeline's, so a drag selects across messages.
+pub fn formatted_joined(key: &str, rich: &RichText, look: Look<'_>, p: &Palette) -> El {
+    build(key, rich, look, p.text, Selection::Joined, p)
 }
 
 /// [`formatted`] text whose plain words take `color`. Words written in Markdown
 /// ([`RichText::markdown`]) are drawn from it, by rune-kit's renderer.
 pub fn formatted_in(key: &str, rich: &RichText, look: Look<'_>, color: Color, p: &Palette) -> El {
+    build(key, rich, look, color, Selection::Own, p)
+}
+
+fn build(key: &str, rich: &RichText, look: Look<'_>, color: Color, selection: Selection, p: &Palette) -> El {
     if let Some(source) = &rich.markdown {
-        return markdown(key, source, &rich.edit, look, color, p);
+        return markdown(key, source, &rich.edit, look, color, selection, p);
     }
     let edit = &rich.edit;
     let fit = Fit::Wrap(color);
-    let mut body = col().key(key.to_owned()).w_full().selection_group(true);
+    let mut body = col().key(key.to_owned()).w_full().selection_group(selection == Selection::Own);
     let placed = place_code(edit, &rich.code);
     let mut colors_by_line = code_colors(rich, &placed, p);
     // The code block being gathered: which one it is (its place, or none for code no block was
@@ -182,7 +201,15 @@ fn code_header(key: &str, language: Option<&str>, code: String, p: &Palette) -> 
 /// Line breaks stay line breaks, as typed in chat. Links open as the app opens them; mentions
 /// (matrix.to links to a person or room) draw as chips, the reader's own filled, as pills do;
 /// custom emoji (`edit`'s pills) show their pictures.
-fn markdown(key: &str, source: &str, edit: &TextEdit, look: Look<'_>, color: Color, p: &Palette) -> El {
+fn markdown(
+    key: &str,
+    source: &str,
+    edit: &TextEdit,
+    look: Look<'_>,
+    color: Color,
+    selection: Selection,
+    p: &Palette,
+) -> El {
     let style = markdown_style(color, p);
     let (me, palette, frame_key) = (look.me.to_owned(), *p, key.to_owned());
     let source = rules_as_code(diagrams_as_code(named_mentions(source, look.names)));
@@ -241,7 +268,9 @@ fn markdown(key: &str, source: &str, edit: &TextEdit, look: Look<'_>, color: Col
             .w_full()
             .cursor(Cursor::Text)
             .on_press(|_: &mut State| {})
-            .child(document.render(&style)),
+            // The renderer makes the document a selection group; a joined one leaves it to the
+            // group around it.
+            .child(document.render(&style).selection_group(selection == Selection::Own)),
     )
 }
 
