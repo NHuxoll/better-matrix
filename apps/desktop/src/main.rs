@@ -1381,22 +1381,31 @@ mod tests {
     }
 
     fn posted_message(s: &mut State, content: matrix_core::MessageContent) {
+        posted_messages(s, vec![("hit-test", content)]);
+    }
+
+    /// A room whose timeline is just these messages from Grace, each `(id, content)`.
+    fn posted_messages(s: &mut State, messages: Vec<(&str, matrix_core::MessageContent)>) {
         demo::seed(s);
         s.select_room(demo::DEMO_THREAD.0);
+        let entries = messages
+            .into_iter()
+            .map(|(id, content)| matrix_core::TimelineEntry {
+                id: id.into(),
+                kind: matrix_core::EntryKind::Message(Box::new(matrix_core::Message {
+                    event_id: format!("${id}"),
+                    sender_id: "@grace:example.org".into(),
+                    sender_name: "Grace".into(),
+                    content,
+                    ..Default::default()
+                })),
+            })
+            .collect();
         s.apply(
             matrix_core::Event::TimelineChanged {
                 account: matrix_core::AccountId::new(demo::ADA),
                 key: matrix_core::TimelineKey::room(demo::DEMO_THREAD.0),
-                diffs: vec![matrix_core::TimelineDiff::Reset(vec![matrix_core::TimelineEntry {
-                    id: "hit-test".into(),
-                    kind: matrix_core::EntryKind::Message(Box::new(matrix_core::Message {
-                        event_id: "$hit-test".into(),
-                        sender_id: "@grace:example.org".into(),
-                        sender_name: "Grace".into(),
-                        content,
-                        ..Default::default()
-                    })),
-                }])],
+                diffs: vec![matrix_core::TimelineDiff::Reset(entries)],
             },
             &mut rune::Tx::default(),
         );
@@ -1446,6 +1455,50 @@ mod tests {
         rt.pointer_up(x + 70.0, y);
         rt.frame(1.0 / 60.0);
         assert!(rt.selected_text().is_some_and(|selected| !selected.is_empty()));
+        assert!(rt.state.active_thread().is_none());
+    }
+
+    #[test]
+    fn a_drag_from_one_message_into_the_next_should_copy_both() {
+        let mut rt = runtime(|s| {
+            posted_messages(
+                s,
+                vec![
+                    ("first", matrix_core::MessageContent::Text { body: "First words".into(), html: None }),
+                    (
+                        "second",
+                        matrix_core::MessageContent::Text {
+                            body: "Second words".into(),
+                            html: Some("Second <strong>words</strong>".into()),
+                        },
+                    ),
+                ],
+            )
+        });
+        let clipboard = rune::clipboard::memory();
+        rt.use_clipboard(&clipboard);
+        rt.settle_all();
+        rt.frame(1.0 / 60.0);
+        let words = |rt: &Runtime<State>, text: &str| {
+            rt.elements().into_iter().find(|e| e.text.as_deref() == Some(text)).unwrap_or_else(|| panic!("{text}")).rect
+        };
+        let (first, second) = (words(&rt, "First words"), words(&rt, "Second words"));
+        let (x, y) = (first[0] + 1.0, first[1] + first[3] / 2.0);
+        let (to_x, to_y) = (second[0] + second[2] - 1.0, second[1] + second[3] / 2.0);
+        rt.pointer_move(x, y);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_down(x, y);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_move(to_x, to_y);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_up(to_x, to_y);
+        rt.frame(1.0 / 60.0);
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Command('c'),
+            mods: rune::Mods { cmd: true, ..rune::Mods::default() },
+        });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(clipboard.text().as_deref().map(String::as_str), Some("First words\n\nSecond words"));
         assert!(rt.state.active_thread().is_none());
     }
 
