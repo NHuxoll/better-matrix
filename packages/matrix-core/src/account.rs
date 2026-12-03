@@ -1805,9 +1805,24 @@ mod tests {
         let server = sync_server();
         let dir = shared_dir("held");
         let engine = sharing(&server.url(), &dir, Holder::Engine).await;
-        let push = sharing(&server.url(), &dir, Holder::Push).await;
-        let _held =
-            push.client().encryption().spin_lock_store(None).await.expect("lock").expect("multi-process locking");
+        // The push's lease, taken in its store directly for a minute: one the SDK takes lasts
+        // 500 ms and is renewed every 50 ms, and a busy test runner can miss a renewal.
+        let push = matrix_sdk::SqliteCryptoStore::open(dir.join("store"), Some("passphrase")).await.expect("store");
+        let holder = push_holder();
+        let lease = async || {
+            matrix_sdk_base::crypto::store::CryptoStore::try_take_leased_lock(
+                &push,
+                60_000,
+                "cross_process_lock",
+                &holder,
+            )
+            .await
+            .expect("lease")
+        };
+        // The engine's opening lease is let go with one that ends at once, but not yet over.
+        while lease().await.is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         assert!(engine.sync_once_locked(quick_sync()).await.is_err(), "a sync must not touch the store a push holds");
     }
 
