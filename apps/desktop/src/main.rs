@@ -1459,7 +1459,7 @@ mod tests {
     }
 
     #[test]
-    fn dragging_from_one_message_into_the_next_should_select_across_both() {
+    fn a_drag_from_one_message_into_the_next_should_copy_both() {
         let mut rt = runtime(|s| {
             posted_messages(
                 s,
@@ -1475,6 +1475,8 @@ mod tests {
                 ],
             )
         });
+        let clipboard = rune::clipboard::memory();
+        rt.use_clipboard(&clipboard);
         rt.settle_all();
         rt.frame(1.0 / 60.0);
         let words = |rt: &Runtime<State>, text: &str| {
@@ -1491,8 +1493,12 @@ mod tests {
         rt.frame(1.0 / 60.0);
         rt.pointer_up(to_x, to_y);
         rt.frame(1.0 / 60.0);
-        let selected = rt.selected_text().unwrap_or_default();
-        assert_eq!(selected, "First words\n\nSecond words");
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Command('c'),
+            mods: rune::Mods { cmd: true, ..rune::Mods::default() },
+        });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(clipboard.text().as_deref().map(String::as_str), Some("First words\n\nSecond words"));
         assert!(rt.state.active_thread().is_none());
     }
 

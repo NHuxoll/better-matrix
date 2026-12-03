@@ -315,7 +315,9 @@ see who is typing there.
     ones. Message text there joins that group (`message_text::formatted_joined`) rather than
     being its own; formatted text elsewhere (edit history, a room's topic) stays its own
     selection. Senders' names and times aren't selectable, so copies hold only what was said.
-    Double- and triple-clicks still take a word or paragraph of one message.
+    Double- and triple-clicks still take a word or paragraph of one message; Cmd+A selects every
+    loaded message, as a browser's does (a message's own Copy action copies just it), and a
+    visible hidden-event line a drag crosses is copied with the rest.
 - **Polls** (MSC3381, unstable events as clients send them): `MessageContent::Poll` from the
   SDK's poll results, with each answer's votes, the user's picks, the voters and whether it
   ended. A card shows the question and answers; a press votes (`Command::VotePoll`; in a
