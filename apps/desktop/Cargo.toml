@@ -44,6 +44,14 @@ reqwest = { version = "0.13.5", default-features = false, features = [
   "json",
   "rustls",
 ] }
+# Keep URL parsing on its ICU 1.x backend until Ruma can compile with the
+# zerovec serde implementations enabled by Typst's ICU 2.x dependencies.
+idna_adapter = { version = "=1.2.0", default-features = false }
+typst = "=0.15.1"
+typst-assets = { version = "=0.15.1", features = ["fonts"] }
+typst-kit = { version = "=0.15.1", features = ["universe-packages"] }
+typst-layout = "=0.15.1"
+typst-render = "=0.15.1"
 # The user's own name format (Settings, General): a pattern and its replacement.
 regex = { version = "1", default-features = false, features = ["std", "unicode", "perf"] }
 semver = "1"

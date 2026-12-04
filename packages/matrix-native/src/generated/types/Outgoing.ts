@@ -39,7 +39,15 @@ geo_uri: string,
 /**
  * What to call it (a place's name), if anything.
  */
-description: string | null, } } | { "type": "File", "data": Upload } | { "type": "Voice", "data": { 
+description: string | null, } } | { "type": "File", "data": Upload } | { "type": "Typst", "data": { 
+/**
+ * The PNG attachment.
+ */
+upload: Upload, 
+/**
+ * The original snippet.
+ */
+source: string, } } | { "type": "Voice", "data": { 
 /**
  * The recording.
  */

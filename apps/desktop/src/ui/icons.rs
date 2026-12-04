@@ -2,6 +2,13 @@
 
 use rune::Icon;
 
+// The first glyph of Typst's wordmark (typst.app/assets/images/typst.svg).
+pub static TYPST: Icon = Icon {
+    name: "bm-typst",
+    view: 24.0,
+    body: r#"<path transform="translate(7.23 3.95) scale(.66)" fill="currentColor" d="M7.88785 18.1481C7.88785 19.2805 8.05033 20.0404 8.3753 20.4278C8.70026 20.8152 9.29111 21.0089 10.1478 21.0089C11.0341 21.0089 12.1715 20.5619 13.56 19.6679L14.4463 21.143C11.8465 23.3184 9.70471 24.4061 8.02079 24.4061C6.33687 24.4061 5.00745 24.0038 4.03255 23.1992C3.05765 22.3648 2.5702 20.9046 2.5702 18.8186V7.10728H0.35451L0 5.45338L2.5702 4.64879V2.45849L7.88785 0V4.91699L13.1169 4.51469L12.6294 7.42018L7.88785 7.24138V18.1481Z"/>"#,
+};
+
 macro_rules! icons {
     ($($name:ident = $id:literal: $body:literal;)*) => {$(
         pub static $name: Icon = Icon {

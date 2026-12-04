@@ -582,6 +582,9 @@ Date: 2026-11-16
   pending invitation (`tapRoute`), once the account's lists know the room as joined or invited:
   the cached list from before the first sync may lack what came while the app was closed, so a
   tap waits for sync, up to 15 s, then opens the room.
+- **Typst source** (ADR 0007) opens from the actions of a received Typst image. The sheet
+  (`app/typst-source.tsx`) reads the snippet from its room or thread timeline and offers
+  selectable text and Copy code.
 - **Developer tools and widgets** follow the desktop (ADR 0006, ADR 0008) in the platform's
   shapes: "Show hidden events" is a switch in Preferences (`Settings::showHiddenEvents`), and
   the timeline plan gives each hidden event a line that opens its source; "View source" in a

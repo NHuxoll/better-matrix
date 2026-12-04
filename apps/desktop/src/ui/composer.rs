@@ -1,6 +1,6 @@
 //! The composer, for the room and for the open thread, laid out like Slack's: a "replying to"
 //! bar, the formatting toolbar while Aa is on, the rich text field, pending attachments, and a
-//! bottom bar with attach, emoji, Aa and a voice memo, and send at the right. Presses on the
+//! bottom bar with attach, emoji, Aa, Typst and a voice memo, and send at the right. Presses on the
 //! bars leave the field focused, so formatting and emoji go where the caret is. Keys carry the
 //! composer's prefix, so both can be on screen at once.
 
@@ -611,16 +611,9 @@ fn bottom_bar(s: &State, target: ComposerTarget, p: &Palette) -> El {
     };
     // An edit changes the text only: no attachments, voice memos or polls while one runs.
     let editing = c.editing.is_some();
-    let mut bar = row()
-        .key(key(target, "composer-bar"))
-        .w_full()
-        .px(8.0)
-        .pb(8.0)
-        .gap(2.0)
-        .center_y()
-        .preserve_focus_on_press(true);
+    let mut tools = row().grow(1.0).min_w(0.0).gap(2.0).center_y().flex_wrap();
     if !editing {
-        bar = bar
+        tools = tools
             .child(
                 bar_button(&icons::PAPERCLIP, t!("composer.attach"), false, p)
                     .key(key(target, "attach"))
@@ -628,7 +621,7 @@ fn bottom_bar(s: &State, target: ComposerTarget, p: &Palette) -> El {
             )
             .child(separator());
     }
-    bar = bar
+    tools = tools
         .child(
             bar_button(&icons::SMILE, t!("composer.emoji"), picking_emoji, p)
                 .key(emoji_button(target))
@@ -655,7 +648,13 @@ fn bottom_bar(s: &State, target: ComposerTarget, p: &Palette) -> El {
                 .on_press(move |s: &mut State| s.composer_mut(target).toggle_formatting()),
         );
     if !editing {
-        bar = bar
+        tools = tools
+            .child(
+                bar_button(&icons::TYPST, t!("typst.title"), false, p)
+                    .key(key(target, "typst"))
+                    .help(t!("typst.title"))
+                    .on_press(move |s: &mut State| s.open_typst(target)),
+            )
             .child(separator())
             .child(voice)
             .child(
@@ -671,7 +670,16 @@ fn bottom_bar(s: &State, target: ComposerTarget, p: &Palette) -> El {
                     .on_press(move |s: &mut State| s.open_location(target)),
             );
     }
-    bar.child(el().grow(1.0)).child(send).children(schedule)
+    row()
+        .key(key(target, "composer-bar"))
+        .w_full()
+        .px(8.0)
+        .pb(8.0)
+        .gap(2.0)
+        .center_y()
+        .preserve_focus_on_press(true)
+        .child(tools)
+        .child(row().gap(2.0).center_y().child(send).children(schedule))
 }
 
 /// Voice memos record on every desktop, through the app's own sound (`platform::sound`).

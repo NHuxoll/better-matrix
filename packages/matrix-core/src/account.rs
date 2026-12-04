@@ -1118,14 +1118,15 @@ impl Account {
                     queue.send(content).await?;
                 }
             }
-            Outgoing::File(upload) | Outgoing::Voice { upload, .. } => {
+            Outgoing::File(upload) | Outgoing::Voice { upload, .. } | Outgoing::Typst { upload, .. } => {
+                let extra_content = crate::typst::extra_content(message)?;
                 let data = match upload {
                     Upload::Path(path) => tokio::fs::read(path)
                         .await
                         .map_err(|source| Error::ReadFile { path: path.to_owned(), source })?,
                     Upload::Bytes { bytes, .. } => bytes.to_vec(),
                 };
-                let mut config = AttachmentConfig::new();
+                let mut config = AttachmentConfig::new().extra_content(extra_content);
                 if let Some(info) = voice_info(message) {
                     config = config.info(info);
                 }

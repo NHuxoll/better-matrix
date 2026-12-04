@@ -19,6 +19,7 @@ import {
   isEncryptedMedia,
   messageActions,
   messageText,
+  typstSource,
 } from '../state/messages';
 import { useAppStore, useStore } from '../state/react';
 import { previewHidden, room, timeline } from '../state/selectors';
@@ -297,6 +298,15 @@ export default function MessageActionsScreen() {
             chevron={false}
             testID="message-actions-translate"
             onPress={translate}
+          />
+        ) : null}
+        {typstSource(message) ? (
+          <ListRow
+            icon="code"
+            title={t('typst.view_source')}
+            chevron={false}
+            testID="message-actions-typst-source"
+            onPress={() => router.replace(routes.typstSource(account, roomId, eventId, thread))}
           />
         ) : null}
         {can.link ? (

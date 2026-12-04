@@ -258,7 +258,8 @@ export function answer(
         },
       ];
     case 'Send': {
-      const content = sentContent(command.data.message);
+      const outgoing = command.data.message;
+      const content = sentContent(outgoing);
 
       if (!content) return [];
 
@@ -277,6 +278,8 @@ export function answer(
         thread: null,
         highlighted: false,
       };
+
+      if (outgoing.type === 'Typst') message.typst_source = outgoing.data.source;
 
       return [
         {
@@ -736,14 +739,16 @@ function sentContent(message: Outgoing): MessageContent | null {
         },
       };
     case 'File':
+    case 'Typst':
     case 'Voice': {
       const path = message.type === 'File' ? message.data.data : message.data.upload.data;
       const name = path.split('/').pop() ?? 'file';
+      const kind = { File: 'File', Typst: 'Image', Voice: 'Audio' } as const;
 
       return {
         type: 'Attachment',
         data: {
-          kind: message.type === 'Voice' ? 'Audio' : 'File',
+          kind: kind[message.type],
           name,
           size: null,
           media: null,

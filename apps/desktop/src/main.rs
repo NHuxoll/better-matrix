@@ -435,6 +435,20 @@ fn spec() -> AppSpec<State> {
                 s.poll_form.answers[0].insert("Office");
                 s.poll_form.answers[1].insert("Café");
             }),
+            ("demo-typst", |s| {
+                demo::seed(s);
+                s.select_room(demo::DEMO_THREAD.0);
+                s.open_typst(state::ComposerTarget::Room);
+                s.typst_form.source.insert(demo::TYPST_SOURCE);
+                s.preview_typst();
+            }),
+            ("demo-typst-source", |s| {
+                demo::typst_message(s, (demo::ADA, "Ada Lovelace"));
+                s.show_typst_source(&matrix_core::TimelineKey::room(demo::DEMO_THREAD.0), "$attachment");
+            }),
+            ("demo-typst-sent", |s| {
+                demo::typst_message(s, (demo::ADA, "Ada Lovelace"));
+            }),
             ("demo-emoji", |s| {
                 demo::seed(s);
                 s.select_room(demo::DEMO_THREAD.0);

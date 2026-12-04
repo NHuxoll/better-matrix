@@ -57,6 +57,7 @@ mod slash;
 mod status_message;
 mod suggest;
 mod typing;
+mod typst;
 mod updates;
 mod widgets;
 
@@ -124,6 +125,7 @@ pub use status_message::{
     Expiry as StatusExpiry, ExpiryPicker as StatusExpiryPicker, leading_emoji, suggestions as status_suggestions,
 };
 pub use suggest::{Suggestion, Trigger};
+pub use typst::{TypstForm, TypstPreview};
 pub use updates::Update;
 pub use widgets::{PromptKey, VideoOption, WidgetPermissions, WidgetPrompt};
 
@@ -516,6 +518,10 @@ pub enum Modal {
     SignIn,
     /// Writing a poll (`State::poll_form`).
     Poll,
+    /// Writing a Typst message in a room or thread.
+    Typst,
+    /// Reading the source of a received Typst message.
+    TypstSource(String),
     /// Sharing a place (`State::location`).
     Location,
     /// The places shared in a conversation on one map, resolved again as live fixes arrive.
@@ -781,6 +787,7 @@ enum Purpose {
     Discover,
     SignIn,
     Send,
+    SendTypst(drafts::Owner),
     /// A reply typed into a notification, whose failure gives its words back.
     ToastReply(Box<ToastReply>),
     /// Editing one of the user's messages: what was sent, back in the field if it fails.
@@ -1145,6 +1152,11 @@ pub struct State {
     pub status_expiry: status_message::ExpiryDraft,
     /// The poll being written, while [`Modal::Poll`] shows.
     pub poll_form: PollForm,
+    /// The source and preview while the Typst editor is open.
+    pub typst_form: TypstForm,
+    /// Uploads in progress or available to retry from their original composer.
+    typst_drafts: HashMap<drafts::Owner, TypstForm>,
+    typst_rendering: bool,
     /// Edits set aside: refused by the server, or left by navigating away. Each comes back into
     /// its composer once its timeline shows with the composer free (no other edit, no memo).
     set_aside: Vec<composer::Edit>,
@@ -1292,6 +1304,9 @@ impl State {
             status_edit: TextEdit::default(),
             status_expiry: status_message::ExpiryDraft::default(),
             poll_form: PollForm::default(),
+            typst_form: TypstForm::default(),
+            typst_drafts: HashMap::new(),
+            typst_rendering: false,
             set_aside: Vec::new(),
             drafts: HashMap::new(),
             drafts_asked: HashSet::new(),
@@ -1585,9 +1600,12 @@ impl State {
                 self.drafts.retain(|(account, _), _| *account != id);
                 self.drafts_asked.retain(|(account, _)| *account != id);
                 self.kept_drafts.forget(&id);
-                // Signed out, its rooms leave the jump list's history; suspended, its data stays.
-                if !self.suspended.contains(&id) && self.visits.forget(&id) {
-                    self.shell.save_visits(self.visits.clone());
+                // A suspended account keeps its data so signing back in can resume its work.
+                if !self.suspended.contains(&id) {
+                    self.forget_typst(&id);
+                    if self.visits.forget(&id) {
+                        self.shell.save_visits(self.visits.clone());
+                    }
                 }
                 if matches!(&self.modal, Some(Modal::Saved(list)) if list.account == id) {
                     self.close_modal();
@@ -2248,6 +2266,7 @@ impl State {
                 }
                 Purpose::Successor { account, from, to } => self.successor_joined(account, from, to),
                 Purpose::RoomText => self.room_text_saved(request, true),
+                Purpose::SendTypst(owner) => self.typst_send_finished(owner, request, None),
                 Purpose::Recover if matches!(self.modal, Some(Modal::RecoveryKeyEntry { .. })) => self.modal = None,
                 Purpose::KeyFile => self.key_file_done(request),
                 Purpose::Guarded { action: Guarded::ChangePassword { .. }, .. } => self.password_changed(),
@@ -2316,6 +2335,7 @@ impl State {
                 self.schedule_retry();
             }
             Purpose::Send => self.notice = Some(Notice::problem(tf!("notice.not_sent", error = error))),
+            Purpose::SendTypst(owner) => self.typst_send_finished(&owner, request, Some(error)),
             Purpose::ToastReply(reply) => self.reply_not_sent(&reply),
             Purpose::Edit(edit) => {
                 self.notice = Some(Notice::problem(tf!("notice.not_changed", error = error)));
@@ -5393,6 +5413,7 @@ impl State {
                 }
             }
             Some(Modal::Packs) => self.pack_manager = None,
+            Some(Modal::Typst) => self.keep_typst_draft(),
             _ => {}
         }
         // A widget's question waiting behind the dialog shows now.

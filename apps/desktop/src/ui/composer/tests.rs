@@ -30,6 +30,76 @@ fn field(rt: &Runtime<State>, target: ComposerTarget) -> rune::ElementInfo {
 }
 
 #[test]
+fn the_composers_typst_button_should_open_the_source_editor() {
+    for target in [ComposerTarget::Room, ComposerTarget::Thread] {
+        let mut rt = draft(target, "Keep this draft");
+        let (x, y) = rt.find(&key(target, "typst")).expect("the Typst button");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        rt.paste("$ x^2 $");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.typst_form.source.text, "$ x^2 $");
+    }
+}
+
+#[test]
+fn the_typst_icon_should_follow_formatting_in_each_composer() {
+    for target in [ComposerTarget::Room, ComposerTarget::Thread] {
+        let rt = draft(target, "A message");
+        let [aa, typst] =
+            ["formatting", "typst"].map(|action| rt.presented(&key(target, action)).expect("composer button").0);
+        assert_eq!(typst[1], aa[1]);
+        assert!((typst[0] - (aa[0] + aa[2] + 2.0)).abs() < 0.1);
+    }
+}
+
+#[test]
+fn a_narrow_thread_composer_should_fit_typst_and_send() {
+    let target = ComposerTarget::Thread;
+    let mut rt = draft(target, "A message");
+    rt.state.panes.set(crate::state::Pane::Thread, 300.0);
+    rt.frame(1.0 / 60.0);
+
+    let bar = rt.presented(&key(target, "composer-bar")).expect("composer bar").0;
+    for action in ["typst", "send"] {
+        let button = rt.presented(&key(target, action)).expect("composer button").0;
+        assert!(button[0] + button[2] <= bar[0] + bar[2], "{action} should fit in the bar");
+    }
+}
+
+#[test]
+fn a_narrow_typst_dialog_should_keep_its_preview_and_actions_inside_the_window() {
+    let mut state = State::detached();
+    demo::seed(&mut state);
+    state.select_room(demo::DEMO_THREAD.0);
+    state.open_typst(ComposerTarget::Room);
+    state
+        .typst_form
+        .source
+        .insert(&format!("#set page(width: 2200pt, height: 900pt)\n// {}\nA wide page.", "long code ".repeat(1100)));
+    state.preview_typst();
+    assert!(state.can_send_typst());
+
+    let mut rt = Runtime::new(state, ui::view, (380.0, 440.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+    let [left, top, width, height] = rt.presented("typst-dialog").expect("dialog").0;
+    let action_top = rt.presented("typst-send").expect("send button").0[1];
+    assert!(left >= 0.0 && top >= 0.0 && left + width <= 380.0 && top + height <= 440.0);
+    for key in ["typst-editor", "typst-image", "typst-cancel", "typst-preview", "typst-send"] {
+        let [x, y, w, h] = rt.presented(key).unwrap_or_else(|| panic!("missing {key}")).0;
+        assert!(x >= left && x + w <= left + width, "{key} must fit horizontally in the dialog");
+        if matches!(key, "typst-cancel" | "typst-preview" | "typst-send") {
+            assert!((y - action_top).abs() < 0.1, "{key} must stay on the same row as Send");
+            assert!(y >= top && y + h <= top + height, "{key} must fit vertically in the dialog");
+            assert!(rt.find(key).is_some(), "{key} must be reachable");
+        }
+    }
+}
+
+#[test]
 fn the_mouse_wheel_should_scroll_over_composer_padding() {
     for target in [ComposerTarget::Room, ComposerTarget::Thread] {
         let mut rt = long_draft(target);

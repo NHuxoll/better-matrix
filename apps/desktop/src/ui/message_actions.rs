@@ -157,6 +157,13 @@ pub fn menu(
             ));
         }
     }
+    if readable && message.typst_source.is_some() {
+        let (key, id) = (key.clone(), event_id.to_owned());
+        panel = panel.child(
+            action(&icons::CODE, t!("typst.view_source"), "message-typst-source")
+                .on_press(move |s: &mut State| s.show_typst_source(&key, &id)),
+        );
+    }
     let (owner, room_id, id) = (account.summary.id.clone(), key.room_id.clone(), event_id.to_owned());
     panel = panel.child(
         action(&icons::CODE, t!("actions.view_source"), "message-source")

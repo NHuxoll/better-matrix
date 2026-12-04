@@ -39,6 +39,7 @@ pub mod security;
 pub mod sidebar;
 pub mod status;
 pub mod store;
+pub mod typst;
 
 mod convert;
 mod drafts;

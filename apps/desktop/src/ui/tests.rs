@@ -3341,8 +3341,54 @@ fn the_message_menu_should_offer_the_messages_source() {
             at: Some((600, 280)),
         });
     });
+    assert!(rt.find("message-typst-source").is_none());
     press(&mut rt, "message-source");
     assert!(matches!(rt.state.modal, Some(crate::state::Modal::Source(_))));
+}
+
+#[test]
+fn right_clicking_a_typst_image_should_let_the_user_copy_its_source() {
+    for sender in [(demo::ADA, "Ada Lovelace"), (demo::GRACE, "Grace Hopper")] {
+        let mut rt = runtime(|s| demo::typst_message(s, sender));
+        let clipboard = rune::clipboard::memory();
+        rt.use_clipboard(&clipboard);
+        assert!(rt.find("typst-source-$attachment").is_none());
+        let (x, y) = rt.find("image-typst.png").expect("the Typst image");
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.frame(0.1);
+        press(&mut rt, "message-typst-source");
+        press(&mut rt, "typst-source-copy");
+        assert_eq!(clipboard.content().expect("copied text").text(), demo::TYPST_SOURCE);
+    }
+}
+
+#[test]
+fn a_typst_upload_failing_during_a_close_click_should_keep_the_source() {
+    let (engine, mut commands) = matrix_core::EngineHandle::detached();
+    let mut state = State::new(engine, crate::platform::Shell::headless(), crate::state::Settings::fixed_english());
+    demo::seed(&mut state);
+    state.select_room(demo::DEMO_THREAD.0);
+    state.open_typst(crate::state::ComposerTarget::Room);
+    state.typst_form.source.insert(demo::TYPST_SOURCE);
+    state.preview_typst();
+    state.send_typst(&mut rune::Tx::default());
+    let (request, _) = std::iter::from_fn(|| commands.try_next())
+        .find(|(_, command)| matches!(command, matrix_core::Command::Send { .. }))
+        .expect("upload");
+    let mut rt = Runtime::new(state, super::view, (900.0, 600.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.settle_all();
+    let (x, y) = rt.find("typst-cancel").expect("Close");
+
+    rt.pointer_down(x, y);
+    rt.update(|s, tx| s.apply(Event::Finished { request, result: Err("offline".into()) }, tx));
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, _| s.open_typst(crate::state::ComposerTarget::Room));
+
+    assert_eq!(rt.state.typst_form.source.text, demo::TYPST_SOURCE);
 }
 
 #[test]

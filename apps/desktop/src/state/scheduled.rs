@@ -187,7 +187,9 @@ impl State {
         let kept = Box::new(self.composer(target).copy_draft());
         let Some((reply_to, messages)) = self.take_messages(target) else { return };
         let mut reply_to = reply_to.map(|reply| reply.event_id);
-        for message in messages.into_iter().filter(|message| !matches!(message, Outgoing::File(_))) {
+        for message in
+            messages.into_iter().filter(|message| !matches!(message, Outgoing::File(_) | Outgoing::Typst { .. }))
+        {
             let command = Command::Schedule {
                 account: account.clone(),
                 key: key.clone(),

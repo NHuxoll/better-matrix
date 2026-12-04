@@ -775,6 +775,37 @@ export function stickerEvents(): EngineEvent[] {
   ];
 }
 
+export const TYPST_MESSAGE = '$demo-typst';
+
+/** Grace's Typst image carries the exact snippet from the composer. */
+export function typstEvents(): EngineEvent[] {
+  const message: Message = {
+    ...blank(),
+    event_id: TYPST_MESSAGE,
+    sender_id: GRACE,
+    sender_name: 'Grace Hopper',
+    content: { type: 'Attachment', data: file('typst.png', 'Image') },
+    typst_source: '= Sum of the first $n$ integers\n\n$ sum_(k=1)^n k = frac(n(n+1), 2) $',
+    timestamp_ms: DEMO_DAY_MS + (9 * 60 + 40) * 60_000,
+  };
+
+  return [
+    {
+      type: 'TimelineChanged',
+      data: {
+        account: ADA,
+        key: { room_id: GENERAL, thread: null },
+        diffs: [
+          {
+            type: 'PushBack',
+            data: { id: TYPST_MESSAGE, kind: { type: 'Message', data: message } },
+          },
+        ],
+      },
+    },
+  ];
+}
+
 /** Grace's place for the release party in #releases, which the map scene opens. */
 export const PARTY_MESSAGE = `$demo-${GRACE}-2`;
 

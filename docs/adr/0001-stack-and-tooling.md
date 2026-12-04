@@ -49,6 +49,9 @@ Date: 2026-11-14
     notification settings; `matrix-sdk-ui` provides timelines ([0006](0006-timelines.md)).
   - SDK types stay inside `matrix-core` ([0002](0002-engine-and-desktop-state.md)).
   - Its futures nest deeply, so `matrix-core` sets `recursion_limit = "256"`.
+  - The desktop pins `idna_adapter` to 1.2.0 to keep the URL parser on ICU 1.x. Typst uses
+    ICU 2.x and enables zerovec's Serde implementations there. Sharing that backend with the
+    SDK's Ruma version makes Rust's type inference overflow when deserialising certain events.
 - **Builds:**
   - `bundled-sqlite` on every platform: all builds link the same SQLite.
   - Release builds use thin LTO and one codegen unit: a faster engine and UI for the

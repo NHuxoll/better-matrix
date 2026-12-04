@@ -188,7 +188,13 @@ pub(crate) fn message(event: &EventTimelineItem, me: &UserId) -> Option<Message>
     });
     let editable = event.is_own()
         && matches!(kind, MsgLikeKind::Message(message) if matches!(message.msgtype(), MessageType::Text(_)));
-    Some(Message { content, edited, editable, reactions, reply_to, thread, ..base_message(event, me) })
+    let typst_source = if matches!(kind, MsgLikeKind::Message(message) if matches!(message.msgtype(), MessageType::Image(_)))
+    {
+        event.latest_json().and_then(crate::typst::source_from_event)
+    } else {
+        None
+    };
+    Some(Message { content, typst_source, edited, editable, reactions, reply_to, thread, ..base_message(event, me) })
 }
 
 /// What every message has: who sent it and when. Empty content, no reactions, no reply.
@@ -214,6 +220,7 @@ fn base_message(event: &EventTimelineItem, me: &UserId) -> Message {
             _ => None,
         },
         content: MessageContent::Redacted,
+        typst_source: None,
         edited: false,
         editable: false,
         pending: event.is_local_echo(),

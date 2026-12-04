@@ -17,6 +17,18 @@ const APP = 'better-matrix-desktop';
 const BUNDLED = [
   // Rune's `embedded-fonts`, the app's text face.
   { name: 'Inter (font)', version: '4.001', license: 'OFL-1.1' },
+  // Typst's `typst-assets` font bundle lists the crate's license separately.
+  { name: 'DejaVu Sans Mono (font)', version: '2.37', license: 'Bitstream-Vera' },
+  { name: 'Libertinus Serif (font)', version: '7.051', license: 'OFL-1.1' },
+  { name: 'New Computer Modern (font)', version: '8.1.1', license: 'GUST Font License' },
+  {
+    name: 'New Computer Modern Regular (font)',
+    version: '8.1.1',
+    license: 'GPL-3.0-or-later with Font and Distribution Exceptions',
+  },
+  { name: 'New Computer Modern Math (font)', version: '4.0', license: 'GUST Font License' },
+  { name: 'New Computer Modern Math (font)', version: '5.3.0', license: 'GUST Font License' },
+  { name: 'Foxit PDF standard fonts (typst-assets)', version: '0.15.1', license: 'BSD-3-Clause' },
   // webrtc-sys's prebuilt Google libwebrtc (WEBRTC_TAG in webrtc-sys-build), for calls. Its
   // bundled parts (BoringSSL, libyuv, Opus, libvpx, …) carry permissive licenses of their own.
   { name: 'libwebrtc', version: 'a545de4', license: 'BSD-3-Clause' },

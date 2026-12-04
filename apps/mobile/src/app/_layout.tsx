@@ -110,6 +110,7 @@ function Routes({ scene }: { scene: SceneName | null }) {
           <Stack.Screen name="widget" options={{ presentation: 'fullScreenModal' }} />
           <Stack.Screen name="add-widget" options={{ presentation: 'modal' }} />
           <Stack.Screen name="event-source" options={sheet} />
+          <Stack.Screen name="typst-source" options={sheet} />
           <Stack.Screen name="emoji" options={sheet} />
           <Stack.Screen name="member" options={fittedSheet} />
           <Stack.Screen name="readers" options={sheet} />

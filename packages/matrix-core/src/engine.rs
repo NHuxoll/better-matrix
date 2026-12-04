@@ -3251,8 +3251,7 @@ impl State {
                     let raw = item.latest_json().ok_or(Error::MessageUnavailable)?;
                     let event: serde_json::Value =
                         raw.deserialize_as_unchecked().map_err(|_| Error::MessageUnavailable)?;
-                    let content = crate::history::forward_content(&event).ok_or(Error::MessageUnavailable)?;
-                    account?.forward_message(&room_id, content).await?;
+                    account?.forward_message(&room_id, event).await?;
                     Ok(Outcome::Done)
                 })
             }
@@ -5788,7 +5787,7 @@ async fn send_in(
             }
         }
         Outgoing::Text { .. } | Outgoing::Emote { .. } | Outgoing::Location { .. } | Outgoing::Gif(_) => {}
-        Outgoing::File(upload) | Outgoing::Voice { upload, .. } => {
+        Outgoing::File(upload) | Outgoing::Voice { upload, .. } | Outgoing::Typst { upload, .. } => {
             use matrix_sdk_ui::timeline::AttachmentSource;
             let source = match upload {
                 crate::Upload::Path(path) => AttachmentSource::File(path.clone()),
@@ -5798,6 +5797,12 @@ async fn send_in(
             };
             let config = matrix_sdk_ui::timeline::AttachmentConfig {
                 info: crate::account::voice_info(message),
+                in_reply_to: if matches!(message, Outgoing::Typst { .. }) {
+                    reply_to.map(matrix_sdk::ruma::EventId::parse).transpose()?
+                } else {
+                    None
+                },
+                extra_content: crate::typst::extra_content(message)?,
                 ..Default::default()
             };
             // An attachment goes straight to the server, past the room's send queue: the words
@@ -6474,6 +6479,115 @@ mod tests {
         assert!(members_changed(update));
         update.state = matrix_sdk_base::sync::State::Before(Vec::new());
         assert!(!members_changed(update), "ordinary messages must not invalidate the member list");
+    }
+
+    #[tokio::test]
+    async fn a_typst_image_reply_should_keep_its_source_on_the_senders_timeline() {
+        use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
+
+        let echo = Arc::new(std::sync::Mutex::new(None));
+        let sent = echo.clone();
+        let server = crate::test_server::Server::new(move |request| {
+            if request.starts_with("PUT ") && request.contains("/send/m.room.message/") {
+                *sent.lock().expect("sent event") = Some(
+                    serde_json::from_str::<serde_json::Value>(request.split_once("\r\n\r\n").expect("body").1)
+                        .expect("image message JSON"),
+                );
+                return serde_json::json!({"event_id": "$image"});
+            }
+            if request.contains("/media/") && request.contains("/upload") {
+                return serde_json::json!({"content_uri": "mxc://example.org/image"});
+            }
+            if request.contains("/state/m.room.encryption") {
+                return serde_json::json!({"errcode": "M_NOT_FOUND", "error": "This room is not encrypted"});
+            }
+            if request.contains("/media/config") {
+                return serde_json::json!({"m.upload.size": 1048576});
+            }
+            let mut response = crate::test_server::thread_response(request);
+            if request.contains("/sync?")
+                && let Some(content) = sent.lock().expect("sent event").as_ref()
+            {
+                response["next_batch"] = "echo".into();
+                response["rooms"]["join"]["!room:example.org"]["timeline"]["events"]
+                    .as_array_mut()
+                    .expect("timeline events")
+                    .push(serde_json::json!({
+                        "type": "m.room.message", "event_id": "$image", "sender": "@a:example.org",
+                        "origin_server_ts": 3, "content": content
+                    }));
+            }
+            response
+        });
+        let account = Account::for_test(&server.url()).await;
+        account.client().sync_once(SyncSettings::default().timeout(Duration::ZERO)).await.expect("sync room");
+        let timeline = account.timeline(&TimelineKey::room("!room:example.org")).await.expect("timeline");
+        let mut bytes = Vec::new();
+        PngEncoder::new(&mut bytes).write_image(&[0, 0, 0], 1, 1, ExtendedColorType::Rgb8).expect("fixture PNG");
+        let source = "= A drawing\n\n#line(end: (1cm, 1cm))\n";
+        let message = Outgoing::Typst {
+            upload: crate::Upload::Bytes { name: "typst.png".into(), bytes: bytes.into() },
+            source: source.into(),
+        };
+
+        send_in(&timeline, None, Some("$root".into()), &message).await.expect("send image");
+
+        let body = echo.lock().expect("sent event").clone().expect("image message");
+        assert_eq!(body["msgtype"], "m.image");
+        assert_eq!(body["m.relates_to"]["m.in_reply_to"]["event_id"], "$root");
+        assert_eq!(body["chat.bettermatrix.typst_source"], source);
+
+        account.client().sync_once(SyncSettings::default().timeout(Duration::ZERO)).await.expect("sync sent image");
+        let timeline = account.timeline(&TimelineKey::room("!room:example.org")).await.expect("synced timeline");
+        let (items, _) = timeline.subscribe().await;
+        let message = items
+            .iter()
+            .filter_map(|item| item.as_event())
+            .find_map(|event| {
+                let message = crate::timeline::message(event, timeline.room().own_user_id())?;
+                (event.is_own() && message.event_id == "$image").then_some(message)
+            })
+            .expect("sender's message");
+        assert_eq!(message.typst_source.as_deref(), Some(source));
+    }
+
+    #[tokio::test]
+    async fn a_received_typst_image_should_expose_its_original_source() {
+        let source = "= Grüße\n\n$ x^2 $\n";
+        let server = crate::test_server::Server::new(move |request| {
+            let mut response = crate::test_server::thread_response(request);
+            if request.contains("/sync?") {
+                response["rooms"]["join"]["!room:example.org"]["timeline"]["events"]
+                    .as_array_mut()
+                    .expect("timeline events")
+                    .push(serde_json::json!({
+                        "type": "m.room.message", "event_id": "$typst", "sender": "@b:example.org",
+                        "origin_server_ts": 3, "content": {
+                            "msgtype": "m.image", "body": "typst.png", "url": "mxc://example.org/typst",
+                            "chat.bettermatrix.typst_source": source
+                        }
+                    }));
+            }
+            response
+        });
+        let account = Account::for_test(&server.url()).await;
+        let response =
+            account.client().sync_once(SyncSettings::default().timeout(Duration::ZERO)).await.expect("sync room");
+        let update = response.rooms.joined.values().next().expect("joined room");
+        let timeline = account.timeline(&TimelineKey::room("!room:example.org")).await.expect("timeline");
+        let latest = convert::latest_message(timeline.room(), &update.timeline.events).await.expect("latest");
+        let (items, _) = timeline.subscribe().await;
+        let message = items
+            .iter()
+            .filter_map(|item| item.as_event())
+            .find_map(|event| {
+                let message = crate::timeline::message(event, timeline.room().own_user_id())?;
+                (message.event_id == "$typst").then_some(message)
+            })
+            .expect("received image");
+        assert_eq!(latest.typst_source.as_deref(), Some(source));
+        assert_eq!(message.typst_source.as_deref(), Some(source));
+        assert!(matches!(message.content, crate::MessageContent::Attachment(_)));
     }
 
     #[tokio::test]

@@ -75,6 +75,10 @@ export const routes = {
     pathname: '/event-source',
     params: { account, roomId, eventId },
   }),
+  typstSource: (account: AccountId, roomId: string, eventId: string, thread?: string): Href => ({
+    pathname: '/typst-source',
+    params: thread ? { account, roomId, eventId, thread } : { account, roomId, eventId },
+  }),
   /** A room's widgets: web apps pinned to it, opened in the app or the browser. */
   widgets: (account: AccountId, roomId: string): Href => ({
     pathname: '/widgets',

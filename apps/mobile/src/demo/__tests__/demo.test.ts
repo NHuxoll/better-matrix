@@ -1,4 +1,5 @@
 import { previewGallery } from '../../state/gallery';
+import { findMessage, typstSource } from '../../state/messages';
 import { isLive, mapPins } from '../../state/geo';
 import { activeAccount, activeRoomList, roomLogOf } from '../../state/selectors';
 import { timelineId } from '../../state/timeline';
@@ -34,6 +35,7 @@ import {
   STRANGER_INVITE,
   TEST_PLAN,
   THREAD_REPLY,
+  TYPST_MESSAGE,
   WORK_SPACE,
 } from '../fixtures';
 import { demoScene } from '../link';
@@ -90,6 +92,14 @@ describe('scenes', () => {
   it('should fill the general room’s timeline', () => {
     const general = bootDemo('room', noMedia).getState().accounts[0]!.timelines[GENERAL]!;
     expect(general.entries.some((e) => e.kind.type === 'Message')).toBe(true);
+  });
+
+  it('should let the recipient read the original Typst source', () => {
+    const general = bootDemo('typst-source', noMedia).getState().accounts[0]!.timelines[GENERAL]!;
+    expect(typstSource(findMessage(general.entries, TYPST_MESSAGE))).toBe(
+      '= Sum of the first $n$ integers\n\n$ sum_(k=1)^n k = frac(n(n+1), 2) $',
+    );
+    expect(typstSource(findMessage(general.entries, TEST_PLAN))).toBeUndefined();
   });
 
   it('should give the general room changes only its log lists', () => {

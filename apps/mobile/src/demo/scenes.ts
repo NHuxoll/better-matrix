@@ -56,6 +56,8 @@ import {
   stickerEvents,
   TEST_PLAN,
   typingPeople,
+  TYPST_MESSAGE,
+  typstEvents,
   upgradedLab,
   verificationEmojis,
   WORK_SPACE,
@@ -537,6 +539,11 @@ export const scenes = {
   'event-source': {
     about: 'A message’s source, decrypted and as sent',
     routes: [routes.room(ADA, GENERAL), routes.eventSource(ADA, GENERAL, TEST_PLAN)],
+  },
+  'typst-source': {
+    about: 'A Typst image from Grace, with its original snippet open',
+    events: typstEvents(),
+    routes: [routes.room(ADA, GENERAL), routes.typstSource(ADA, GENERAL, TYPST_MESSAGE)],
   },
   'hidden-events': {
     about: 'Hidden events drawn in #general (developer tools)',

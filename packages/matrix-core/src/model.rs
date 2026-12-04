@@ -619,6 +619,9 @@ pub struct Message {
     pub sender_avatar: Option<MediaRef>,
     /// What the message carries.
     pub content: MessageContent,
+    /// The original snippet, when the image was sent as a Typst message.
+    #[cfg_attr(feature = "ffi", serde(default, skip_serializing_if = "Option::is_none"), ts(optional))]
+    pub typst_source: Option<String>,
     /// Edited since it was sent.
     pub edited: bool,
     /// The user's own plain text message, which they may edit (emotes, notices and files keep
@@ -1403,6 +1406,13 @@ pub enum Outgoing {
     },
     /// A file, uploaded and sent as an image, video, audio clip or file by its type.
     File(Upload),
+    /// A rendered Typst message with the source that produced the PNG.
+    Typst {
+        /// The PNG attachment.
+        upload: Upload,
+        /// The original snippet.
+        source: String,
+    },
     /// A recorded voice memo, sent as a voice message.
     Voice {
         /// The recording.

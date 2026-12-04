@@ -307,6 +307,19 @@ export function findMessage(
   return undefined;
 }
 
+/** Source is available on sent Typst images in the timeline. */
+export function typstSource(message: Message | undefined): string | undefined {
+  if (
+    message?.content.type === 'Attachment' &&
+    message.content.data.kind === 'Image' &&
+    !isLocal(message)
+  ) {
+    return message.typst_source;
+  }
+
+  return undefined;
+}
+
 // ----- attachments -------------------------------------------------------------------------
 
 export type AttachmentAction = 'copyImage' | 'open' | 'share' | 'save';

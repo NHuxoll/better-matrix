@@ -502,9 +502,11 @@ fn dialog_card(
                 })),
         )
         .children(bar)
-        // In a window too short for it, the content scrolls and the buttons stay in view.
+        // Content scrolls in short windows. Actions wrap in narrow windows.
         .child(content)
-        .children((!buttons.is_empty()).then(|| row().w_full().gap(8.0).mt(8.0).justify_end().children(buttons)))
+        .children(
+            (!buttons.is_empty()).then(|| row().w_full().flex_wrap().gap(8.0).mt(8.0).justify_end().children(buttons)),
+        )
 }
 
 /// A filter's chip: outlined, or in the accent with a close mark while it applies. The caller

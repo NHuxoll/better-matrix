@@ -9,6 +9,7 @@ mod secrets;
 pub mod sound;
 mod taskbar;
 mod tray;
+pub mod typst;
 pub mod updates;
 pub mod video;
 pub mod widget_window;
@@ -240,6 +241,21 @@ impl Shell {
             eprintln!("better-matrix: could not render the document: {error}");
         }
         render
+    }
+
+    /// Renders off the UI thread in the app, and immediately in headless scenes and tests.
+    pub fn render_typst(
+        &self,
+        source: String,
+        request: std::sync::Weak<()>,
+    ) -> Option<Result<typst::Rendering, typst::RenderError>> {
+        let Some(app) = self.app.clone() else { return Some(typst::render(&source, None)) };
+        let cache = self.scratch.with_file_name("typst-packages");
+        let worker = std::thread::Builder::new().name("typst".into()).spawn(move || {
+            let result = typst::render_current(&source, Some(&cache), || request.strong_count() > 0);
+            app.update(move |s, _| s.typst_rendered(&request, result));
+        });
+        worker.err().map(|_| Err(typst::RenderError::Image))
     }
 
     /// Keeps the user's GIPHY key in `secrets`: the system keychain ([`system_keychain`]).

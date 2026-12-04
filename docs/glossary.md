@@ -464,6 +464,12 @@ one that stands as a word of its own, outside code, links and pills, into its em
 **Spoiler**
 : Words hidden until the reader presses them (`data-mx-spoiler`).
 
+**Typst message**
+: A short Typst snippet rendered locally from the desktop composer. It can import versioned
+packages from Typst Universe. Its preview and original source travel together as a Matrix image
+message. In Better Matrix, "Show Typst source" lets a recipient read and copy the snippet.
+See [ADR 0007](adr/0007-composer-and-media.md).
+
 **Formula**
 : LaTeX in a message (`data-mx-maths`), shown as Unicode text (`matrix_core::math`).
 

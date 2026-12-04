@@ -5549,6 +5549,254 @@ fn a_poll_should_go_to_the_room_it_was_written_for_after_switching_rooms() {
 }
 
 #[test]
+fn a_typst_preview_should_send_its_image_and_source_as_a_thread_reply() {
+    let (mut s, mut commands) = state();
+    with_rooms(&mut s, &AccountId::new("@a:example.org"), &["!one:x"], Vec::new());
+    s.select_room("!one:x");
+    s.open_thread("$root");
+    let answered = Message { event_id: "$q".into(), sender_name: "Grace".into(), ..Message::default() };
+    s.start_reply(ComposerTarget::Thread, &answered, &mut Tx::default());
+    s.thread_composer.edit.insert("Keep this draft");
+    s.open_typst(ComposerTarget::Thread);
+    let original = "= Rechnung\n\n$ x^2 $\n";
+    s.typst_form.source.insert(original);
+    s.preview_typst();
+    drain(&mut commands);
+
+    s.send_typst(&mut Tx::default());
+
+    assert!(matches!(
+        commands.try_next(),
+        Some((_, Command::Send { key, reply_to: Some(reply), message: Outgoing::Typst {
+            upload: matrix_core::Upload::Bytes { name, bytes }, source
+        }, .. })) if key.thread.as_deref() == Some("$root") && reply == "$q" && name == "typst.png"
+            && bytes.starts_with(b"\x89PNG\r\n\x1a\n") && source == original
+    ));
+    assert_eq!(s.thread_composer.edit.text, "Keep this draft");
+}
+
+#[test]
+fn an_interrupted_typst_upload_should_keep_its_source_and_reply_on_failure() {
+    for verification in [false, true] {
+        let (mut s, mut commands) = state();
+        let account = AccountId::new("@a:example.org");
+        with_rooms(&mut s, &account, &["!one:x", "!two:x"], Vec::new());
+        s.select_room("!one:x");
+        let replied_to = Message { event_id: "$reply".into(), sender_name: "Grace".into(), ..Message::default() };
+        s.start_reply(ComposerTarget::Room, &replied_to, &mut Tx::default());
+        s.open_typst(ComposerTarget::Room);
+        let original = "= Rechnung\n\n$ x^2 $\n";
+        s.typst_form.source.insert(original);
+        s.preview_typst();
+        drain(&mut commands);
+
+        s.send_typst(&mut Tx::default());
+        let (request, _) = commands.try_next().expect("first upload");
+        assert!(!s.can_send_typst());
+        if verification {
+            let step = VerificationStep::Incoming { other_device: "Phone".into(), user: None };
+            apply(&mut s, Event::Verification { account, flow_id: "verify".into(), step });
+            assert!(matches!(s.modal, Some(Modal::Verification { .. })));
+            apply(&mut s, Event::Finished { request, result: Err("offline".into()) });
+            s.cancel_verification();
+        } else {
+            s.close_modal();
+            assert!(s.modal.is_none());
+        }
+        s.select_room("!two:x");
+        s.open_typst(ComposerTarget::Room);
+        assert!(s.typst_form.source.text.is_empty());
+        s.typst_form.source.insert("$ y $");
+        if !verification {
+            apply(&mut s, Event::Finished { request, result: Err("offline".into()) });
+        }
+        assert!(matches!(s.modal, Some(Modal::Typst)) && s.typst_form.source.text == "$ y $");
+        s.close_modal();
+        s.select_room("!one:x");
+        drain(&mut commands);
+        s.open_typst(ComposerTarget::Room);
+        s.send_typst(&mut Tx::default());
+
+        let (request, retried) = commands.try_next().expect("retried upload");
+        assert!(matches!(
+            retried,
+            Command::Send { key, reply_to: Some(reply), message: Outgoing::Typst { source, .. }, .. }
+                if key == TimelineKey::room("!one:x") && reply == "$reply" && source == original
+        ));
+        apply(&mut s, Event::Finished { request, result: Ok(()) });
+        assert!(s.modal.is_none() && s.composer.reply_to.is_none());
+    }
+}
+
+#[test]
+fn closing_a_failed_typst_editor_should_keep_the_source_for_retry() {
+    let (mut s, mut commands) = state();
+    with_rooms(&mut s, &AccountId::new("@a:example.org"), &["!one:x"], Vec::new());
+    s.select_room("!one:x");
+    s.open_typst(ComposerTarget::Room);
+    s.typst_form.source.insert("$ x $");
+    s.preview_typst();
+    drain(&mut commands);
+    s.send_typst(&mut Tx::default());
+    let (request, _) = commands.try_next().expect("upload");
+    apply(&mut s, Event::Finished { request, result: Err("offline".into()) });
+
+    s.close_modal();
+    s.open_typst(ComposerTarget::Room);
+
+    assert!(s.can_send_typst() && s.typst_form.source.text == "$ x $");
+}
+
+#[test]
+fn closing_a_failed_typst_editor_should_cancel_its_new_preview() {
+    let (mut s, mut commands) = state();
+    with_rooms(&mut s, &AccountId::new("@a:example.org"), &["!one:x"], Vec::new());
+    s.select_room("!one:x");
+    s.open_typst(ComposerTarget::Room);
+    s.typst_form.source.insert("$ x $");
+    s.preview_typst();
+    drain(&mut commands);
+    s.send_typst(&mut Tx::default());
+    let (request, _) = commands.try_next().expect("upload");
+    apply(&mut s, Event::Finished { request, result: Err("offline".into()) });
+    s.typst_rendering = true;
+    s.typst_form.source.insert(" changed");
+    s.typst_source_changed();
+    s.preview_typst();
+    let Some(TypstPreview::Rendering(queued)) = s.typst_form.preview() else { panic!("queued render") };
+    let queued = Arc::downgrade(queued);
+
+    s.close_modal();
+    s.open_typst(ComposerTarget::Room);
+
+    assert_eq!(queued.strong_count(), 0);
+    assert!(s.typst_form.can_render());
+}
+
+#[test]
+fn signing_out_should_drop_typst_drafts_even_when_a_send_fails_late() {
+    for parked in [false, true] {
+        let (mut s, mut commands) = state();
+        let account = AccountId::new("@a:example.org");
+        with_rooms(&mut s, &account, &["!one:x"], Vec::new());
+        s.select_room("!one:x");
+        s.open_typst(ComposerTarget::Room);
+        s.typst_form.source.insert("$ x $");
+        s.preview_typst();
+        drain(&mut commands);
+        s.send_typst(&mut Tx::default());
+        let (request, _) = commands.try_next().expect("upload");
+        if parked {
+            s.close_modal();
+        }
+
+        apply(&mut s, Event::AccountRemoved(account.clone()));
+        apply(&mut s, Event::Finished { request, result: Err("offline".into()) });
+        with_rooms(&mut s, &account, &["!one:x"], Vec::new());
+        s.select_room("!one:x");
+        s.open_typst(ComposerTarget::Room);
+
+        assert!(s.typst_form.source.text.is_empty());
+    }
+}
+
+#[test]
+fn a_sent_typst_draft_should_leave_another_composer_editor_open() {
+    let (mut s, mut commands) = state();
+    with_rooms(&mut s, &AccountId::new("@a:example.org"), &["!one:x", "!two:x"], Vec::new());
+    s.select_room("!one:x");
+    s.open_typst(ComposerTarget::Room);
+    s.typst_form.source.insert("$ x $");
+    s.preview_typst();
+    drain(&mut commands);
+    s.send_typst(&mut Tx::default());
+    let (request, _) = commands.try_next().expect("upload");
+
+    s.close_modal();
+    s.select_room("!two:x");
+    s.open_typst(ComposerTarget::Room);
+    s.typst_form.source.insert("$ y $");
+    apply(&mut s, Event::Finished { request, result: Ok(()) });
+
+    assert!(matches!(s.modal, Some(Modal::Typst)) && s.typst_form.source.text == "$ y $");
+}
+
+#[test]
+fn a_closed_typst_preview_should_make_way_for_the_latest_editor() {
+    let (mut s, _) = state();
+    with_rooms(&mut s, &AccountId::new("@a:example.org"), &["!one:x"], Vec::new());
+    s.select_room("!one:x");
+    s.open_typst(ComposerTarget::Room);
+    s.typst_rendering = true;
+    s.typst_form.source.insert("$ x $");
+    s.preview_typst();
+    let Some(TypstPreview::Rendering(old)) = s.typst_form.preview() else { panic!("old render") };
+    let old = Arc::downgrade(old);
+
+    s.close_modal();
+    s.open_typst(ComposerTarget::Room);
+    s.typst_form.source.insert("$ y $");
+    s.preview_typst();
+    assert_eq!(old.strong_count(), 0);
+    assert!(!s.can_send_typst());
+    s.typst_rendered(&old, Err(crate::platform::typst::RenderError::Cancelled));
+
+    assert!(s.can_send_typst());
+}
+
+#[test]
+fn editing_typst_source_should_cancel_its_queued_preview() {
+    let (mut s, _) = state();
+    with_rooms(&mut s, &AccountId::new("@a:example.org"), &["!one:x"], Vec::new());
+    s.select_room("!one:x");
+    s.open_typst(ComposerTarget::Room);
+    s.typst_rendering = true;
+    s.typst_form.source.insert("$ x $");
+    s.preview_typst();
+    let Some(TypstPreview::Rendering(old)) = s.typst_form.preview() else { panic!("queued render") };
+    let old = Arc::downgrade(old);
+
+    s.typst_form.source.insert(" changed");
+    s.typst_source_changed();
+
+    assert_eq!(old.strong_count(), 0);
+    assert!(s.typst_form.can_render());
+}
+
+#[test]
+fn previewing_unchanged_typst_source_should_keep_the_same_rendering() {
+    let (mut s, _) = state();
+    with_rooms(&mut s, &AccountId::new("@a:example.org"), &["!one:x"], Vec::new());
+    s.select_room("!one:x");
+    s.open_typst(ComposerTarget::Room);
+    s.typst_form.source.insert("$ x^2 $");
+    s.preview_typst();
+    let Some(TypstPreview::Ready(rendering)) = s.typst_form.preview() else { panic!("ready preview") };
+    let png = rendering.png.clone();
+
+    s.preview_typst();
+
+    let Some(TypstPreview::Ready(rendering)) = s.typst_form.preview() else { panic!("ready preview") };
+    assert!(Arc::ptr_eq(&rendering.png, &png));
+}
+
+#[test]
+fn changing_typst_source_should_prevent_sending_an_old_preview() {
+    let (mut s, mut commands) = state();
+    with_rooms(&mut s, &AccountId::new("@a:example.org"), &["!one:x"], Vec::new());
+    s.select_room("!one:x");
+    s.open_typst(ComposerTarget::Room);
+    s.typst_form.source.insert("$ x^2 $");
+    s.preview_typst();
+    s.typst_form.source.insert(" changed");
+    drain(&mut commands);
+
+    s.send_typst(&mut Tx::default());
+
+    assert!(!all_commands(&mut commands).iter().any(|command| matches!(command, Command::Send { .. })));
+}
+
+#[test]
 fn opening_the_emoji_picker_should_clear_its_search() {
     let (mut s, _commands) = state();
     s.emoji_search.insert("old");

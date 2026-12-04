@@ -31,6 +31,10 @@ sender_avatar: MediaRef | null,
  */
 content: MessageContent, 
 /**
+ * The original snippet, when the image was sent as a Typst message.
+ */
+typst_source?: string, 
+/**
  * Edited since it was sent.
  */
 edited: boolean, 

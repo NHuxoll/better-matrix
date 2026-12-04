@@ -51,7 +51,11 @@ pub(crate) fn room_message(message: &Outgoing) -> Option<RoomMessageEventContent
             RoomMessageEventContentWithoutRelation::new(MessageType::Location(content))
                 .add_mentions(matrix_sdk::ruma::events::Mentions::new())
         }
-        Outgoing::File(_) | Outgoing::Voice { .. } | Outgoing::Poll { .. } | Outgoing::Sticker(_) => return None,
+        Outgoing::File(_)
+        | Outgoing::Typst { .. }
+        | Outgoing::Voice { .. }
+        | Outgoing::Poll { .. }
+        | Outgoing::Sticker(_) => return None,
     })
 }
 
