@@ -6,6 +6,7 @@ import {
   activeRoomList,
   identityOf,
   knownPerson,
+  memberPresence,
   canStartMeeting,
   rightsKey,
   roomMeetings,
@@ -180,6 +181,45 @@ describe('people', () => {
 
   it('should know someone from a room’s member list', () => {
     expect(knownPerson(withGrace(), ADA, GRACE)).toEqual(person(GRACE, 'Grace'));
+  });
+
+  it('should update the presence shown for an already loaded member', () => {
+    const before = withGrace();
+    const member = before.accounts[0]?.members['!r:x']?.people[0];
+    expect(memberPresence(before, ADA, member)).toBe('Online');
+
+    const after = apply(before, {
+      type: 'Presence',
+      data: {
+        account: ADA,
+        people: [{ user_id: GRACE, presence: 'Away', status_message: null }],
+      },
+    });
+
+    expect(memberPresence(after, ADA, member)).toBe('Away');
+  });
+
+  it('should keep a member’s presence while the member list reloads', () => {
+    const before = withGrace();
+    const members = before.accounts[0]!.members['!r:x']!;
+
+    const pending = apply(before, {
+      type: 'MembersInvalidated',
+      data: { account: ADA, room_id: '!r:x' },
+    });
+
+    const refreshed = apply(pending, {
+      type: 'Members',
+      data: {
+        request: null,
+        account: ADA,
+        room_id: '!r:x',
+        members: { ...members, people: [{ ...members.people[0]!, presence: 'Offline' }] },
+      },
+    });
+
+    const member = refreshed.accounts[0]?.members['!r:x']?.people[0];
+    expect(memberPresence(refreshed, ADA, member)).toBe('Online');
   });
 
   it('should know nobody the member lists lack', () => {

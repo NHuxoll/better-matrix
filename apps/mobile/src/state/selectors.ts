@@ -8,6 +8,7 @@ import type {
   MediaSize,
   MessagePreview,
   Person,
+  RoomMember,
   RoomPreview,
   RoomSummary,
   SavedMessage,
@@ -608,6 +609,11 @@ export function knownPerson(state: State, id: AccountId, userId: string): Person
   }
 
   return undefined;
+}
+
+/** A member's live presence, with their member list as the initial value. */
+export function memberPresence(state: State, id: AccountId, member: RoomMember | undefined) {
+  return member && (account(state, id)?.presence[member.person.id] ?? member.presence);
 }
 
 /**

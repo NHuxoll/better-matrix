@@ -27,7 +27,7 @@ import {
 } from '../state/people';
 import { shallow, useAppStore, useStore } from '../state/react';
 import { ignores } from '../state/safety';
-import { account as accountOf, identityOf } from '../state/selectors';
+import { account as accountOf, identityOf, memberPresence } from '../state/selectors';
 import { font } from '../theme/palette';
 import { Avatar } from '../ui/Avatar';
 import { Divider, ListRow, ListSection } from '../ui/components';
@@ -70,6 +70,7 @@ export default function MemberScreen() {
   }, [store, account, userId]);
   const member = memberOf(members, userId);
   const displayName = usePersonName(member?.person.name ?? userId);
+  const presence = useStore((s) => memberPresence(s, account, member));
 
   if (!members || !member) return null;
   const { person } = member;
@@ -210,7 +211,7 @@ export default function MemberScreen() {
           name={displayName}
           media={person.avatar}
           size={72}
-          presence={member.presence}
+          presence={presence}
         />
         <View style={styles.name}>
           <Text style={[font.title, { color: palette.text }]} numberOfLines={2}>

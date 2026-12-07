@@ -246,6 +246,8 @@ Date: 2026-11-22
   - Unread messages or mentions, or only mentions for mentions-only and muted rooms; and any
     room marked unread, whatever its mode.
   - The engine re-reads rooms on the SDK's room-info updates, so badges follow its counts.
+  - On the rail and in the mobile space picker, direct chats light Home alone. Each space's
+    dot counts its group rooms, including those in subspaces.
   - In the sidebar a room that wants attention gets a tinted background (`sidebar_unread`) and
     a bold name; rows carry no counts. A section's header turns bold when any of its rooms
     wants attention and counts their mentions, so both show while it is collapsed.

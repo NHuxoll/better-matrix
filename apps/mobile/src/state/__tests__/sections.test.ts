@@ -207,9 +207,24 @@ describe('hasUnread', () => {
     expect(hasUnread(account, 'home')).toBe(true);
   });
 
-  it('rooms in a space should not count for home', () => {
+  it('an unread group room should light its space', () => {
     const account = accountWith([room('!a', { unread: 1 })], [spaceSummary('!s', ['!a'])]);
+    expect(hasUnread(account, { space: '!s' })).toBe(true);
     expect(hasUnread(account, 'home')).toBe(false);
+  });
+
+  it('an unread direct chat should only light home', () => {
+    const account = accountWith(
+      [dm('!dm', '@member:x', { unread: 1 })],
+      [spaceSummary('!a', [], ['@member:x']), spaceSummary('!b', ['!dm'], ['@member:x'])],
+    );
+
+    expect(hasUnread(account, 'home')).toBe(true);
+
+    for (const space of ['!a', '!b']) {
+      expect(ids(roomsInScope(account, { space }, 'Direct'))).toEqual(['!dm']);
+      expect(hasUnread(account, { space })).toBe(false);
+    }
   });
 
   it('a scope should have unread activity once its rooms list changes to some', () => {

@@ -5,6 +5,8 @@ import type { ReactNode } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
 import { t } from '../../i18n';
+import { useStore } from '../../state/react';
+import { memberPresence } from '../../state/selectors';
 import { usePersonName } from '../displayNames';
 import { font } from '../../theme/palette';
 import { Avatar } from '../Avatar';
@@ -85,6 +87,7 @@ export function MemberRow({
   const palette = usePalette();
   const { person } = member;
   const name = usePersonName(person.name);
+  const presence = useStore((s) => memberPresence(s, account, member));
 
   const body = (
     <View style={styles.row}>
@@ -94,7 +97,7 @@ export function MemberRow({
         name={name}
         media={person.avatar}
         size={40}
-        presence={member.presence}
+        presence={presence}
       />
       <View style={styles.text}>
         <Text style={[font.body, { color: palette.text }]} numberOfLines={1}>

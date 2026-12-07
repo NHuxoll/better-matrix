@@ -5,7 +5,8 @@
 //! seen in shared or public rooms, never everyone. So search and suggestions put people on the
 //! user's own server first, and a full user ID typed from any server is looked up on its own.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use futures_util::StreamExt;
 use matrix_sdk::RoomMemberships;
@@ -13,11 +14,17 @@ use matrix_sdk::ruma::api::client::profile::{AvatarUrl, DisplayName};
 use matrix_sdk::ruma::events::{AnyStateEventContent, presence::PresenceEvent, room::member::RoomMemberEventContent};
 use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::ruma::{OwnedUserId, RoomId, UserId};
+use tokio::sync::{Notify, mpsc};
+use tokio::time::Instant;
 
 use crate::Error;
 use crate::account::Account;
 use crate::convert;
 use crate::model::Person;
+
+/// Give a following sync the chance to correct a brief offline report. A person who stays
+/// offline is still updated even if the server doesn't send another presence event for them.
+const OFFLINE_GRACE: Duration = Duration::from_secs(3);
 
 /// What someone may do in a room, by their power level.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -558,6 +565,76 @@ impl Account {
             }
         }
     }
+
+    /// Publishes presence beside sync. The user's own presence is read from the server at
+    /// start and whenever sync reports a change. Several changes during a read ask for one more.
+    pub(crate) async fn watch_presence(
+        &self,
+        updates: mpsc::UnboundedReceiver<Vec<PersonPresence>>,
+        report: impl Fn(Vec<PersonPresence>),
+    ) {
+        let own_refresh = Notify::new();
+        let own = async {
+            loop {
+                self.report_own_presence(|me| report(vec![me])).await;
+                own_refresh.notified().await;
+            }
+        };
+        let me = self.client().user_id().map(UserId::as_str);
+        let others = follow_presence(updates, me, &own_refresh, &report);
+        tokio::select! {
+            () = own => {}
+            () = others => {}
+        }
+    }
+}
+
+/// Keep displaying the last presence during a brief offline transition. Newer reports replace
+/// pending ones, and a duplicate offline report keeps the first deadline.
+async fn follow_presence(
+    mut updates: mpsc::UnboundedReceiver<Vec<PersonPresence>>,
+    me: Option<&str>,
+    own_refresh: &Notify,
+    report: impl Fn(Vec<PersonPresence>),
+) {
+    let mut offline: HashMap<String, (Instant, PersonPresence)> = HashMap::new();
+    loop {
+        let deadline = offline.values().map(|(due, _)| *due).min();
+        let wait = async {
+            if let Some(deadline) = deadline {
+                tokio::time::sleep_until(deadline).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+        let people = tokio::select! {
+            biased;
+            update = updates.recv() => {
+                let Some(update) = update else { return };
+                let now = Instant::now();
+                let mut people = Vec::new();
+                for shown in update {
+                    if me == Some(shown.user_id.as_str()) {
+                        own_refresh.notify_one();
+                    } else if shown.presence == Presence::Offline {
+                        let due = offline.get(&shown.user_id).map_or(now + OFFLINE_GRACE, |(due, _)| *due);
+                        offline.insert(shown.user_id.clone(), (due, shown));
+                    } else {
+                        offline.remove(&shown.user_id);
+                        people.push(shown);
+                    }
+                }
+                people
+            }
+            () = wait => {
+                let now = Instant::now();
+                offline.extract_if(|_, (due, _)| *due <= now).map(|(_, (_, shown))| shown).collect()
+            }
+        };
+        if !people.is_empty() {
+            report(people);
+        }
+    }
 }
 
 /// What a sync's presence events say people show now.
@@ -667,6 +744,29 @@ mod tests {
     fn presence_event(content: serde_json::Value) -> Raw<PresenceEvent> {
         serde_json::from_value(serde_json::json!({ "type": "m.presence", "sender": "@kai:x.org", "content": content }))
             .unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_person_who_stays_offline_should_be_reported_even_if_sync_repeats_it() {
+        let (updates, receiver) = mpsc::unbounded_channel();
+        let (reports, mut heard) = mpsc::unbounded_channel();
+        let own = Notify::new();
+        let mut follow = std::pin::pin!(follow_presence(receiver, None, &own, |people| {
+            reports.send(people).unwrap();
+        }));
+        let offline =
+            PersonPresence { user_id: "@kai:x.org".into(), presence: Presence::Offline, status_message: None };
+
+        updates.send(vec![offline.clone()]).unwrap();
+        assert!(futures_util::poll!(&mut follow).is_pending());
+        assert!(heard.try_recv().is_err());
+        tokio::time::advance(OFFLINE_GRACE / 2).await;
+        updates.send(vec![offline.clone()]).unwrap();
+        assert!(futures_util::poll!(&mut follow).is_pending());
+        assert!(heard.try_recv().is_err());
+        tokio::time::advance(OFFLINE_GRACE / 2).await;
+        assert!(futures_util::poll!(&mut follow).is_pending());
+        assert_eq!(heard.try_recv().unwrap(), vec![offline]);
     }
 
     #[test]
