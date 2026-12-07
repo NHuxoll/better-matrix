@@ -393,9 +393,10 @@ Date: 2026-11-22
     (`Colors::with_tokens`); tweakcn's `--sidebar-border` is not read, since themes set it
     carelessly (Claude's dark one is near white), and the sidebar's divider follows `--border`.
     `--sidebar-background` reads as `--sidebar`. Blocks read by their selector alone (`:root`,
-    `html`, `.light` for light; `.dark`, `:root.dark` for dark; inside
-    `@media (prefers-color-scheme: dark)` for dark), so a component's `.dark .button` is passed
-    over.
+    `html`, `.light` for light; `.dark`, `:root.dark` for dark; a list such as `:root, .dark` for
+    each it names), so a component's `.dark .button` is passed over. `@layer` is looked through,
+    `@media (prefers-color-scheme: dark)` makes the rules in it dark mode's, and any other
+    at-rule (`@media print`, `@theme`) is passed over with everything in it.
   - Presets: Default (the app's own colours), and Claude, T3 Chat and Vercel, their tweakcn
     tokens written into the source as CSS and read once through the same path as pasted CSS.
     Nothing is fetched. Claude's light and T3 Chat's dark `--destructive` are left out: they sit
@@ -417,14 +418,19 @@ Date: 2026-11-22
     and says how many colours it set. Typing a main colour (background, text, accent, sidebar)
     makes every colour not set by hand again from the four (`Colors::from_main`: surfaces and
     dividers as the text over the background at a few strengths), so five fields make a readable
-    theme. Save waits for a name and a colour in every field, and names the mode holding one
+    theme. A saved theme reopened counts the colours its main ones wouldn't make as set by hand,
+    and CSS applied leaves colours set by hand that it doesn't name. Sidebar text that wouldn't
+    read on the sidebar (a black sidebar under dark text) turns near white or near black. Save
+    waits for a name and a colour in every field, and names the mode holding one
     that doesn't read. Create
     theme starts from light mode's theme; a card's copy button starts from that theme; Import
     opens the editor with its CSS open. A new theme is chosen for both modes; Delete, in the
-    editor of a theme the user made, asks first (`Confirm::DeleteTheme`, whose Cancel goes back
-    to the editor as left) and puts the modes using it back on Default.
+    editor of a theme the user made, asks first by its saved name (`Confirm::DeleteTheme`, whose
+    Cancel goes back to the editor as left) and puts the modes using it back on Default.
   - Saved with the settings: each mode's choice by id, and the user's themes as every token
     with its colour in hex.
+  - `Palette::identity` hashes its colours; the sidebar's memoised room rows key on it, so any
+    colour a theme changes repaints them.
   - Whether a palette is dark goes by its background, not the mode, so code colours and the
     sign-in backdrop suit a dark theme chosen for light mode. Phones keep their own palette.
 - **Interface size:** `Cx::zoom(settings.zoom.factor())`, Rune's page zoom, on every run.

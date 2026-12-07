@@ -8,6 +8,8 @@ use crate::state::{Colors, Role};
 /// Every colour role the UI paints with.
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
+    /// Which colours these are ([`Colors::identity`]), for a memo's version.
+    pub identity: u64,
     pub dark: bool,
     pub rail_bg: Color,
     pub sidebar_bg: Color,
@@ -48,6 +50,7 @@ impl Palette {
     pub fn new(c: &Colors) -> Palette {
         let dark = c.dark();
         Palette {
+            identity: c.identity(),
             dark,
             syntax: rune_kit::syntax::SyntaxTheme::neutral(dark),
             rail_bg: c[Role::Rail],

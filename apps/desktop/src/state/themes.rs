@@ -234,6 +234,17 @@ impl Colors {
         (self, used)
     }
 
+    /// The colours' identity: equal for equal colours, and all but surely different otherwise.
+    /// A memo that paints with the palette keys on it.
+    pub fn identity(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::hash::DefaultHasher::new();
+        for color in self.0 {
+            [color.r, color.g, color.b, color.a].map(f32::to_bits).hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
     /// A whole theme from its main colours, the rest made from them as Omarchy's own apps make
     /// them (the text over the background at a few strengths); status colours stay `base`'s.
     pub fn from_main(base: &Colors, background: Color, text: Color, accent: Color, sidebar: Color) -> Colors {
@@ -249,15 +260,28 @@ impl Colors {
         c[Role::Divider] = over(0.12);
         c[Role::TextMuted] = over(0.6);
         c[Role::OnAccent] = if accent.to_oklab()[0] > 0.65 { oklch(0.15, 0.0, 0.0) } else { oklch(1.0, 0.0, 0.0) };
-        c[Role::SidebarText] = text;
+        c[Role::SidebarText] = readable(sidebar, text);
         c[Role::SidebarSelected] = mix(sidebar, accent, if dark { 0.3 } else { 0.15 });
-        c[Role::SidebarSelectedText] = text;
+        c[Role::SidebarSelectedText] = readable(c[Role::SidebarSelected], text);
         for role in Role::ALL {
             if let Some((_, derive)) = role.derived() {
                 c[role] = derive(&c, dark);
             }
         }
         c
+    }
+}
+
+/// `text` when it reads on `fill`; else near black or near white, whichever does: a sidebar the
+/// user made dark under a light theme's dark text.
+fn readable(fill: Color, text: Color) -> Color {
+    let lightness = |color: Color| color.to_oklab()[0];
+    if (lightness(fill) - lightness(text)).abs() >= 0.4 {
+        text
+    } else if lightness(fill) > 0.6 {
+        oklch(0.2, 0.0, 0.0)
+    } else {
+        oklch(0.96, 0.0, 0.0)
     }
 }
 
@@ -676,20 +700,13 @@ pub struct CssTokens {
 /// shadows, `var()` references, `@theme` blocks) is passed over.
 pub fn read_tokens(css: &str) -> CssTokens {
     let mut tokens = CssTokens::default();
-    // What each open brace started: a theme's block (Some(dark)), a dark media query, or another.
+    // What each open brace started, outermost first.
     let mut blocks: Vec<Block> = Vec::new();
     let mut piece = String::new();
     for c in without_comments(css).chars() {
         match c {
             '{' => {
-                let selector = piece.trim();
-                let under_dark = blocks.contains(&Block::DarkMedia);
-                blocks.push(if selector.starts_with("@media") && selector.contains("dark") {
-                    Block::DarkMedia
-                } else {
-                    // A light block inside `@media (prefers-color-scheme: dark)` is dark mode's.
-                    Block::Theme(theme_block(selector).map(|dark| dark || under_dark))
-                });
+                blocks.push(Block::open(piece.trim(), &blocks));
                 piece.clear();
             }
             '}' | ';' => {
@@ -709,24 +726,47 @@ pub fn read_tokens(css: &str) -> CssTokens {
 /// What an open brace in a theme's CSS started.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Block {
-    /// A rule: a theme's (light or dark, `Some(true)`), or something else's (None).
-    Theme(Option<bool>),
-    /// `@media (prefers-color-scheme: dark)`: the theme blocks in it are dark mode's.
+    /// A theme's rule, setting light mode, dark mode or both (`:root, .dark`).
+    Theme { light: bool, dark: bool },
+    /// `@media (prefers-color-scheme: dark)`: the theme rules in it are dark mode's.
     DarkMedia,
+    /// `@layer base`, as shadcn wraps its variables: the rules in it count as if it weren't there.
+    Layer,
+    /// Anything else (a component's rule, `@media print`, `@theme`): nothing in it counts.
+    Other,
 }
 
-/// Whether a block's selector is a theme's, and which: `:root` (or `html`, `.light`) is light,
-/// `.dark` (`:root.dark`, `html.dark`) dark. A selector naming anything else (`.dark .button`,
-/// `.dark-preview`) is some component's, and None.
-fn theme_block(selector: &str) -> Option<bool> {
-    let mut parts = selector.split(',').map(str::trim);
-    let kind = |part: &str| match part {
-        ":root" | "html" | ".light" | ":root.light" | "html.light" => Some(false),
-        ".dark" | ":root.dark" | "html.dark" => Some(true),
-        _ => None,
-    };
-    let first = kind(parts.next()?)?;
-    parts.all(|part| kind(part).is_some()).then_some(first)
+impl Block {
+    /// The block `selector {` opens inside `outer`.
+    fn open(selector: &str, outer: &[Block]) -> Block {
+        if outer.iter().any(|block| matches!(block, Block::Theme { .. } | Block::Other)) {
+            return Block::Other;
+        }
+        if let Some(rule) = selector.strip_prefix('@') {
+            return match rule.split_whitespace().next() {
+                Some("layer") => Block::Layer,
+                Some("media") if rule.split_whitespace().collect::<String>().contains("prefers-color-scheme:dark") => {
+                    Block::DarkMedia
+                }
+                _ => Block::Other,
+            };
+        }
+        // Each part of the list a theme's: `:root`, `html`, `.light` light; `.dark`, `:root.dark`
+        // dark. Naming anything else (`.dark .button`, `.dark-preview`) makes it a component's.
+        let (mut light, mut dark) = (false, false);
+        for part in selector.split(',').map(str::trim) {
+            match part {
+                ":root" | "html" | ".light" | ":root.light" | "html.light" => light = true,
+                ".dark" | ":root.dark" | "html.dark" => dark = true,
+                _ => return Block::Other,
+            }
+        }
+        // A light rule inside `@media (prefers-color-scheme: dark)` is dark mode's.
+        if outer.contains(&Block::DarkMedia) {
+            (light, dark) = (false, light || dark);
+        }
+        Block::Theme { light, dark }
+    }
 }
 
 /// `css` without its `/* … */` comments.
@@ -741,8 +781,8 @@ fn without_comments(css: &str) -> String {
     out
 }
 
-/// One `--token: value` into the block it sits in: loose outside any brace, light or dark in a
-/// theme's block, nowhere in any other.
+/// One `--token: value` into the block it sits in: loose outside any brace, light and or dark
+/// in a theme's rule, nowhere in any other.
 fn declaration(text: &str, block: Option<Block>, tokens: &mut CssTokens) {
     let Some((name, value)) = text.trim().split_once(':') else { return };
     let Some(name) = name.trim().strip_prefix("--") else { return };
@@ -750,9 +790,15 @@ fn declaration(text: &str, block: Option<Block>, tokens: &mut CssTokens) {
     let entry = (name.to_owned(), color);
     match block {
         None => tokens.loose.push(entry),
-        Some(Block::Theme(Some(true))) => tokens.dark.push(entry),
-        Some(Block::Theme(Some(false))) => tokens.light.push(entry),
-        Some(Block::Theme(None) | Block::DarkMedia) => {}
+        Some(Block::Theme { light, dark }) => {
+            if light {
+                tokens.light.push(entry.clone());
+            }
+            if dark {
+                tokens.dark.push(entry);
+            }
+        }
+        Some(Block::DarkMedia | Block::Layer | Block::Other) => {}
     }
 }
 
@@ -951,6 +997,20 @@ impl ThemeEditor {
         }
     }
 
+    /// A saved theme's colours that its main ones wouldn't make were the user's choice: they
+    /// stay when a main colour changes.
+    fn keep_own_colors(&mut self, light: &Colors, dark: &Colors) {
+        for (mode, colors) in [(EditMode::Light, light), (EditMode::Dark, dark)] {
+            let [background, text, accent, sidebar] = MAIN.map(|role| colors[role]);
+            let made = Colors::from_main(colors, background, text, accent, sidebar);
+            for role in Role::ALL {
+                if format_color(made[role]) != format_color(colors[role]) {
+                    self.set_by_hand(mode, role);
+                }
+            }
+        }
+    }
+
     fn set_by_hand(&mut self, mode: EditMode, role: Role) {
         if !self.hand_set.contains(&(mode, role)) {
             self.hand_set.push((mode, role));
@@ -992,11 +1052,17 @@ impl ThemeEditor {
             }
             let (colors, count) = start.with_tokens(&own, mode.dark());
             used += count;
+            // What the user set before keeps, unless the CSS names it.
+            let kept: Vec<Role> = Role::ALL.into_iter().filter(|role| self.hand_set.contains(&(mode, *role))).collect();
             for role in own.iter().filter_map(|(token, _)| Role::from_token(token)) {
                 self.set_by_hand(mode, role);
             }
+            let named = |role: Role| own.iter().any(|(token, _)| Role::from_token(token) == Some(role));
             let fields = if mode.dark() { &mut self.dark } else { &mut self.light };
             for role in Role::ALL {
+                if kept.contains(&role) && !named(role) {
+                    continue;
+                }
                 if let Some(field) = fields.get_mut(role.index())
                     && parse_color(&field.text) != Some(colors[role])
                 {
@@ -1074,6 +1140,7 @@ impl super::State {
         let Some(theme) = self.settings.themes.iter().find(|theme| theme.id == id) else { return };
         let mut editor = ThemeEditor::new(&theme.name, ThemeId::Custom(id), &theme.light, &theme.dark);
         editor.editing = Some(id);
+        editor.keep_own_colors(&theme.light, &theme.dark);
         self.popover = None;
         self.modal = Some(super::Modal::Theme(Box::new(editor)));
     }
@@ -1129,7 +1196,9 @@ impl super::State {
     /// Asks before deleting the theme the editor changes; Cancel goes back to the editor.
     pub fn ask_delete_theme(&mut self) {
         let Some(super::Modal::Theme(editor)) = self.modal.take() else { return };
-        let name = editor.name.text.trim().to_owned();
+        // The name saved, not one half typed: that is the theme going.
+        let saved = self.settings.themes.iter().find(|theme| Some(theme.id) == editor.editing);
+        let name = saved.map_or_else(|| editor.name.text.trim().to_owned(), |theme| theme.name.clone());
         self.modal = Some(super::Modal::Confirm(super::Confirm::DeleteTheme { name, editor }));
     }
 

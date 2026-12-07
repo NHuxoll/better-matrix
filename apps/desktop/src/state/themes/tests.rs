@@ -299,3 +299,45 @@ fn an_editor_with_an_unreadable_dark_color_should_name_dark_mode() {
 fn hex_color(text: &str) -> Color {
     parse_color(text).unwrap_or(Color::BLACK)
 }
+
+#[test]
+fn css_under_a_print_media_query_should_not_count() {
+    let tokens = read_tokens("@media print { :root { --foreground: #abcdef; } }");
+    assert!(tokens.light.is_empty() && tokens.dark.is_empty() && tokens.loose.is_empty());
+}
+
+#[test]
+fn css_in_shadcns_base_layer_should_count() {
+    let tokens = read_tokens("@layer base { :root { --primary: #ff0000; } .dark { --primary: #00ff00; } }");
+    assert_eq!((tokens.light.len(), tokens.dark.len()), (1, 1));
+}
+
+#[test]
+fn a_selector_list_naming_both_modes_should_set_both() {
+    let tokens = read_tokens(":root, .dark { --primary: #123456; }");
+    assert_eq!((tokens.light.len(), tokens.dark.len()), (1, 1));
+}
+
+#[test]
+fn applying_css_should_leave_colors_set_by_hand_it_doesnt_name() {
+    let mut editor = ThemeEditor::new("Ember", ThemeId::default(), &default_colors(false), &default_colors(true));
+    editor.light[Role::OwnBubble.index()] = rune::TextEdit::new("#ff00ff");
+    editor.typed(Role::OwnBubble);
+    editor.css = rune::TextEdit::new("--primary: #00aa00;");
+    editor.apply_css(&default_colors(false), &default_colors(true));
+    assert_eq!(editor.light[Role::OwnBubble.index()].text, "#ff00ff");
+}
+
+#[test]
+fn a_dark_sidebar_under_dark_text_should_get_light_text() {
+    let light = default_colors(false);
+    let colors =
+        Colors::from_main(&light, light[Role::Background], light[Role::Text], light[Role::Accent], Color::BLACK);
+    assert!(colors[Role::SidebarText].to_oklab()[0] > 0.8);
+}
+
+#[test]
+fn colors_with_the_same_values_should_share_an_identity() {
+    assert_eq!(default_colors(true).identity(), default_colors(true).identity());
+    assert_ne!(default_colors(true).identity(), default_colors(false).identity());
+}

@@ -10804,6 +10804,36 @@ fn not_deleting_a_theme_should_go_back_to_its_editor_as_left() {
 }
 
 #[test]
+fn reopening_a_theme_should_keep_the_colours_set_by_hand_when_a_main_one_changes() {
+    let (mut s, _) = state();
+    s.create_theme();
+    *s.theme_field(ThemeField::Color(Role::OwnBubble)) = TextEdit::new("#ff00ff");
+    s.save_theme();
+    let id = s.settings.themes.first().map_or(0, |theme| theme.id);
+    s.edit_theme(id);
+    *s.theme_field(ThemeField::Color(Role::Accent)) = TextEdit::new("#00aa00");
+    s.theme_color_typed(Role::Accent);
+    let bubble = s
+        .theme_editor()
+        .and_then(|editor| editor.field(EditMode::Light, Role::OwnBubble))
+        .map(|field| field.text.clone());
+    assert_eq!(bubble.as_deref(), Some("#ff00ff"));
+}
+
+#[test]
+fn deleting_a_theme_should_name_it_as_saved_not_as_half_renamed() {
+    let (mut s, _) = state();
+    s.create_theme();
+    *s.theme_field(ThemeField::Name) = TextEdit::new("Ember");
+    s.save_theme();
+    let id = s.settings.themes.first().map_or(0, |theme| theme.id);
+    s.edit_theme(id);
+    *s.theme_field(ThemeField::Name) = TextEdit::new("Vercel");
+    s.ask_delete_theme();
+    assert!(matches!(&s.modal, Some(Modal::Confirm(Confirm::DeleteTheme { name, .. })) if name == "Ember"));
+}
+
+#[test]
 fn a_theme_with_a_field_holding_no_colour_should_not_save() {
     let (mut s, _) = state();
     s.create_theme();
