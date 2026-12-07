@@ -21,6 +21,7 @@ import {
   moveRoomToSection,
   renameSection,
   setNotificationMode,
+  setAddedToHome,
   setRoomPriority,
   setUnread,
   toggleSection,
@@ -29,6 +30,8 @@ import { useAppStore, useStore } from '../state/react';
 import {
   DIRECT,
   FAVOURITES,
+  homeSpace,
+  isAddedToHome,
   isBuiltin,
   LOW_PRIORITY,
   ROOMS,
@@ -37,6 +40,8 @@ import {
   sectionOf,
 } from '../state/sections';
 import { account as accountOf } from '../state/selectors';
+import { conversationShared } from '../state/share';
+import { shareLink } from '../ui/share/Address';
 import type { AccountData, Scope } from '../state/types';
 import { font } from '../theme/palette';
 import { askToLeave } from '../ui/askToLeave';
@@ -147,6 +152,10 @@ function RoomPages({
   const favourite = room.priority === 'Favourite';
   const low = room.priority === 'Low';
   const inScope = roomsInScope(account, scope).some((r) => r.room_id === room.room_id);
+  // A room of a space can be added to Home too; nothing for a room Home lists anyway.
+  const ofSpace = homeSpace(account, room.room_id) !== undefined;
+  const added = isAddedToHome(account, room.room_id);
+  const shared = conversationShared(room);
 
   // A tag shows the room under Favourites or Low priority, whichever section of the user's holds it.
   const current =
@@ -323,7 +332,36 @@ function RoomPages({
             done();
           }}
         />
+        {ofSpace ? (
+          <>
+            <Divider inset={52} />
+            <ListRow
+              testID={added ? 'room-menu-remove-home' : 'room-menu-add-home'}
+              icon="home"
+              title={added ? t('room_menu.remove_home') : t('room_menu.add_home')}
+              chevron={false}
+              onPress={() => {
+                setAddedToHome(store, id, room.room_id, !added);
+                done();
+              }}
+            />
+          </>
+        ) : null}
       </ListSection>
+      {shared ? (
+        <ListSection>
+          <ListRow
+            testID="room-menu-share"
+            icon="share"
+            title={t('share.title')}
+            chevron={false}
+            onPress={() => {
+              done();
+              shareLink(shared, id);
+            }}
+          />
+        </ListSection>
+      ) : null}
       {/* The note to self keeps its own place above the sections. */}
       {inScope && !room.note_to_self ? (
         <ListSection>

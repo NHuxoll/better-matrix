@@ -235,6 +235,41 @@ pub fn room_link(room_id: &str, account: &str) -> String {
     format!("https://matrix.to/#/{}{}", encode(room_id), via(account))
 }
 
+/// The matrix.to link to a user ID, room alias or room ID, written as people read it
+/// (`https://matrix.to/#/@alice:example.org`): what a mention links to and a profile shares.
+///
+/// ```
+/// assert_eq!(matrix_core::permalinks::id_link("@ada:x.org"), "https://matrix.to/#/@ada:x.org");
+/// ```
+pub fn id_link(id: &str) -> String {
+    // One segment of the fragment: a `/` in an ID (user IDs may hold one) would start another.
+    let encoded: String = id
+        .bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'@' | b'#' | b'!' | b':' => {
+                char::from(byte).to_string()
+            }
+            byte => format!("%{byte:02X}"),
+        })
+        .collect();
+    format!("https://matrix.to/#/{encoded}")
+}
+
+/// The link to share for a room: by its main address when it has one, which any server resolves
+/// and reads well; else by its ID, with the server of `account` (a member) as a routing hint.
+///
+/// ```
+/// use matrix_core::permalinks::room_share_link;
+/// assert_eq!(room_share_link("!a:x.org", Some("#rust:x.org"), "@me:y.org"), "https://matrix.to/#/#rust:x.org");
+/// assert_eq!(room_share_link("!a:x.org", None, "@me:y.org"), "https://matrix.to/#/!a:x.org?via=y.org");
+/// ```
+pub fn room_share_link(room_id: &str, alias: Option<&str>, account: &str) -> String {
+    match alias {
+        Some(alias) => id_link(alias),
+        None => format!("{}{}", id_link(room_id), via(account)),
+    }
+}
+
 fn encode(text: &str) -> String {
     url::form_urlencoded::byte_serialize(text.as_bytes()).collect()
 }
@@ -284,6 +319,31 @@ mod tests {
                 vector["translation"]
             );
         }
+    }
+
+    #[test]
+    fn share_links_should_match_the_shared_mobile_vectors() {
+        let vectors: Vec<Value> = serde_json::from_str(include_str!("share_links.json")).expect("vectors");
+        for vector in vectors {
+            let link = match vector["user"].as_str() {
+                Some(user) => id_link(user),
+                None => room_share_link(
+                    vector["room"].as_str().expect("a room"),
+                    vector["alias"].as_str(),
+                    vector["account"].as_str().expect("an account"),
+                ),
+            };
+            assert_eq!(link, vector["link"], "{vector}");
+        }
+    }
+
+    #[test]
+    fn a_shared_link_should_read_back_as_what_it_shares() {
+        let user = Permalink::parse(&id_link("@team/bot:example.org")).map(|link| link.target);
+        assert_eq!(user, Some(LinkTarget::User("@team/bot:example.org".into())));
+        let room = Permalink::parse(&room_share_link("!abc:example.org", None, "@me:other.org"));
+        let target = LinkTarget::Room { room: "!abc:example.org".into(), event: None };
+        assert_eq!(room.map(|link| (link.target, link.via)), Some((target, vec!["other.org".to_owned()])));
     }
 
     #[test]

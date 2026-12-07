@@ -1,0 +1,23 @@
+[
+  { "user": "@ada:example.org", "link": "https://matrix.to/#/@ada:example.org" },
+  { "user": "@team/bot:example.org", "link": "https://matrix.to/#/@team%2Fbot:example.org" },
+  { "user": "@é:example.org", "link": "https://matrix.to/#/@%C3%A9:example.org" },
+  {
+    "room": "!abc:example.org",
+    "alias": "#design:example.org",
+    "account": "@ada:example.org",
+    "link": "https://matrix.to/#/#design:example.org"
+  },
+  {
+    "room": "!abc:example.org",
+    "alias": null,
+    "account": "@ada:other.org",
+    "link": "https://matrix.to/#/!abc:example.org?via=other.org"
+  },
+  {
+    "room": "!v12",
+    "alias": null,
+    "account": "@ada:example.org:8448",
+    "link": "https://matrix.to/#/!v12?via=example.org%3A8448"
+  }
+]

@@ -51,6 +51,8 @@ mod saved;
 mod scheduled;
 mod search;
 mod sections;
+mod share;
+pub use share::{ShareCopy, Shared};
 mod settings;
 mod sign_in;
 mod slash;
@@ -219,6 +221,12 @@ pub enum Popover {
     VideoOptions,
     /// What can be added to the room shown (a meeting, a widget, bots), from the widgets panel.
     WidgetsMenu,
+    /// Copying a link to a person or room, or its address, or showing its QR code, below the
+    /// element keyed `anchor` (`State::toggle_share_menu`).
+    Share {
+        shared: Shared,
+        anchor: String,
+    },
 }
 
 /// Which setting a select chooses.
@@ -566,6 +574,12 @@ pub enum Modal {
     LinkDevice {
         account: AccountId,
         flow: QrLogin,
+    },
+    /// The link to a person or room as a QR code, with its address (`State::show_share_code`).
+    ShareCode {
+        shared: Shared,
+        address: String,
+        code: matrix_core::QrImage,
     },
     /// A new recovery key, shown once.
     NewRecoveryKey {
@@ -3603,6 +3617,23 @@ impl State {
                 sections::add_section(layout, scope, &name);
             }
         });
+    }
+
+    /// Adds a room of a space to Home too, or takes it off Home again
+    /// ([`SidebarLayout::home`](matrix_core::SidebarLayout::home)).
+    pub fn set_added_to_home(&mut self, room_id: &str, added: bool) {
+        self.popover = None;
+        self.change_layout(|layout, _| {
+            layout.home.retain(|id| id != room_id);
+            if added {
+                layout.home.push(room_id.to_owned());
+            }
+        });
+        let saved = self.active_account().is_some_and(|account| account.sidebar.home.iter().any(|id| id == room_id));
+        if saved == added {
+            let said = if added { t!("room_menu.added_home") } else { t!("room_menu.removed_home") };
+            self.notice = Some(Notice::done(said.to_owned()));
+        }
     }
 
     pub fn delete_section(&mut self, id: &str) {

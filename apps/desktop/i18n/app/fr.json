@@ -1397,5 +1397,22 @@
   "location.live_hour": "1 heure",
   "location.live_day": "1 jour",
   "location.live_always": "Jusqu’à ce que j’arrête",
-  "location.recenter": "Centrer sur la position choisie"
+  "location.recenter": "Centrer sur la position choisie",
+  "share.title": "Partager",
+  "share.copy_profile_link": "Copier le lien du profil",
+  "share.copy_room_link": "Copier le lien du salon",
+  "share.copy_id": "Copier l’identifiant Matrix",
+  "share.copy_address": "Copier l’adresse du salon",
+  "share.copy_link": "Copier le lien",
+  "share.show_code": "Afficher le code QR",
+  "share.code_title": "Scanner pour ouvrir",
+  "share.code_hint": "Scannez ce code avec un téléphone pour ouvrir le lien dans n’importe quelle application Matrix.",
+  "share.link_copied": "Lien copié",
+  "share.id_copied": "Identifiant Matrix copié",
+  "share.address_copied": "Adresse du salon copiée",
+  "share.code_failed": "Impossible de créer le code QR : {{error}}",
+  "room_menu.add_home": "Ajouter à l’accueil",
+  "room_menu.remove_home": "Retirer de l’accueil",
+  "room_menu.added_home": "Ajouté à l’accueil",
+  "room_menu.removed_home": "Retiré de l’accueil"
 }

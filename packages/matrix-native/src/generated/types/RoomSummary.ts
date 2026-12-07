@@ -28,6 +28,11 @@ name_from_member: boolean,
  */
 topic: string | null, 
 /**
+ * Its main address (`#rust:matrix.org`, the canonical alias), if it has one: what a link to
+ * share names it by ([`room_share_link`](crate::permalinks::room_share_link)).
+ */
+alias: string | null, 
+/**
  * Group room or direct chat.
  */
 kind: RoomKind, 

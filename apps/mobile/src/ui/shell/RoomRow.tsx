@@ -36,6 +36,7 @@ export const RoomRow = memo(function RoomRow({
   overview,
   previewAt,
   query,
+  space,
   onPress,
 }: {
   account: AccountId;
@@ -51,6 +52,8 @@ export const RoomRow = memo(function RoomRow({
   /** The latest known activity when the message preview is still loading. */
   previewAt?: number;
   query?: string;
+  /** The space a room on Home comes from, when the user added it there: a tag after its name. */
+  space?: string;
   /** Instead of opening the room (the search screen closes itself first). */
   onPress?: () => void;
 }) {
@@ -85,20 +88,41 @@ export const RoomRow = memo(function RoomRow({
     </>
   );
 
-  const name = (
+  const label = (
     <Text
-      style={[attention ? font.navStrong : font.nav, styles.name, { color: nameColor }]}
+      style={[
+        attention ? font.navStrong : font.nav,
+        space ? styles.shrink : styles.name,
+        { color: nameColor },
+      ]}
       numberOfLines={1}
     >
       {query ? <SearchHighlight text={title} query={query} /> : title}
     </Text>
   );
 
+  // The name gives way first, so the tag stays readable beside it.
+  const name = space ? (
+    <View style={styles.named}>
+      {label}
+      <View
+        testID={`room-space-${room.room_id}`}
+        style={[styles.tag, { backgroundColor: palette.hover }]}
+      >
+        <Text style={[font.meta, { color: palette.textMuted }]} numberOfLines={1}>
+          {space}
+        </Text>
+      </View>
+    </View>
+  ) : (
+    label
+  );
+
   return (
     <Touchable
       testID={overview ? `overview-${overview}-${room.room_id}` : `room-${room.room_id}`}
       accessibilityRole="button"
-      accessibilityLabel={title}
+      accessibilityLabel={space ? `${title}, ${space}` : title}
       accessibilityHint={t('mobile.shell.room_hint')}
       onPress={onPress ?? (() => router.push(routes.room(account, room.room_id)))}
       onLongPress={() => router.push(routes.roomMenu(account, room.room_id))}
@@ -218,5 +242,8 @@ const styles = StyleSheet.create({
   text: { flex: 1, gap: 1 },
   line: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   name: { flex: 1 },
+  named: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  shrink: { flexShrink: 1 },
+  tag: { flexShrink: 0, maxWidth: 120, paddingHorizontal: 6, paddingVertical: 1, borderRadius: 4 },
   preview: { flex: 1, fontSize: 13 },
 });

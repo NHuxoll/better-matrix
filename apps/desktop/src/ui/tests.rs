@@ -5822,3 +5822,133 @@ fn a_narrow_settings_page_should_fit_fewer_theme_cards_in_a_row() {
     assert_eq!(super::themes::columns(400.0), 2);
     assert_eq!(super::themes::columns(120.0), 1);
 }
+
+fn person(id: &str, name: &str) -> impl FnOnce(&mut State) {
+    let person = matrix_core::Person { id: id.into(), name: name.into(), avatar: None };
+    move |s: &mut State| {
+        s.select_room(demo::DEMO_THREAD.0);
+        s.show_side(SidePanel::Person(person));
+    }
+}
+
+#[test]
+fn pressing_a_persons_matrix_id_should_copy_it() {
+    let clipboard = rune::clipboard::memory();
+    let mut rt = runtime(person(demo::GRACE, "Grace Hopper"));
+    rt.use_clipboard(&clipboard);
+    press(&mut rt, "person-id");
+    assert_eq!(clipboard.text().as_deref().map(String::as_str), Some(demo::GRACE));
+    assert_eq!(rt.state.notice.as_deref(), Some(crate::i18n::t!("share.id_copied")));
+}
+
+#[test]
+fn a_persons_more_menu_should_copy_the_link_to_their_profile() {
+    let clipboard = rune::clipboard::memory();
+    let mut rt = runtime(person(demo::GRACE, "Grace Hopper"));
+    rt.use_clipboard(&clipboard);
+    press(&mut rt, "person-more");
+    press(&mut rt, "member-menu-copy-link");
+    assert_eq!(clipboard.text().as_deref().map(String::as_str), Some("https://matrix.to/#/@grace:example.org"));
+}
+
+#[test]
+fn a_persons_more_menu_should_show_their_qr_code() {
+    let mut rt = runtime(person(demo::GRACE, "Grace Hopper"));
+    press(&mut rt, "person-more");
+    press(&mut rt, "member-menu-show-code");
+    assert!(rt.find("share-code-image").is_some());
+}
+
+#[test]
+fn the_users_own_profile_should_share_through_its_share_menu() {
+    let clipboard = rune::clipboard::memory();
+    let mut rt = runtime(person(demo::ADA, "Ada Lovelace"));
+    rt.use_clipboard(&clipboard);
+    press(&mut rt, "person-share");
+    press(&mut rt, "share-copy-link");
+    assert_eq!(clipboard.text().as_deref().map(String::as_str), Some("https://matrix.to/#/@ada:example.org"));
+}
+
+#[test]
+fn a_rooms_overview_should_copy_its_main_address() {
+    let clipboard = rune::clipboard::memory();
+    let mut rt = runtime(|s| {
+        s.select_room(demo::DEMO_THREAD.0);
+        s.toggle_side(SidePanel::Info);
+    });
+    rt.use_clipboard(&clipboard);
+    press(&mut rt, "info-address");
+    assert_eq!(clipboard.text().as_deref().map(String::as_str), Some("#general:example.org"));
+}
+
+#[test]
+fn a_rooms_overview_should_copy_its_link_from_the_share_menu() {
+    let clipboard = rune::clipboard::memory();
+    let mut rt = runtime(|s| {
+        s.select_room(demo::DEMO_THREAD.0);
+        s.toggle_side(SidePanel::Info);
+    });
+    rt.use_clipboard(&clipboard);
+    press(&mut rt, "info-share");
+    press(&mut rt, "share-copy-link");
+    assert_eq!(clipboard.text().as_deref().map(String::as_str), Some("https://matrix.to/#/#general:example.org"));
+}
+
+#[test]
+fn a_direct_chats_overview_should_share_the_person() {
+    let clipboard = rune::clipboard::memory();
+    let mut rt = runtime(|s| {
+        s.select_room("!dm-grace:example.org");
+        s.toggle_side(SidePanel::Info);
+    });
+    rt.use_clipboard(&clipboard);
+    press(&mut rt, "info-address");
+    assert_eq!(clipboard.text().as_deref().map(String::as_str), Some(demo::GRACE));
+}
+
+#[test]
+fn a_rooms_menu_should_copy_the_link_to_a_room_without_an_address_by_its_id() {
+    let clipboard = rune::clipboard::memory();
+    let mut rt = runtime(|s| s.toggle_room_menu("!lab:example.org"));
+    rt.use_clipboard(&clipboard);
+    press(&mut rt, "room-menu-copy-link");
+    assert_eq!(
+        clipboard.text().as_deref().map(String::as_str),
+        Some("https://matrix.to/#/!lab:example.org?via=example.org")
+    );
+}
+
+#[test]
+fn a_room_added_to_home_should_show_its_space_beside_its_name() {
+    let rt = runtime(demo::added_to_home);
+    assert!(rt.find("room-space-!meetup:example.org").is_some());
+    assert!(shows_text(&rt, "Rust Meetup"));
+}
+
+#[test]
+fn a_room_of_a_space_should_offer_adding_it_to_home() {
+    let mut rt = runtime(|s| {
+        let layout = matrix_core::SidebarLayout::default();
+        s.apply(Event::SidebarLayout { account: AccountId::new(demo::ADA), layout }, &mut rune::Tx::default());
+        s.select_scope(crate::state::Scope::Space("!rust:example.org".into()));
+        s.toggle_room_menu("!meetup:example.org");
+    });
+    press(&mut rt, "room-menu-add-home");
+    let home = rt.state.active_account().map(|account| account.sidebar.home.clone());
+    assert_eq!(home, Some(vec!["!meetup:example.org".to_owned()]));
+}
+
+#[test]
+fn a_room_in_no_space_should_not_offer_adding_it_to_home() {
+    let rt = runtime(|s| s.toggle_room_menu("!lab:example.org"));
+    assert!(rt.find("room-menu-add-home").is_none() && rt.find("room-menu-remove-home").is_none());
+}
+
+#[test]
+fn a_room_added_to_home_should_offer_removing_it_from_home() {
+    let rt = runtime(|s| {
+        demo::added_to_home(s);
+        s.toggle_room_menu("!meetup:example.org");
+    });
+    assert!(rt.find("room-menu-remove-home").is_some());
+}

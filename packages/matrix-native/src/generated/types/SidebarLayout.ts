@@ -15,6 +15,11 @@ scopes: { [key in string]: ScopeLayout },
  */
 spaces?: Array<string>, 
 /**
+ * Rooms of spaces the user added to Home too, by room ID, in the order added: Home lists
+ * them beside the rooms in no space, each marked with its space.
+ */
+home?: Array<string>, 
+/**
  * When it was changed, in milliseconds since the Unix epoch: of two layouts, the later
  * one wins, so a sync delivering an older save never undoes a newer one.
  */

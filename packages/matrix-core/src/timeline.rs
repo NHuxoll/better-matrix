@@ -141,21 +141,12 @@ pub(crate) fn message(event: &EventTimelineItem, me: &UserId) -> Option<Message>
         MsgLikeKind::Poll(poll) => (MessageContent::Poll(poll_view(&poll.results(), me)), false),
         _ => return None,
     };
-    let reactions = reactions
-        .iter()
-        .map(|(key, senders)| {
-            // The SDK keeps senders in arrival order, which back-pagination and local echoes
-            // shuffle: list them earliest first.
-            let mut by_time: Vec<_> = senders.iter().collect();
-            by_time.sort_by_key(|(_, info)| info.timestamp);
-            Reaction {
-                key: key.clone(),
-                count: u32::try_from(senders.len()).unwrap_or(u32::MAX),
-                mine: senders.contains_key(me),
-                senders: by_time.into_iter().map(|(user, _)| user.to_string()).collect(),
-            }
-        })
-        .collect();
+    let reactions = grouped_reactions(
+        reactions.iter().map(|(key, senders)| {
+            (key.as_str(), senders.iter().map(|(user, info)| (user.as_str(), info.timestamp)).collect())
+        }),
+        me.as_str(),
+    );
     let reply_to = in_reply_to.as_ref().map(|reply| {
         let embedded = match &reply.event {
             TimelineDetails::Ready(event) => Some(event),
@@ -389,4 +380,108 @@ fn room_event(event: &EventTimelineItem) -> Option<RoomEvent> {
         _ => return None,
     };
     Some(RoomEvent { sender: sender(event), change, timestamp_ms })
+}
+
+/// An emoji reaction's key as people see it: without the variation selectors (U+FE0E, U+FE0F)
+/// that some clients add to an emoji and others leave out, so `👍` and `👍️` are one reaction.
+fn reaction_group(key: &str) -> String {
+    key.chars().filter(|c| !matches!(c, '\u{FE0E}' | '\u{FE0F}')).collect()
+}
+
+/// A message's reactions, one per emoji as people see it ([`reaction_group`]): those differing
+/// only by a variation selector are counted together, each person once. The key kept is the
+/// user's own, so pressing the reaction takes theirs back, else the one most people used. Who
+/// reacted is listed earliest first (the SDK keeps arrival order, which back-pagination and
+/// local echoes shuffle).
+fn grouped_reactions<'a, T: Ord + Copy>(
+    keys: impl Iterator<Item = (&'a str, Vec<(&'a str, T)>)>,
+    me: &str,
+) -> Vec<Reaction> {
+    struct Group<'a, T> {
+        key: &'a str,
+        used: usize,
+        mine: bool,
+        senders: Vec<(&'a str, T)>,
+    }
+    let mut groups: Vec<(String, Group<'a, T>)> = Vec::new();
+    for (key, senders) in keys {
+        let mine = senders.iter().any(|(user, _)| *user == me);
+        let used = senders.len();
+        let id = reaction_group(key);
+        match groups.iter_mut().find(|(known, _)| *known == id) {
+            Some((_, group)) => {
+                if (mine && !group.mine) || (!group.mine && used > group.used) {
+                    group.key = key;
+                    group.used = used;
+                }
+                group.mine |= mine;
+                group.senders.extend(senders);
+            }
+            None => groups.push((id, Group { key, used, mine, senders })),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(_, mut group)| {
+            group.senders.sort_by_key(|(user, at)| (*at, *user));
+            let mut seen = std::collections::HashSet::new();
+            group.senders.retain(|(user, _)| seen.insert(*user));
+            Reaction {
+                key: group.key.to_owned(),
+                count: u32::try_from(group.senders.len()).unwrap_or(u32::MAX),
+                mine: group.mine,
+                senders: group.senders.into_iter().map(|(user, _)| user.to_owned()).collect(),
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod reaction_tests {
+    use super::*;
+
+    const THUMBS: &str = "\u{1F44D}";
+    const THUMBS_SELECTED: &str = "\u{1F44D}\u{FE0F}";
+
+    fn reactions(keys: Vec<(&'static str, Vec<(&'static str, u64)>)>, me: &str) -> Vec<Reaction> {
+        grouped_reactions(keys.into_iter(), me)
+    }
+
+    #[test]
+    fn an_emoji_with_and_without_its_variation_selector_should_be_one_reaction() {
+        let shown = reactions(
+            vec![(THUMBS_SELECTED, vec![("@a:x", 1), ("@b:x", 2), ("@c:x", 3)]), (THUMBS, vec![("@d:x", 4)])],
+            "@z:x",
+        );
+        assert_eq!(shown.len(), 1);
+        assert_eq!((shown[0].count, shown[0].senders.len()), (4, 4));
+    }
+
+    #[test]
+    fn a_merged_reaction_should_keep_the_users_own_key() {
+        let shown =
+            reactions(vec![(THUMBS_SELECTED, vec![("@a:x", 1), ("@b:x", 2)]), (THUMBS, vec![("@me:x", 3)])], "@me:x");
+        assert_eq!((shown[0].key.as_str(), shown[0].mine), (THUMBS, true));
+    }
+
+    #[test]
+    fn a_merged_reaction_should_keep_the_key_most_people_used() {
+        let shown =
+            reactions(vec![(THUMBS, vec![("@a:x", 1)]), (THUMBS_SELECTED, vec![("@b:x", 2), ("@c:x", 3)])], "@me:x");
+        assert_eq!(shown[0].key, THUMBS_SELECTED);
+    }
+
+    #[test]
+    fn someone_who_used_both_forms_should_count_once() {
+        let shown = reactions(vec![(THUMBS, vec![("@a:x", 1)]), (THUMBS_SELECTED, vec![("@a:x", 2)])], "@me:x");
+        assert_eq!(shown[0].count, 1);
+    }
+
+    #[test]
+    fn different_emoji_should_stay_apart_and_list_people_earliest_first() {
+        let shown =
+            reactions(vec![("\u{2764}\u{FE0F}", vec![("@b:x", 5), ("@a:x", 1)]), (THUMBS, vec![("@c:x", 2)])], "@me:x");
+        assert_eq!(shown.len(), 2);
+        assert_eq!(shown[0].senders, vec!["@a:x".to_owned(), "@b:x".to_owned()]);
+    }
 }

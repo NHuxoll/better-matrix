@@ -256,7 +256,9 @@ see who is typing there.
 - **Reactions, replies, threads:**
   - `Command::React` toggles the user's reaction (`toggle_reaction`). Messages carry each
     reaction's count, whether the user is among them, and who used it (`Reaction::senders`,
-    sorted by the reaction's time: the SDK keeps arrival order). The picker offers quick
+    sorted by the reaction's time: the SDK keeps arrival order). Keys differing only by an
+    emoji variation selector (U+FE0E, U+FE0F) are one reaction, each person counted once; it
+    keeps the user's own key, so pressing it takes theirs back, else the most used. The picker offers quick
     reactions, then emoji by group.
   - Who reacted: hovering a desktop chip names the first three (the user as "You") and "+N
     others" (`AccountData::reactor_names`); a right click, or a long press on mobile

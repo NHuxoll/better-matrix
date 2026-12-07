@@ -12,6 +12,7 @@ import {
 import { apply, initialState } from '../reducer';
 import {
   activity,
+  addedFrom,
   addSection,
   byRecency,
   DIRECT,
@@ -20,6 +21,8 @@ import {
   joinedRooms,
   FAVOURITES,
   hasUnread,
+  homeSpace,
+  isAddedToHome,
   lastMessage,
   LOW_PRIORITY,
   moveRoom,
@@ -34,6 +37,7 @@ import {
   roomsInScope,
   sectionOf,
   sections,
+  setAddedToHome,
   stamped,
   toggleCollapsed,
   unreadRooms,
@@ -597,5 +601,61 @@ describe('orderedSpaces', () => {
     const spaces = ['!a', '!b', '!c', '!d'].map((id) => spaceSummary(id));
     const layout = { ...EMPTY, spaces: ['!c', '!a'] };
     expect(orderedSpaces(spaces, layout).map((s) => s.room_id)).toEqual(['!c', '!a', '!b', '!d']);
+  });
+});
+
+describe('rooms added to Home', () => {
+  const meetup = () =>
+    accountWith(
+      [room('!meetup'), room('!lab')],
+      [spaceSummary('!rust', ['!meetup'], [], 'Rust Meetup')],
+      { sidebar: setAddedToHome(EMPTY, '!meetup', true) },
+    );
+
+  it('a room added to Home should be listed on Home', () => {
+    expect(ids(roomsInScope(meetup(), 'home'))).toEqual(['!meetup', '!lab']);
+  });
+
+  it('a room added to Home should stay in its space', () => {
+    expect(ids(roomsInScope(meetup(), { space: '!rust' }))).toEqual(['!meetup']);
+  });
+
+  it('a room of a space the user did not add should stay off Home', () => {
+    const account = { ...meetup(), sidebar: EMPTY };
+
+    expect(ids(roomsInScope(account, 'home'))).toEqual(['!lab']);
+  });
+
+  it('a room added to Home should name its space', () => {
+    expect(addedFrom(meetup(), '!meetup')).toBe('Rust Meetup');
+  });
+
+  it('a room in no space should have no space to name', () => {
+    const account = { ...meetup(), sidebar: setAddedToHome(EMPTY, '!lab', true) };
+
+    expect(homeSpace(account, '!lab')).toBeUndefined();
+    expect(isAddedToHome(account, '!lab')).toBe(false);
+  });
+
+  it('adding a room twice should keep it once', () => {
+    const layout = setAddedToHome(setAddedToHome(EMPTY, '!meetup', true), '!meetup', true);
+
+    expect(layout.home).toEqual(['!meetup']);
+  });
+
+  it('removing a room from Home should take it off the layout', () => {
+    expect(setAddedToHome(setAddedToHome(EMPTY, '!meetup', true), '!meetup', false).home).toEqual(
+      [],
+    );
+  });
+
+  it('an unread room added to Home should light Home', () => {
+    const account = accountWith(
+      [room('!meetup', { unread: 1 })],
+      [spaceSummary('!rust', ['!meetup'])],
+      { sidebar: setAddedToHome(EMPTY, '!meetup', true) },
+    );
+
+    expect(hasUnread(account, 'home')).toBe(true);
   });
 });

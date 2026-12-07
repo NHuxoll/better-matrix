@@ -1397,5 +1397,22 @@
   "location.live_hour": "1 Stunde",
   "location.live_day": "1 Tag",
   "location.live_always": "Bis ich stoppe",
-  "location.recenter": "Auf den gewählten Standort zentrieren"
+  "location.recenter": "Auf den gewählten Standort zentrieren",
+  "share.title": "Teilen",
+  "share.copy_profile_link": "Profil-Link kopieren",
+  "share.copy_room_link": "Raum-Link kopieren",
+  "share.copy_id": "Matrix-ID kopieren",
+  "share.copy_address": "Raumadresse kopieren",
+  "share.copy_link": "Link kopieren",
+  "share.show_code": "QR-Code anzeigen",
+  "share.code_title": "Zum Öffnen scannen",
+  "share.code_hint": "Scanne diesen Code mit einem Handy, um den Link in einer beliebigen Matrix-App zu öffnen.",
+  "share.link_copied": "Link kopiert",
+  "share.id_copied": "Matrix-ID kopiert",
+  "share.address_copied": "Raumadresse kopiert",
+  "share.code_failed": "Der QR-Code konnte nicht erstellt werden: {{error}}",
+  "room_menu.add_home": "Zum Start hinzufügen",
+  "room_menu.remove_home": "Vom Start entfernen",
+  "room_menu.added_home": "Zum Start hinzugefügt",
+  "room_menu.removed_home": "Vom Start entfernt"
 }

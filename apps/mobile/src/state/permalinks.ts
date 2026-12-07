@@ -81,6 +81,20 @@ export function mentionLink(id: string): string {
 }
 
 /**
+ * The link to share for a room, as the engine's `room_share_link` writes it: by its main address
+ * when it has one, else by its ID with the server of `account` (a member) as a routing hint.
+ */
+export function roomShareLink(roomId: string, alias: string | null, account: string): string {
+  if (alias !== null) return mentionLink(alias);
+  const colon = account.indexOf(':');
+
+  if (colon < 0) return mentionLink(roomId);
+  const server = account.slice(colon + 1);
+
+  return `${mentionLink(roomId)}?via=${encodeURIComponent(server)}`;
+}
+
+/**
  * `link` written as a `matrix:` URI, which reads back as the same link: how a typed link reaches
  * the link screen, which takes a URI.
  */

@@ -55,17 +55,7 @@ pub fn mention_id(id: &str) -> Option<String> {
 /// ```
 pub fn mention_link(pill: &str) -> Option<String> {
     let id = pill.strip_prefix("user:").or_else(|| pill.strip_prefix("room:"))?;
-    // One segment of the fragment: a `/` in an ID (user IDs may hold one) would start another.
-    let encoded: String = id
-        .bytes()
-        .map(|byte| match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'@' | b'#' | b'!' | b':' => {
-                char::from(byte).to_string()
-            }
-            byte => format!("%{byte:02X}"),
-        })
-        .collect();
-    Some(format!("https://matrix.to/#/{encoded}"))
+    Some(crate::permalinks::id_link(id))
 }
 
 /// Matrix HTML with its mentions, spoilers, maths and custom emoji as pills. A link to a

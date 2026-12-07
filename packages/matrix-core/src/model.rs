@@ -80,6 +80,10 @@ pub struct RoomSummary {
     pub name_from_member: bool,
     /// The room topic, if one is set.
     pub topic: Option<String>,
+    /// Its main address (`#rust:matrix.org`, the canonical alias), if it has one: what a link to
+    /// share names it by ([`room_share_link`](crate::permalinks::room_share_link)).
+    #[cfg_attr(feature = "ffi", serde(default))]
+    pub alias: Option<String>,
     /// Group room or direct chat.
     pub kind: RoomKind,
     /// Unread messages, as the server counts them.

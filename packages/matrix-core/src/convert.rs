@@ -122,6 +122,7 @@ pub(crate) async fn room_summary(
         member_count: room.joined_members_count(),
         active_member_count: room.active_members_count(),
         topic: room.topic(),
+        alias: room.canonical_alias().map(|alias| alias.to_string()),
         kind,
         unread: room.num_unread_messages(),
         mentions: room.num_unread_mentions(),

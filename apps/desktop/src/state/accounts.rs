@@ -1082,11 +1082,52 @@ impl AccountData {
         kind: RoomKind,
     ) -> impl Iterator<Item = (usize, &'a RoomSummary)> + 'a {
         let index = self.index();
-        let listed = match scope {
-            Scope::Home => index.home.as_slice(),
-            Scope::Space(id) => index.in_space.get(id).map_or(&[][..], Vec::as_slice),
+        let (listed, added) = match scope {
+            Scope::Home => (index.home.as_slice(), self.added_to_home().collect()),
+            Scope::Space(id) => (index.in_space.get(id).map_or(&[][..], Vec::as_slice), Vec::new()),
         };
-        listed.iter().filter_map(|at| Some((*at, self.rooms.get(*at)?))).filter(move |(_, room)| room.kind == kind)
+        listed
+            .iter()
+            .copied()
+            .chain(added)
+            .filter_map(|at| Some((at, self.rooms.get(at)?)))
+            .filter(move |(_, room)| room.kind == kind)
+    }
+
+    /// The places of the rooms the user added to Home from their spaces
+    /// ([`SidebarLayout::home`](matrix_core::SidebarLayout::home)): those still in a space, once
+    /// each, as Home lists the rest already.
+    fn added_to_home(&self) -> impl Iterator<Item = usize> + '_ {
+        let index = self.index();
+        let mut seen = HashSet::new();
+        self.sidebar
+            .home
+            .iter()
+            .filter_map(|id| index.rooms.get(id).copied())
+            .filter(move |at| index.home.binary_search(at).is_err() && seen.insert(*at))
+            .filter(move |at| self.rooms.get(*at).is_some_and(|room| room.kind == RoomKind::Group))
+    }
+
+    /// Whether the user added this room of a space to Home.
+    pub fn is_added_to_home(&self, room_id: &str) -> bool {
+        self.sidebar.home.iter().any(|id| id == room_id) && self.home_space(room_id).is_some()
+    }
+
+    /// The space a group room belongs to, which Home names beside it once the user added it
+    /// there: the first on the rail that lists it directly, else one listing it through a
+    /// subspace. `None` for a room in no space (and for direct chats).
+    pub fn home_space(&self, room_id: &str) -> Option<&SpaceSummary> {
+        let index = self.index();
+        let at = *index.rooms.get(room_id)?;
+        if self.rooms.get(at)?.kind != RoomKind::Group || index.home.binary_search(&at).is_ok() {
+            return None;
+        }
+        let ordered = super::sections::ordered_spaces(&self.spaces, &self.sidebar);
+        ordered.iter().find(|space| space.children.iter().any(|child| child == room_id)).copied().or_else(|| {
+            ordered.into_iter().find(|space| {
+                index.in_space.get(&space.room_id).is_some_and(|listed| listed.binary_search(&at).is_ok())
+            })
+        })
     }
 
     /// Drops the cached newest messages of people the user is now confirmed to ignore, so no
@@ -2389,6 +2430,7 @@ mod tests {
             name: id.into(),
             name_from_member: false,
             topic: None,
+            alias: None,
             kind: RoomKind::Group,
             unread: 0,
             mentions: 0,

@@ -11,6 +11,7 @@ import {
   leaveRoom,
   markRoomRead,
   moveRoomToSection,
+  setAddedToHome,
   setNotificationMode,
   setRoomPriority,
   setUnread,
@@ -334,5 +335,22 @@ describe('organising rooms', () => {
     const { store, sent } = setUp();
     unmarkOpened(store, ADA, '!a');
     expect(ofType(sent, 'SetUnread')).toEqual([]);
+  });
+});
+
+describe('adding to Home', () => {
+  it('adding a room to Home should save it in the layout and say so', () => {
+    const { store, sent } = setUp();
+    setAddedToHome(store, ADA, '!a', true);
+    expect([
+      ofType(sent, 'SetSidebarLayout')[0]!.data.layout.home,
+      store.getState().notices.at(-1)?.message,
+    ]).toEqual([['!a'], t('room_menu.added_home')]);
+  });
+
+  it('adding a room to Home before the layout arrived should save nothing', () => {
+    const { store, sent } = setUp({ layoutLoaded: false });
+    setAddedToHome(store, ADA, '!a', true);
+    expect(ofType(sent, 'SetSidebarLayout')).toHaveLength(0);
   });
 });

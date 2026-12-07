@@ -35,6 +35,7 @@ fn room(room_id: &str) -> RoomSummary {
         name: room_id.into(),
         name_from_member: false,
         topic: None,
+        alias: None,
         kind: RoomKind::Group,
         unread: 2,
         mentions: 0,
@@ -10875,4 +10876,85 @@ fn a_theme_with_a_field_holding_no_colour_should_not_save() {
     *s.theme_field(ThemeField::Color(Role::Accent)) = TextEdit::new("nope");
     s.save_theme();
     assert!(s.settings.themes.is_empty() && matches!(s.modal, Some(Modal::Theme(_))));
+}
+
+/// The demo's account, with Rust Meetup's room added to Home, and the commands it sent since.
+fn added_to_home() -> (State, DetachedCommands) {
+    let (mut s, mut commands) = state();
+    crate::demo::added_to_home(&mut s);
+    drain(&mut commands);
+    (s, commands)
+}
+
+fn listed_in(s: &State, scope: &Scope) -> Vec<String> {
+    let Some(account) = s.active_account() else { return Vec::new() };
+    account.rooms_in(scope, RoomKind::Group).map(|room| room.room_id.clone()).collect()
+}
+
+#[test]
+fn a_room_added_to_home_should_be_listed_on_home() {
+    let (s, _) = added_to_home();
+    assert!(listed_in(&s, &Scope::Home).contains(&"!meetup:example.org".to_owned()));
+}
+
+#[test]
+fn a_room_added_to_home_should_stay_in_its_space() {
+    let (s, _) = added_to_home();
+    assert!(listed_in(&s, &Scope::Space("!rust:example.org".into())).contains(&"!meetup:example.org".to_owned()));
+}
+
+#[test]
+fn a_room_added_to_home_should_name_its_space() {
+    let (s, _) = added_to_home();
+    let space = s.active_account().and_then(|account| account.home_space("!meetup:example.org"));
+    assert_eq!(space.map(|space| space.name.as_str()), Some("Rust Meetup"));
+}
+
+#[test]
+fn a_room_in_no_space_should_have_no_space_to_name() {
+    let (s, _) = added_to_home();
+    assert!(s.active_account().is_some_and(|account| account.home_space("!lab:example.org").is_none()));
+}
+
+#[test]
+fn a_room_listed_twice_in_the_layout_should_be_listed_on_home_once() {
+    let (mut s, _) = added_to_home();
+    let layout = matrix_core::SidebarLayout {
+        home: vec!["!meetup:example.org".into(), "!meetup:example.org".into(), "!lab:example.org".into()],
+        ..Default::default()
+    };
+    apply(&mut s, Event::SidebarLayout { account: AccountId::new(crate::demo::ADA), layout });
+    let home = listed_in(&s, &Scope::Home);
+    assert_eq!(home.iter().filter(|id| *id == "!meetup:example.org").count(), 1);
+    assert_eq!(home.iter().filter(|id| *id == "!lab:example.org").count(), 1);
+}
+
+#[test]
+fn adding_a_room_to_home_should_save_it_in_the_layout() {
+    let (mut s, mut commands) = state();
+    crate::demo::seed(&mut s);
+    apply(
+        &mut s,
+        Event::SidebarLayout {
+            account: AccountId::new(crate::demo::ADA),
+            layout: matrix_core::SidebarLayout::default(),
+        },
+    );
+    drain(&mut commands);
+    s.set_added_to_home("!meetup:example.org", true);
+    let Some(Command::SetSidebarLayout { layout, .. }) =
+        all_commands(&mut commands).into_iter().find(|c| matches!(c, Command::SetSidebarLayout { .. }))
+    else {
+        panic!("the layout should be saved");
+    };
+    assert_eq!(layout.home, vec!["!meetup:example.org".to_owned()]);
+    assert_eq!(s.notice.as_deref(), Some(t!("room_menu.added_home")));
+}
+
+#[test]
+fn removing_a_room_from_home_should_list_it_in_its_space_alone() {
+    let (mut s, _) = added_to_home();
+    s.set_added_to_home("!meetup:example.org", false);
+    assert!(!listed_in(&s, &Scope::Home).contains(&"!meetup:example.org".to_owned()));
+    assert_eq!(s.notice.as_deref(), Some(t!("room_menu.removed_home")));
 }

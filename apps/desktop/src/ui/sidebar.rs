@@ -4,7 +4,7 @@ use crate::i18n::t;
 use matrix_core::{NotificationMode, PersonPresence, RoomKind, RoomSummary};
 use rune::{El, ScrollSpec, col, el, icon, row, text};
 
-use super::components::{NavEmphasis, badge, media_avatar, nav_row, with_presence};
+use super::components::{NavEmphasis, badge, media_avatar, nav_row, nav_tag, tagged_nav_row, with_presence};
 use super::icons;
 use super::theme::{Palette, font};
 use crate::state::{
@@ -78,7 +78,7 @@ pub fn sidebar(s: &State, account: &AccountData, p: &Palette) -> El {
     let mut tops = false;
     if let Some(room) = crate::state::note_to_self(account, &scope) {
         let selected = open == Some(room.room_id.as_str());
-        top = top.child(col().key(NOTE_TO_SELF_ROW).w_full().child(room_row(room, None, selected, false, s, p)));
+        top = top.child(col().key(NOTE_TO_SELF_ROW).w_full().child(room_row(room, None, None, selected, false, s, p)));
         tops = true;
     }
     if let Some(drafts) = drafts_row(s, account, p) {
@@ -209,6 +209,7 @@ fn section_block(s: &State, view: &SectionView<'_>, open: Option<&str>, drop_at:
     // Where a dropped room goes, in the user's own sections; the built-in ones order by recency.
     let line = || row().w_full().px(8.0).child(el().grow(1.0).h(2.0).radius(1.0).fill(p.accent));
     let mut shown = 0;
+    let home = s.active_scope() == crate::state::Scope::Home;
     for room in &view.rooms {
         let selected = open == Some(room.room_id.as_str());
         if view.collapsed && !selected {
@@ -220,8 +221,10 @@ fn section_block(s: &State, view: &SectionView<'_>, open: Option<&str>, drop_at:
             }
             shown += 1;
         }
-        let partner = dm_partner(room).and_then(|id| s.active_account().and_then(|account| account.presence.get(id)));
-        block = block.child(room_row(room, partner, selected, dragged == Some(room.room_id.as_str()), s, p));
+        let account = s.active_account();
+        let partner = dm_partner(room).and_then(|id| account.and_then(|account| account.presence.get(id)));
+        let space = home.then(|| account.and_then(|account| added_from(account, &room.room_id))).flatten();
+        block = block.child(room_row(room, partner, space, selected, dragged == Some(room.room_id.as_str()), s, p));
     }
     if !is_builtin(&id) && drop_at.is_some_and(|at| at >= shown) && !view.collapsed {
         block = block.child(line());
@@ -267,11 +270,20 @@ fn drafts_row(s: &State, account: &AccountData, p: &Palette) -> Option<El> {
     )
 }
 
+/// The name of the space a room on Home comes from, when the user added it there from one.
+fn added_from<'a>(account: &'a AccountData, room_id: &str) -> Option<&'a str> {
+    if !account.sidebar.home.iter().any(|id| id == room_id) {
+        return None;
+    }
+    account.home_space(room_id).map(|space| space.name.as_str())
+}
+
 /// A room's row, built again only when something it shows changed: the sidebar of hundreds of
 /// rooms then costs nearly nothing per commit.
 fn room_row(
     room: &RoomSummary,
     partner: Option<&PersonPresence>,
+    space: Option<&str>,
     selected: bool,
     dragged: bool,
     s: &State,
@@ -282,12 +294,12 @@ fn room_row(
     let picture_ready = room.avatar.as_ref().is_some_and(|picture| media.image(picture).is_some());
     let version = (
         (name.as_ref(), room.unread, room.mentions, room.marked_unread, room.notifications, room.kind, &room.dm_users),
-        room.note_to_self,
+        (room.note_to_self, space),
         partner,
         (&room.avatar, picture_ready, selected, dragged, p.identity),
     );
     rune::memo(format!("room-{}", room.room_id), version, || {
-        build_room_row(room, &name, partner, selected, dragged, media, p)
+        build_room_row(room, &name, partner, space, selected, dragged, media, p)
     })
 }
 
@@ -300,10 +312,12 @@ pub fn dm_partner(room: &RoomSummary) -> Option<&str> {
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "the row's memo passes each thing it shows, as its version lists them")]
 fn build_room_row(
     room: &RoomSummary,
     name: &str,
     partner: Option<&PersonPresence>,
+    space: Option<&str>,
     selected: bool,
     dragged: bool,
     media: &crate::state::MediaCache,
@@ -345,7 +359,8 @@ fn build_room_row(
         }
     };
     let (open, menu) = (room.room_id.clone(), room.room_id.clone());
-    let row = nav_row(leading, name, emphasis, status, p)
+    let tag = space.map(|space| nav_tag(space, p).key(format!("room-space-{}", room.room_id)).help(space.to_owned()));
+    let row = tagged_nav_row(leading, name, tag, emphasis, status, p)
         .key(format!("room-{}", room.room_id))
         .opacity(if dragged { 0.35 } else { 1.0 })
         .on_press_tx(crate::state::navigate(move |s| s.select_room(&open)))
