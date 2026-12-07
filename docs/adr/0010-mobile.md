@@ -549,8 +549,8 @@ Date: 2026-11-16
     `voiceChat` session on iOS). A call starts on a connected headset, else the earpiece for
     voice and the loudspeaker for video. The module lists the routes (earpiece, loudspeaker,
     each headset; on Android every device the platform offers for calls, a hearing aid too, and
-    before 12 only the first two; on iOS headphones without a microphone take the earpiece's
-    place, as iOS won't play there while they are in) and reports changes; the stage's audio
+    before 12 the earpiece, or a wired headset in its place, and the loudspeaker; on iOS headphones without a microphone take the earpiece's
+    place, as iOS won't play there while they are in, and stay listed under the loudspeaker) and reports changes; the stage's audio
     button switches between two and asks in the platform's chooser once a headset makes more
     (`ui/call/audioRoutes`), as the phone's own call screen does. The store's call sets it (`installCallAudio`, from `boot`),
     not a view, so a call answered on CallKit with no screen up gets it too.

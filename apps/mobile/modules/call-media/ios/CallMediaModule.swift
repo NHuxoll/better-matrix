@@ -16,7 +16,10 @@ public class CallMediaModule: Module {
     OnStartObserving {
       self.routeObserver = NotificationCenter.default.addObserver(
         forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
-      ) { [weak self] _ in self?.sendEvent("onAudioRoute", [:]) }
+      ) { [weak self] notification in
+        CallAudioRoutes.changed(notification)
+        self?.sendEvent("onAudioRoute", [:])
+      }
     }
 
     OnStopObserving {

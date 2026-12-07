@@ -4,7 +4,7 @@ import type { CallInfo } from '@better-matrix/matrix-native/types';
 import { Store } from '../../state/store';
 import { ADA } from '../../test/fixtures';
 import type { AudioRoute } from '../../../modules/call-media';
-import { installCallAudio, startRoute } from '../callMedia';
+import { installCallAudio, sameRoutes, startRoute } from '../callMedia';
 
 function call(change: Partial<CallInfo> = {}): CallInfo {
   return {
@@ -80,5 +80,38 @@ describe('startRoute', () => {
 
   it('a call should stay on a connected headset', () => {
     expect(startRoute([PHONE, SPEAKER, AIRPODS], true)).toBeNull();
+  });
+});
+
+describe('sameRoutes', () => {
+  const phone: AudioRoute = { id: 'phone', kind: 'phone', name: null };
+  const speaker: AudioRoute = { id: 'speaker', kind: 'speaker', name: null };
+
+  it('a second reading of the same routes should count as the same', () => {
+    expect(
+      sameRoutes(
+        { routes: [phone, speaker], current: 'phone' },
+        { routes: [{ ...phone }, { ...speaker }], current: 'phone' },
+      ),
+    ).toBe(true);
+  });
+
+  it('another route playing should count as a change', () => {
+    expect(
+      sameRoutes(
+        { routes: [phone, speaker], current: 'phone' },
+        { routes: [phone, speaker], current: 'speaker' },
+      ),
+    ).toBe(false);
+  });
+
+  it('a headset coming should count as a change', () => {
+    const headset: AudioRoute = { id: '7', kind: 'headset', name: 'AirPods' };
+    expect(
+      sameRoutes(
+        { routes: [phone, speaker], current: 'phone' },
+        { routes: [phone, speaker, headset], current: 'phone' },
+      ),
+    ).toBe(false);
   });
 });

@@ -13,13 +13,29 @@ enum CallAudioRoutes {
 
   private static let builtIn: Set<AVAudioSession.Port> = [.builtInSpeaker, .builtInReceiver]
 
+  /// Headphones without a microphone that played before the loudspeaker was chosen: its override
+  /// takes them out of the route, and clearing it plays there again.
+  private static var underSpeaker: [AVAudioSessionPortDescription] = []
+
+  /// What plays now other than the phone itself.
+  private static func playing(_ session: AVAudioSession) -> [AVAudioSessionPortDescription] {
+    session.currentRoute.outputs.filter { !builtIn.contains($0.portType) }
+  }
+
+  /// The route changed: headphones that went are no longer under the loudspeaker.
+  static func changed(_ notification: Notification) {
+    let reason = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+    if reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue { underSpeaker = [] }
+  }
+
   /// The routes there are now: `id`, `kind` ("phone", "speaker" or "headset") and the headset's
   /// name. An iPad has no earpiece.
   static func available() -> [[String: Any?]] {
     let session = AVAudioSession.sharedInstance()
     let inputs = (session.availableInputs ?? []).filter { headsets.contains($0.portType) }
-    // Headphones without a microphone: the route's outputs no headset input goes with.
-    let outputs = inputs.isEmpty ? session.currentRoute.outputs.filter { !builtIn.contains($0.portType) } : []
+    // Headphones without a microphone: the route's outputs no headset input goes with, or those
+    // the loudspeaker hides.
+    let outputs = inputs.isEmpty ? (current() == "speaker" ? underSpeaker : playing(session)) : []
     var routes: [[String: Any?]] = []
     if UIDevice.current.userInterfaceIdiom == .phone && outputs.isEmpty {
       routes.append(["id": "phone", "kind": "phone", "name": nil])
@@ -43,9 +59,12 @@ enum CallAudioRoutes {
   static func choose(_ id: String) {
     let session = AVAudioSession.sharedInstance()
     if id == "speaker" {
+      let headphones = playing(session)
+      if !headphones.isEmpty { underSpeaker = headphones }
       try? session.overrideOutputAudioPort(.speaker)
       return
     }
+    underSpeaker = []
     try? session.overrideOutputAudioPort(.none)
     let input = session.availableInputs?.first { id == "phone" ? $0.portType == .builtInMic : $0.uid == id }
     try? session.setPreferredInput(input)

@@ -36,12 +36,14 @@ class CallAudio(private val context: Context) {
   /**
    * The routes there are now: `id`, `kind` ("phone", "speaker" or "headset") and the headset's
    * name. Every device the platform offers for calls is one (a hearing aid too), so the one
-   * playing is always among them. Before Android 12 the platform routes headsets itself: only
-   * the earpiece and the loudspeaker are offered.
+   * playing is always among them. Before Android 12 the platform routes a wired headset itself,
+   * in the earpiece's place: it is offered with the loudspeaker, else the earpiece is.
    */
   fun routes(): List<Map<String, Any?>> {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-      return listOf(route(PHONE, "phone", null), route(SPEAKER, "speaker", null))
+      val wired = wiredHeadset()
+      val first = if (wired != null) route(WIRED, "headset", wired.productName.toString()) else route(PHONE, "phone", null)
+      return listOf(first, route(SPEAKER, "speaker", null))
     }
     return manager.availableCommunicationDevices.map { device ->
       when (device.type) {
@@ -56,7 +58,7 @@ class CallAudio(private val context: Context) {
   fun current(): String? {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
       @Suppress("DEPRECATION")
-      return if (manager.isSpeakerphoneOn) SPEAKER else PHONE
+      return if (manager.isSpeakerphoneOn) SPEAKER else if (wiredHeadset() != null) WIRED else PHONE
     }
     val device = manager.communicationDevice ?: return null
     return when (device.type) {
@@ -101,10 +103,21 @@ class CallAudio(private val context: Context) {
     }
   }
 
+  /** A wired headset (or USB one) plugged in, which the platform plays a call on by itself. */
+  private fun wiredHeadset(): AudioDeviceInfo? =
+    manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.type in WIRED_TYPES }
+
   private fun route(id: String, kind: String, name: String?) = mapOf("id" to id, "kind" to kind, "name" to name)
 
   private companion object {
     const val PHONE = "phone"
     const val SPEAKER = "speaker"
+    const val WIRED = "wired"
+
+    val WIRED_TYPES = setOf(
+      AudioDeviceInfo.TYPE_WIRED_HEADSET,
+      AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+      AudioDeviceInfo.TYPE_USB_HEADSET,
+    )
   }
 }
