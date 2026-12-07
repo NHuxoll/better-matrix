@@ -1,8 +1,9 @@
-//! This device's settings: language, appearance, message layout and interface size. Account-wide settings (notification defaults)
+//! This device's settings: language, appearance (themes included), message layout and interface size. Account-wide settings (notification defaults)
 //! live on the homeserver and arrive through the engine instead.
 
 use std::borrow::Cow;
 
+use super::themes::{CustomTheme, ThemeId};
 use crate::i18n::{Language, t};
 
 /// Light, dark, or whatever the system uses.
@@ -158,12 +159,18 @@ impl Default for Zoom {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     /// The account last on screen, restored at the next launch.
     pub last_account: Option<matrix_core::AccountId>,
     pub language: Language,
     pub appearance: Appearance,
+    /// The theme light mode paints with.
+    pub light_theme: ThemeId,
+    /// The theme dark mode paints with.
+    pub dark_theme: ThemeId,
+    /// The themes the user made.
+    pub themes: Vec<CustomTheme>,
     pub message_layout: MessageLayout,
     pub zoom: Zoom,
     /// How people's display names show on this device: as they set them, reordered, or
@@ -243,6 +250,9 @@ impl Default for Settings {
             last_account: None,
             language: Language::default(),
             appearance: Appearance::default(),
+            light_theme: ThemeId::default(),
+            dark_theme: ThemeId::default(),
+            themes: Vec::new(),
             message_layout: MessageLayout::default(),
             zoom: Zoom::default(),
             name_format: NameFormat::AsSet,

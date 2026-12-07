@@ -30,8 +30,8 @@ pub use taskbar::Taskbar;
 
 use crate::i18n::Language;
 use crate::state::{
-    Appearance, CustomNameFormat, Emoticons, MessageLayout, NameFormat, PlaybackSpeed, RecentStickers, Settings, State,
-    Visits, Zoom,
+    Appearance, Colors, CustomNameFormat, CustomTheme, Emoticons, MessageLayout, NameFormat, PlaybackSpeed,
+    RecentStickers, SavedTheme, Settings, State, ThemeId, Visits, Zoom,
 };
 
 /// The OS services the app uses, or inert stand-ins when headless.
@@ -218,6 +218,19 @@ impl Shell {
             },
             posted,
         )
+    }
+
+    /// Reads the Omarchy theme again off the UI thread; it arrives through
+    /// [`State::omarchy_theme_read`].
+    pub fn read_omarchy_theme(&self) {
+        let Some(app) = self.app.clone() else { return };
+        let spawned = std::thread::Builder::new().name("omarchy-theme".into()).spawn(move || {
+            let colors = read_omarchy_theme();
+            app.update(move |s: &mut State, _| s.omarchy_theme_read(colors));
+        });
+        if let Err(error) = spawned {
+            eprintln!("better-matrix: could not read the Omarchy theme: {error}");
+        }
     }
 
     /// Renders a PDF's pages on a worker; they arrive through [`State::document_page`], then
@@ -602,6 +615,10 @@ impl Shell {
 
 const LANGUAGE: &str = "language";
 const APPEARANCE: &str = "appearance";
+const LIGHT_THEME: &str = "light_theme";
+const DARK_THEME: &str = "dark_theme";
+/// The themes the user made.
+const THEMES: &str = "themes";
 const MESSAGE_LAYOUT: &str = "message_layout";
 const LINK_GIFS: &str = "link_gifs";
 const LINK_PREVIEWS: &str = "link_previews";
@@ -661,6 +678,10 @@ fn write_settings(prefs: &mut Prefs, settings: &Settings) -> Result<(), rune::pr
     prefs.set(NAME_FORMAT, &settings.name_format.id())?;
     prefs.set(LANGUAGE, &settings.language.id())?;
     prefs.set(APPEARANCE, &settings.appearance.id())?;
+    // The themes before the choice: a save cut short leaves no mode on a theme not yet kept.
+    prefs.set(THEMES, &settings.themes.iter().map(CustomTheme::saved).collect::<Vec<_>>())?;
+    prefs.set(LIGHT_THEME, &settings.light_theme.id())?;
+    prefs.set(DARK_THEME, &settings.dark_theme.id())?;
     prefs.set(MESSAGE_LAYOUT, &settings.message_layout.id())?;
     prefs.set(ZOOM, &settings.zoom.percent())?;
     prefs.set(LINK_GIFS, &settings.show_link_gifs)?;
@@ -677,6 +698,26 @@ fn write_settings(prefs: &mut Prefs, settings: &Settings) -> Result<(), rune::pr
     prefs.set(LAST_ACCOUNT, &settings.last_account.as_ref().map(matrix_core::AccountId::as_str))
 }
 
+/// Where the Omarchy desktop keeps its current theme's palette: `colors.toml` under
+/// `$XDG_STATE_HOME/omarchy/current/theme` (`~/.local/state` by default). None off Linux.
+fn omarchy_theme_file() -> Option<std::path::PathBuf> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .filter(|dir| !dir.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| std::path::Path::new(&home).join(".local/state")))?;
+    Some(state.join("omarchy/current/theme/colors.toml"))
+}
+
+/// The Omarchy theme's colours, when the app runs on Omarchy (its current theme has a palette):
+/// read at launch before the first frame (a small file), so a chosen Omarchy theme shows at once.
+pub fn read_omarchy_theme() -> Option<Colors> {
+    let text = std::fs::read_to_string(omarchy_theme_file()?).ok()?;
+    crate::state::omarchy_colors(&text)
+}
+
 /// This device's saved settings, read at launch before the first frame (a small file).
 pub fn load_settings(prefs: &Prefs) -> Settings {
     let custom_names = prefs
@@ -687,6 +728,9 @@ pub fn load_settings(prefs: &Prefs) -> Settings {
         last_account: prefs.get::<String>(LAST_ACCOUNT).map(matrix_core::AccountId::new),
         language: prefs.get::<String>(LANGUAGE).map_or(Language::System, |id| Language::from_id(&id)),
         appearance: prefs.get::<String>(APPEARANCE).map_or(Appearance::System, |id| Appearance::from_id(&id)),
+        light_theme: prefs.get::<String>(LIGHT_THEME).map_or_else(ThemeId::default, |id| ThemeId::from_id(&id)),
+        dark_theme: prefs.get::<String>(DARK_THEME).map_or_else(ThemeId::default, |id| ThemeId::from_id(&id)),
+        themes: prefs.get::<Vec<SavedTheme>>(THEMES).unwrap_or_default().iter().map(CustomTheme::from_saved).collect(),
         message_layout: prefs
             .get::<String>(MESSAGE_LAYOUT)
             .map_or_else(MessageLayout::default, |id| MessageLayout::from_id(&id)),

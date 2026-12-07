@@ -231,6 +231,19 @@ fn spec() -> AppSpec<State> {
                 s.open_settings();
                 s.show_settings_section(SettingsSection::Appearance);
             }),
+            ("demo-themes", |s| {
+                demo::seed(s);
+                demo::themes(s);
+                s.open_settings();
+                s.show_settings_section(SettingsSection::Appearance);
+            }),
+            ("demo-theme-editor", |s| {
+                demo::seed(s);
+                demo::themes(s);
+                s.open_settings();
+                s.show_settings_section(SettingsSection::Appearance);
+                s.duplicate_theme(state::ThemeId::Preset(state::Preset::Claude));
+            }),
             ("demo-dm", |s| {
                 demo::seed(s);
                 s.select_room("!dm-grace:example.org");
@@ -1140,6 +1153,7 @@ fn run_app() {
         Ok(engine) => {
             let prefs = rune::prefs::Prefs::open(APP_ID);
             let settings = platform::load_settings(&prefs);
+            let omarchy = platform::read_omarchy_theme();
             let scratch = dirs.cache().join("scratch");
             platform::reset_scratch(&scratch);
             let shell_scratch = scratch.clone();
@@ -1157,6 +1171,7 @@ fn run_app() {
                         // The GIPHY key lives in the keychain only, never in files.
                         .with_secrets(platform::system_keychain());
                     let mut state = State::new(engine, shell, settings);
+                    state.omarchy = omarchy;
                     // They wait for the first account's rooms.
                     links.iter().for_each(|link| state.open_permalink(link));
                     state

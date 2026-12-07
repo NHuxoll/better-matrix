@@ -557,9 +557,21 @@ regular expression and replacement. The names themselves stay as their owners se
 [ADR 0005](adr/0005-navigation-and-settings.md).
 
 **Appearance** (settings section)
-: The settings section for how the app looks: the theme (light, dark or the system's;
-`Appearance`), the message layout and the interface size. On phones these sit under Preferences,
-less the interface size.
+: The settings section for how the app looks: the colour mode and, on the desktop, the themes;
+the message layout and the interface size. On phones these sit under Preferences, less the
+interface size and themes.
+
+**Colour mode**
+: Whether the app shows light or dark colours, or follows the system (`Appearance`).
+
+**Theme**
+: The colours one mode paints with: a preset (Default, Claude, T3 Chat, Vercel), Omarchy's on
+Omarchy, or one the user made in the theme editor (`ThemeId`, `CustomTheme`). Light and dark mode
+each choose their own. Desktop only. See [ADR 0005](adr/0005-navigation-and-settings.md).
+
+**Theme editor**
+: The dialog for making or changing a theme (`Modal::Theme`, `ThemeEditor`): name, base theme,
+a field per colour in each mode, and custom CSS to paste.
 
 **Message layout**
 : How timelines lay out messages (`MessageLayout`, `messageLayout`): **classic rows**, the

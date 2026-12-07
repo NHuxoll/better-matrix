@@ -10674,3 +10674,113 @@ fn a_copied_draft_with_code_pasted_up_to_a_spoiler_should_keep_it_hidden() {
     assert_eq!(s.composer.edit.pills().count(), 1);
     assert!(s.notice.is_some());
 }
+
+// ----- themes ----------------------------------------------------------------------------------
+
+#[test]
+fn each_mode_should_paint_with_the_theme_chosen_for_it() {
+    let (mut s, _) = state();
+    s.set_theme(false, ThemeId::Preset(Preset::Vercel));
+    assert_eq!(s.mode_colors(false), Preset::Vercel.colors(false));
+    assert_eq!(s.mode_colors(true), default_colors(true));
+}
+
+#[test]
+fn the_colour_mode_should_pick_which_theme_paints() {
+    let (mut s, _) = state();
+    s.set_theme(true, ThemeId::Preset(Preset::Claude));
+    s.set_appearance(Appearance::Dark);
+    assert_eq!(s.theme_colors(false), Preset::Claude.colors(true));
+}
+
+#[test]
+fn the_omarchy_theme_should_be_offered_only_on_omarchy() {
+    let (mut s, _) = state();
+    assert!(!s.themes().contains(&ThemeId::Omarchy));
+    s.omarchy = Some(default_colors(true));
+    assert!(s.themes().contains(&ThemeId::Omarchy));
+}
+
+#[test]
+fn a_failed_omarchy_read_should_keep_the_colours_last_read() {
+    let (mut s, _) = state();
+    s.omarchy_theme_read(Some(default_colors(true)));
+    s.omarchy_theme_read(None);
+    assert_eq!(s.omarchy, Some(default_colors(true)));
+}
+
+#[test]
+fn a_new_theme_should_be_chosen_for_both_modes() {
+    let (mut s, _) = state();
+    s.create_theme();
+    s.save_theme();
+    let id = s.settings.themes.first().map(|theme| ThemeId::Custom(theme.id));
+    assert_eq!((Some(s.settings.light_theme), Some(s.settings.dark_theme)), (id, id));
+}
+
+#[test]
+fn saving_a_theme_should_go_back_to_appearance() {
+    let (mut s, _) = state();
+    s.create_theme();
+    s.save_theme();
+    assert_eq!(s.modal, Some(Modal::Settings(SettingsSection::Appearance)));
+}
+
+#[test]
+fn closing_the_theme_editor_should_go_back_to_appearance_without_saving() {
+    let (mut s, _) = state();
+    s.create_theme();
+    s.close_modal();
+    assert!(s.settings.themes.is_empty() && s.modal == Some(Modal::Settings(SettingsSection::Appearance)));
+}
+
+#[test]
+fn a_duplicate_should_start_from_its_themes_colours() {
+    let (mut s, _) = state();
+    s.duplicate_theme(ThemeId::Preset(Preset::T3Chat));
+    s.save_theme();
+    let theme = s.settings.themes.first().cloned();
+    assert!(theme.is_some_and(|theme| theme.name == "T3 Chat copy"
+        && theme.light[Role::Accent].hex() == Preset::T3Chat.colors(false)[Role::Accent].hex()));
+}
+
+#[test]
+fn editing_a_theme_should_change_it_in_place() {
+    let (mut s, _) = state();
+    s.create_theme();
+    s.save_theme();
+    let id = s.settings.themes.first().map_or(0, |theme| theme.id);
+    s.edit_theme(id);
+    *s.theme_field(ThemeField::Name) = TextEdit::new("Renamed");
+    s.save_theme();
+    assert_eq!(s.settings.themes.iter().map(|theme| theme.name.as_str()).collect::<Vec<_>>(), ["Renamed"]);
+}
+
+#[test]
+fn choosing_a_base_should_fill_the_editor_with_its_colours() {
+    let (mut s, _) = state();
+    s.create_theme();
+    s.choose_theme_base(ThemeId::Preset(Preset::Vercel));
+    let accent = s.theme_editor().and_then(|editor| editor.color(EditMode::Dark, Role::Accent));
+    assert!(accent.is_some_and(|c| c.hex() == Preset::Vercel.colors(true)[Role::Accent].hex()));
+}
+
+#[test]
+fn deleting_a_theme_in_use_should_put_its_modes_back_on_the_default_theme() {
+    let (mut s, _) = state();
+    s.create_theme();
+    s.save_theme();
+    let id = s.settings.themes.first().map_or(0, |theme| theme.id);
+    s.delete_theme(id);
+    assert!(s.settings.themes.is_empty());
+    assert_eq!((s.settings.light_theme, s.settings.dark_theme), (ThemeId::default(), ThemeId::default()));
+}
+
+#[test]
+fn a_theme_with_a_field_holding_no_colour_should_not_save() {
+    let (mut s, _) = state();
+    s.create_theme();
+    *s.theme_field(ThemeField::Color(Role::Accent)) = TextEdit::new("nope");
+    s.save_theme();
+    assert!(s.settings.themes.is_empty() && matches!(s.modal, Some(Modal::Theme(_))));
+}

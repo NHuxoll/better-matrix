@@ -13,8 +13,8 @@ use super::room_menu::{mode_id, modes};
 use super::theme::{Palette, font};
 use crate::i18n::{Language, t, tf};
 use crate::state::{
-    AccountData, Appearance, ContactStep, Emoticons, GifKey, MessageLayout, NameFormat, Popover, SelectFor,
-    SettingsSection, State, Zoom,
+    AccountData, ContactStep, Emoticons, GifKey, MessageLayout, NameFormat, Popover, SelectFor, SettingsSection, State,
+    Zoom,
 };
 use crate::third_party;
 use matrix_core::{ContactDetail, ContactKind, OfflineDevice, RecoveryStatus, Session, SignInMethod};
@@ -383,15 +383,8 @@ fn giphy_key(s: &State, p: &Palette) -> El {
         )
 }
 
-/// How the app looks: the theme, message layout and interface size.
+/// How the app looks: the colour mode and themes, message layout and interface size.
 fn appearance(s: &State, p: &Palette) -> El {
-    let themes = Appearance::ALL.into_iter().fold(col().w_full().gap(8.0), |list, appearance| {
-        list.child(
-            choice_row(appearance.label(), None, s.settings.appearance == appearance, p)
-                .key(format!("appearance-{}", appearance.id()))
-                .on_press(move |s: &mut State| s.set_appearance(appearance)),
-        )
-    });
     let layouts = MessageLayout::ALL.into_iter().fold(col().w_full().gap(8.0), |list, layout| {
         list.child(
             choice_row(layout.label(), Some(layout.hint()), s.settings.message_layout == layout, p)
@@ -400,7 +393,9 @@ fn appearance(s: &State, p: &Palette) -> El {
         )
     });
     cards()
-        .child(setting_card(&icons::SUN_MOON, t!("settings.theme"), t!("settings.theme_hint"), themes, p))
+        .gap(24.0)
+        .child(super::themes::color_mode(s, p))
+        .child(super::themes::themes(s, p))
         .child(setting_card(&icons::THREAD, t!("settings.messages"), t!("settings.messages_hint"), layouts, p))
         .child(setting_card(&icons::ZOOM, t!("settings.zoom"), t!("settings.zoom_hint"), zoom(s, p), p))
 }
@@ -669,6 +664,7 @@ fn select_key(of: &SelectFor) -> String {
         SelectFor::Notifications(account) => format!("select-default-{account}"),
         SelectFor::Ring => "select-ring".into(),
         SelectFor::Device(kind) => format!("select-device-{kind:?}"),
+        SelectFor::ThemeBase => "select-theme-base".into(),
         SelectFor::Permission(permission) => super::admin::permission_key(*permission),
     }
 }
@@ -746,6 +742,17 @@ pub fn select_options(s: &State, of: &SelectFor, p: &Palette) -> El {
             })
             .collect(),
         SelectFor::Device(kind) => device_options(s, *kind, p),
+        SelectFor::ThemeBase => {
+            let current = s.theme_editor().map(|editor| editor.base);
+            s.themes()
+                .into_iter()
+                .map(|id| {
+                    select_option(&s.theme_name(id), None, current == Some(id), p)
+                        .key(format!("theme-base-{}", id.id()))
+                        .on_press(move |s: &mut State| s.choose_theme_base(id))
+                })
+                .collect()
+        }
         // The room settings' permission selects are the room settings' to list.
         SelectFor::Permission(permission) => return super::admin::permission_options(s, *permission, p),
     };

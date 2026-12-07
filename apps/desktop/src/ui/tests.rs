@@ -1623,6 +1623,9 @@ fn every_demo_dialog_should_close_on_escape_even_when_a_field_is_focused() {
         if state.modal.is_none() {
             continue;
         }
+        // One press closes one layer: the theme editor goes back to the themes it opened over.
+        let back_to = matches!(state.modal, Some(crate::state::Modal::Theme(_)))
+            .then_some(crate::state::Modal::Settings(SettingsSection::Appearance));
         state.popover = None;
         state.preview = None;
         // A menu the dialog holds itself closes on the first Escape (tested on its own).
@@ -1632,7 +1635,7 @@ fn every_demo_dialog_should_close_on_escape_even_when_a_field_is_focused() {
         rt.frame(0.0);
         rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
         rt.frame(0.0);
-        assert!(rt.state.modal.is_none(), "{name} should close on Escape");
+        assert_eq!(rt.state.modal, back_to, "{name} should close on Escape");
         checked += 1;
     }
     assert!(checked >= 20, "exercise the app’s different dialog kinds");
@@ -3421,6 +3424,11 @@ fn choosing_chat_bubbles_in_the_appearance_settings_should_lay_messages_out_in_b
         s.open_settings();
         s.show_settings_section(SettingsSection::Appearance);
     });
+    // Below the colour mode and themes.
+    rt.update(|_, tx| tx.scroll_into_view_in("settings-body", "message-layout-bubbles".to_owned()));
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
     press(&mut rt, "message-layout-bubbles");
     assert_eq!(rt.state.settings.message_layout, crate::state::MessageLayout::Bubbles);
 }
@@ -5681,4 +5689,59 @@ fn the_drafts_bin_should_ask_before_throwing_the_draft_away() {
     press(&mut rt, "draft-discard-!design:example.org");
     assert!(matches!(rt.state.modal, Some(crate::state::Modal::Confirm(crate::state::Confirm::DiscardDraft { .. }))));
     assert!(rt.presented("draft-!design:example.org").is_some());
+}
+
+fn appearance(s: &mut State) {
+    s.open_settings();
+    s.show_settings_section(SettingsSection::Appearance);
+}
+
+#[test]
+fn pressing_a_themes_dark_swatch_should_choose_it_for_dark_mode_only() {
+    use crate::state::{Preset, ThemeId};
+    let mut rt = runtime(appearance);
+    press(&mut rt, "theme-claude-dark");
+    assert_eq!(rt.state.settings.dark_theme, ThemeId::Preset(Preset::Claude));
+    assert_eq!(rt.state.settings.light_theme, ThemeId::default());
+}
+
+#[test]
+fn choosing_dark_mode_should_paint_with_the_theme_chosen_for_it() {
+    use crate::state::{Preset, ThemeId};
+    let mut rt = runtime(appearance);
+    press(&mut rt, "theme-vercel-dark");
+    press(&mut rt, "appearance-dark");
+    let p = super::theme::Palette::new(&Preset::Vercel.colors(true));
+    assert_eq!(super::theme::Palette::new(&rt.state.theme_colors(false)).bg, p.bg);
+    assert_eq!(rt.state.settings.dark_theme, ThemeId::Preset(Preset::Vercel));
+}
+
+#[test]
+fn creating_a_theme_should_open_the_editor_over_appearance() {
+    let mut rt = runtime(appearance);
+    press(&mut rt, "theme-create");
+    assert!(rt.state.theme_editor().is_some());
+    assert!(rt.find("theme-editor").is_some() && rt.find("theme-color-primary").is_some());
+}
+
+#[test]
+fn advanced_should_show_every_colour_in_the_editor() {
+    let mut rt = runtime(|s| {
+        appearance(s);
+        s.create_theme();
+    });
+    assert!(rt.find("theme-color-rail").is_none());
+    press(&mut rt, "theme-advanced");
+    assert!(rt.find("theme-color-rail").is_some());
+}
+
+#[test]
+fn the_omarchy_theme_should_show_only_on_omarchy() {
+    let rt = runtime(appearance);
+    assert!(rt.find("theme-omarchy").is_none());
+    let rt = runtime(|s| {
+        s.omarchy = Some(crate::state::default_colors(true));
+        appearance(s);
+    });
+    assert!(rt.find("theme-omarchy").is_some());
 }

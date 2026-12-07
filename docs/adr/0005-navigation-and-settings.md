@@ -334,7 +334,8 @@ Date: 2026-11-22
   - Choices with more than a couple of options (language, each account's notifications,
     the ring, devices) are selects: the current choice in a button that opens its list
     (`select_button`, `select_option`, `select_menu`; `Popover::Select(SelectFor)`). The list
-    draws above the settings modal. The theme, message layout and emoticons use radio rows.
+    draws above the settings modal. The colour mode and themes use cards (below); the message
+    layout and emoticons use radio rows.
     On/off options use switches with their explanations visible in either state.
   - The navigation groups preferences and account pages. General holds language, name
     format, close to tray (desktop) and developer tools. Appearance holds theme, interface size and message layout
@@ -380,6 +381,40 @@ Date: 2026-11-22
     are listed by hand in the script (`BUNDLED`).
   - `bun run lint` runs `third-party:check`, so a dependency change that isn't listed fails.
   - The list stays behind a button and is virtualized when shown: it runs to hundreds of rows.
+- **Themes (desktop):** Appearance opens with the colour mode (System, Light, Dark), three cards
+  each drawing a little window in the colours it would show (System half light, half dark), then
+  the themes. Light and dark mode each choose their own theme (`Settings::light_theme`,
+  `dark_theme`): a theme's card has a light and a dark swatch, and pressing one chooses that
+  theme for that mode, which then wears a ring and its sun or moon.
+  - A theme is a colour for every `Palette` role (`themes::Role`, `Colors`), named by its CSS
+    custom property: shadcn's where shadcn has the role (`--background`, `--primary`,
+    `--sidebar-accent`), the app's own otherwise (`--bubble-own`, `--rail`). A token set without
+    the roles made from it (hover, rail, own bubble, unread tint) moves them too
+    (`Colors::with_tokens`); tweakcn's `--sidebar-border` is not read, since themes set it
+    carelessly (Claude's dark one is near white), and the sidebar's divider follows `--border`.
+  - Presets: Default (the app's own colours), and Claude, T3 Chat and Vercel, their tweakcn
+    tokens written into the source as CSS and read once through the same path as pasted CSS.
+    Nothing is fetched.
+  - On Omarchy (Linux, with `$XDG_STATE_HOME/omarchy/current/theme/colors.toml`), an Omarchy
+    theme follows the desktop's current theme: background, foreground, accent, selection, red,
+    green and yellow, with the rest made as Omarchy's own apps make them (the foreground over the
+    background at a few strengths). Its one set of colours serves either mode. It is read at
+    launch before the first frame, and again off the UI thread whenever the window comes to the
+    front, rather than watched: a theme switch happens from Omarchy's menu, away from the window.
+  - The user's themes (`CustomTheme`) are made in the theme editor (`Modal::Theme`), over the
+    dimmed Appearance page it returns to: a name, the theme it starts from (choosing another
+    refills every colour), Light or Dark to show that mode's fields, the five main colours or,
+    under Advanced, every role, each a swatch and a field taking hex, `rgb()`, `hsl()` or
+    `oklch()`. Custom CSS takes a theme's variables as tweakcn or shadcn export them (`:root` for
+    light, `.dark` for dark, loose ones for the mode showing); Apply fills the fields from it
+    and says how many colours it set. Save waits for a name and a colour in every field. Create
+    theme starts from light mode's theme; a card's copy button starts from that theme; Import
+    opens the editor with its CSS open. A new theme is chosen for both modes; Delete, in the
+    editor of a theme the user made, puts the modes using it back on Default.
+  - Saved with the settings: each mode's choice by id, and the user's themes as every token
+    with its colour in hex.
+  - Whether a palette is dark goes by its background, not the mode, so code colours and the
+    sign-in backdrop suit a dark theme chosen for light mode. Phones keep their own palette.
 - **Interface size:** `Cx::zoom(settings.zoom.factor())`, Rune's page zoom, on every run.
   - `Zoom` steps through 67, 75, 80, 90, 100, 110, 125, 150, 175%; 100% is the default.
   - Settings, Appearance has − / + and Reset; no shortcuts.

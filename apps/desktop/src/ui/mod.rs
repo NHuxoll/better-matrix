@@ -44,6 +44,7 @@ mod sign_in;
 mod stickers;
 mod suggestions;
 mod theme;
+mod themes;
 mod thread;
 mod timeline;
 mod typst;
@@ -56,7 +57,7 @@ use crate::i18n::t;
 use rune::{Color, Cx, El, col, el, row, text};
 
 use crate::state::{EmojiFor, Modal, Pane, Popover, Screen, SidePanel, State, WidgetPrompt};
-use theme::{Palette, font, palette};
+use theme::{Palette, font};
 
 const UNVERIFIED_BAR: &str = "unverified-bar";
 
@@ -64,7 +65,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     cx.zoom(s.settings.zoom.factor());
     // What the state's own animations (the backdrop) read when they step.
     s.reduced_motion.set(cx.is_reduced_motion());
-    let p = palette(s.dark(cx.system_dark()));
+    let p = Palette::new(&s.theme_colors(cx.system_dark()));
     let account = s.active_account();
     let window = cx.layout_size("root").unwrap_or([1200.0, 760.0]);
     let right = account.and_then(|account| {
@@ -88,9 +89,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         (Screen::Chat, None) => room::empty_state(t!("room.pick_account"), &p),
         (Screen::SignIn, _) => {
             let front = sign_in::sign_in(s, &p);
-            backdrop::behind(s, front, s.dark(cx.system_dark()), &p)
+            backdrop::behind(s, front, p.dark, &p)
         }
-        (Screen::Restoring, _) => backdrop::behind(s, restoring(&p), s.dark(cx.system_dark()), &p),
+        (Screen::Restoring, _) => backdrop::behind(s, restoring(&p), p.dark, &p),
     };
     let mut body = row().w_full().grow(1.0).min_h(0.0);
     if !s.accounts.is_empty() {
@@ -193,13 +194,14 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let dialog = match &s.modal {
         Some(Modal::SignIn) => {
             let window = cx.layout_size("root").unwrap_or([1200.0, 760.0]);
-            Some(sign_in::dialog(s, window, s.dark(cx.system_dark()), &p))
+            Some(sign_in::dialog(s, window, p.dark, &p))
         }
         Some(Modal::Settings(section)) => {
             // The window's size, from the root's last layout; a guess until the first one.
             let window = cx.layout_size("root").unwrap_or([1200.0, 760.0]);
             Some(settings::settings(s, *section, window, &p))
         }
+        Some(Modal::Theme(editor)) => Some(themes::editor(s, editor, &p)),
         Some(Modal::Confirm(action)) => Some(confirm::confirm(action, &p)),
         Some(Modal::Report(form)) => Some(safety::report(form, &p)),
         Some(Modal::Source(view)) => Some(developer::source(view, &p)),
@@ -273,6 +275,15 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(dialog) = dialog {
         // A dialog stays inside the window, its content scrolling when the window is short.
         let window = cx.layout_size("root").unwrap_or([1200.0, 760.0]);
+        // The theme editor opens over the themes it is made among, dimmed under it.
+        let behind = matches!(s.modal, Some(Modal::Theme(_))).then(|| {
+            el().absolute(0.0, 0.0).w_full().h_full().center().child(settings::settings(
+                s,
+                crate::state::SettingsSection::Appearance,
+                window,
+                &p,
+            ))
+        });
         root = root.child(
             el().key("modal-layer")
                 .absolute(0.0, 0.0)
@@ -280,6 +291,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .h_full()
                 .center()
                 .modal(false, State::close_modal)
+                .children(behind)
                 .child(settings::backdrop())
                 // A press inside the dialog that nothing in it takes stays there, rather than
                 // reaching the backdrop behind and closing it.
