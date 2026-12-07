@@ -11,8 +11,8 @@ import type {
 import { Image } from 'expo-image';
 import { usePersonName } from '../displayNames';
 import { router } from 'expo-router';
-import { memo, useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { memo, type ReactNode, useEffect, useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { t, tp } from '../../i18n';
 import { wantGif, wantLinkPreview } from '../../state/actions/core';
@@ -63,14 +63,17 @@ export function QuoteBlock({ quote }: { quote: Quote }) {
 
 /**
  * Reaction chips, outlined when the user's own (pressing one toggles it; a long press lists who
- * used it), and one to add more.
+ * used it), and one to add more. With `trailing` (the read indicator, on a phone) they keep to
+ * one line beside it and scroll under it when they don't fit.
  */
 export const Reactions = memo(function Reactions({
   message,
   reactions,
+  trailing,
 }: {
   message: Message;
   reactions: Reaction[];
+  trailing?: ReactNode;
 }) {
   const palette = usePalette();
   const store = useAppStore();
@@ -89,8 +92,8 @@ export const Reactions = memo(function Reactions({
       ),
     );
 
-  return (
-    <View style={[styles.chips, { justifyContent: side }]}>
+  const chips = (
+    <>
       {reactions.map((reaction) => (
         <Pressable
           key={reaction.key}
@@ -136,6 +139,22 @@ export const Reactions = memo(function Reactions({
       >
         <Icon name="addReaction" size={16} color={palette.textMuted} />
       </Pressable>
+    </>
+  );
+
+  if (!trailing) return <View style={[styles.chips, { justifyContent: side }]}>{chips}</View>;
+
+  return (
+    <View style={styles.chipLine}>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={styles.chipScroller}
+        contentContainerStyle={[styles.chipRow, { justifyContent: side }]}
+      >
+        {chips}
+      </ScrollView>
+      {trailing}
     </View>
   );
 });
@@ -347,6 +366,15 @@ const styles = StyleSheet.create({
   quoteText: { flexShrink: 1, paddingVertical: 2 },
   quoteSender: { fontWeight: '600' },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingTop: 4 },
+  chipLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'stretch',
+    gap: 6,
+    paddingTop: 4,
+  },
+  chipScroller: { flex: 1 },
+  chipRow: { flexGrow: 1, gap: 6 },
   chipKey: { flexShrink: 1 },
   // A long reaction (a shortcode, say) is cut short within the message's width; its
   // accessibility label keeps all of it.

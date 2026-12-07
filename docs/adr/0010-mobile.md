@@ -75,7 +75,8 @@ Date: 2026-11-16
     compact as the desktop's sidebar (`#` for rooms, a small avatar for direct chats); the DMs
     and Rooms tabs, Unread and Recent add the latest message once it is known (no empty line
     while it isn't). Rooms keep `#` there too, whatever picture they have. In a conversation, a
-    phone puts the read indicator on a line under the read message; only a tablet keeps the
+    phone puts the read indicator on a line under the read message, at the end of its reactions'
+    line when it has some (they keep to that line and scroll under it); only a tablet keeps the
     readers' column beside every message, which on a phone pulled every bubble in from the edge. Every avatar is the desktop's rounded square. Dragging rooms
     between sections becomes the room's long-press sheet, which edits the same `SidebarLayout`.
   - _Administration_ (ADR 0008): room info offers Settings when `can_change_settings`; a long
