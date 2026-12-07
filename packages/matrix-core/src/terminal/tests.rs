@@ -120,10 +120,16 @@ async fn an_unexpected_login_should_leave_the_saved_account_untouched() {
     let dir = tempfile::tempdir().expect("data");
     let root = crate::StoreLayout::new(dir.path());
     let sessions = crate::session::Sessions::new(dir.path(), Arc::new(crate::MemorySecrets::default()));
-    let first =
-        Account::login_password(&root, &sessions, crate::account::Holder::Alone, &login(&server, USER, false), true)
-            .await
-            .expect("initial login");
+    let first = Account::login_password(
+        &root,
+        &sessions,
+        crate::account::Holder::Alone,
+        &login(&server, USER, false),
+        true,
+        "Test",
+    )
+    .await
+    .expect("initial login");
     drop(first);
     let saved = sessions.list()[0].store_dir.clone();
     let result = Account::login_password(
@@ -132,6 +138,7 @@ async fn an_unexpected_login_should_leave_the_saved_account_untouched() {
         crate::account::Holder::Alone,
         &login(&server, "@someone:example.org", false),
         true,
+        "Test",
     )
     .await;
     assert!(matches!(result, Err(crate::Error::UnexpectedAccount { .. })));
@@ -404,9 +411,16 @@ async fn password_login_should_pass_its_credentials_to_cross_signing_setup() {
     let dir = tempfile::tempdir().expect("data");
     let root = crate::StoreLayout::new(dir.path());
     let sessions = crate::session::Sessions::new(dir.path(), Arc::new(crate::MemorySecrets::default()));
-    Account::login_password(&root, &sessions, crate::account::Holder::Alone, &login(&server, USER, false), true)
-        .await
-        .expect("initial login");
+    Account::login_password(
+        &root,
+        &sessions,
+        crate::account::Holder::Alone,
+        &login(&server, USER, false),
+        true,
+        "Test",
+    )
+    .await
+    .expect("initial login");
     assert!(signed.load(Ordering::Relaxed));
 }
 
@@ -429,17 +443,29 @@ async fn a_redirected_login_should_preserve_the_suspended_store() {
     let dir = tempfile::tempdir().expect("data");
     let root = crate::StoreLayout::new(dir.path());
     let sessions = crate::session::Sessions::new(dir.path(), Arc::new(crate::MemorySecrets::default()));
-    let account =
-        Account::login_password(&root, &sessions, crate::account::Holder::Alone, &login(&server, USER, false), true)
-            .await
-            .expect("initial login");
+    let account = Account::login_password(
+        &root,
+        &sessions,
+        crate::account::Holder::Alone,
+        &login(&server, USER, false),
+        true,
+        "Test",
+    )
+    .await
+    .expect("initial login");
     sessions.set_signed_out(account.id()).expect("suspend");
     drop(account);
     let original = sessions.list()[0].store_dir.clone();
     changed.store(true, Ordering::Relaxed);
-    let resumed =
-        Account::login_password(&root, &sessions, crate::account::Holder::Alone, &login(&server, USER, true), true)
-            .await;
+    let resumed = Account::login_password(
+        &root,
+        &sessions,
+        crate::account::Holder::Alone,
+        &login(&server, USER, true),
+        true,
+        "Test",
+    )
+    .await;
     assert!(matches!(resumed, Err(crate::Error::ResumeStore)));
     assert!(sessions.list()[0].signed_out);
     assert_eq!(sessions.list()[0].store_dir, original);

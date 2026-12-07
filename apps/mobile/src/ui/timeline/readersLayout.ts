@@ -1,6 +1,7 @@
-// Where a room message's read indicator goes: in a column every message keeps free at its right,
-// so a receipt never rewraps or grows its message, or, on a screen too narrow to spare that
-// column, on a line under the message (as the desktop does in a cramped timeline).
+// Where a room message's read indicator goes: on a tablet, in a column every message keeps free at
+// its right, so a receipt never rewraps or grows its message; on a phone, which can't spare that
+// column without pulling every bubble in from the edge, on a line under the message (as the
+// desktop does in a cramped timeline).
 
 import { createContext, useContext } from 'react';
 import { useWindowDimensions } from 'react-native';
@@ -39,8 +40,8 @@ const ROW_INSET = 16 + 36 + 10 + 16;
 /** The column with the gap before it. */
 const READERS_INSET = READERS_COLUMN + 10;
 
-/** The least width a message keeps beside the readers' column. */
-export const MIN_CONTENT = 200;
+/** The least width a message keeps beside the readers' column: a tablet's, not a phone's. */
+export const MIN_CONTENT = 400;
 
 /** Whether a screen `width` wide keeps the readers' column beside its messages. */
 export function keepsReadersColumn(width: number): boolean {

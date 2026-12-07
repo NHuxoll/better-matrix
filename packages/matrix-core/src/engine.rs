@@ -4022,14 +4022,16 @@ impl State {
             }),
             Command::Login(login) => {
                 let (layout, sessions, holder) = (self.layout.clone(), self.sessions.clone(), self.holder);
-                let strict = !self.sliding_sync;
+                let (strict, name) = (!self.sliding_sync, self.identity.name.clone());
                 Box::pin(async move {
-                    Ok(signed_in(Account::login_password(&layout, &sessions, holder, &login, strict).await?).await)
+                    let account = Account::login_password(&layout, &sessions, holder, &login, strict, &name).await?;
+                    Ok(signed_in(account).await)
                 })
             }
             Command::Register(registration) => {
                 let (layout, sessions, holder) = (self.layout.clone(), self.sessions.clone(), self.holder);
                 let answers = self.answers_for(request);
+                let name = self.identity.name.clone();
                 Box::pin(async move {
                     let ask = |step: crate::RegistrationStep| {
                         if let crate::RegistrationStep::Browser { url } = &step {
@@ -4037,7 +4039,8 @@ impl State {
                         }
                         sink.emit(Event::Registration { request, step });
                     };
-                    let account = Account::register(&layout, &sessions, holder, &registration, &ask, answers).await?;
+                    let account =
+                        Account::register(&layout, &sessions, holder, &registration, &name, &ask, answers).await?;
                     Ok(signed_in(account).await)
                 })
             }

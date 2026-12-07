@@ -232,14 +232,22 @@ function Said({
   );
 }
 
-/** What hangs off a message, in either layout: its reactions and, in a room, its thread. */
+/**
+ * What hangs off a message, in either layout: its reactions (with the read indicator on their
+ * line, on a phone) and, in a room, its thread.
+ */
 function Hanging({ message }: { message: Message }) {
   const { thread } = useTimelineContext();
+  const readLine = useReadLine(message);
 
   return (
     <>
       {message.reactions.length > 0 ? (
-        <Reactions message={message} reactions={message.reactions} />
+        <Reactions
+          message={message}
+          reactions={message.reactions}
+          trailing={readLine ? <ReadIndicator message={message} /> : null}
+        />
       ) : null}
       {message.thread && thread === null ? (
         <ThreadLink root={message.event_id} thread={message.thread} />
@@ -252,15 +260,22 @@ function isRead(message: Message): boolean {
   return !message.pending && (message.read_receipts?.length ?? 0) > 0;
 }
 
-/**
- * A room message's read indicator on a line of its own, on a screen too narrow for the readers'
- * column; at the right whichever side the message keeps to.
- */
-function ReadLine({ message }: { message: Message }) {
+/** Whether a room message's read indicator goes under it: on a screen too narrow for the column. */
+function useReadLine(message: Message): boolean {
   const { thread } = useTimelineContext();
   const readersColumn = useReadersColumn();
 
-  return thread === null && !readersColumn && isRead(message) ? (
+  return thread === null && !readersColumn && isRead(message);
+}
+
+/**
+ * A room message's read indicator on a line of its own when it has no reactions to share one
+ * with; at the right whichever side the message keeps to.
+ */
+function ReadLine({ message }: { message: Message }) {
+  const readLine = useReadLine(message);
+
+  return readLine && message.reactions.length === 0 ? (
     <View style={[styles.readersLine, styles.stretch]}>
       <ReadIndicator message={message} />
     </View>

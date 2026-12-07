@@ -517,6 +517,18 @@ export function directChats(
   );
 }
 
+/** Every room (not a direct chat) the account is in, latest first, whichever space it is in. */
+export function joinedRooms(
+  account: Pick<AccountData, 'rooms'> & RecencySource,
+  now: number,
+): RoomSummary[] {
+  return byRecency(
+    account,
+    account.rooms.filter((r) => r.kind === 'Group' && !r.note_to_self),
+    now,
+  );
+}
+
 /** The spaces in the user's order: those the layout names, in its order, then the rest. */
 export function orderedSpaces(
   spaces: readonly SpaceSummary[],

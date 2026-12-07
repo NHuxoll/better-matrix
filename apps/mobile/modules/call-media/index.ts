@@ -1,12 +1,21 @@
 // The phone's side of calls (ADR 0010): libwebrtc's start-up on Android, the system camera that
-// films for the engine, the audio route (earpiece or speaker), and the native view that shows a
-// call's video. Frames go between the engine and the platform natively, never through
+// films for the engine, the audio route (earpiece, loudspeaker or a headset), and the native
+// view that shows a call's video. Frames go between the engine and the platform natively, never through
 // JavaScript. Missing (Expo Go, tests, web), `CallMedia` is null and `CallVideoView` too, and
 // the stage shows faces instead of video.
 
-import { requireNativeView, requireOptionalNativeModule } from 'expo';
+import { type EventSubscription, requireNativeView, requireOptionalNativeModule } from 'expo';
 import type { ComponentType } from 'react';
 import type { ViewProps } from 'react-native';
+
+/** Where a call can play. */
+export interface AudioRoute {
+  /** `phone` (the earpiece) and `speaker` are fixed; a headset's is the system's. */
+  id: string;
+  kind: 'phone' | 'speaker' | 'headset';
+  /** A headset's own name ("AirPods Pro"); none for the phone's own. */
+  name: string | null;
+}
 
 export interface CallMediaModule {
   /** Gets libwebrtc ready to use the microphone and speaker (Android's application context). */
@@ -18,8 +27,13 @@ export interface CallMediaModule {
   stopCamera(): void;
   /** Puts the phone in (or out of) call audio: echo cancellation, the call's volume. */
   setAudioActive(active: boolean): void;
-  /** Plays the call on the loudspeaker rather than the earpiece. */
-  setSpeaker(on: boolean): void;
+  /** The routes there are now: the earpiece (phones), the loudspeaker, each headset. */
+  audioRoutes(): AudioRoute[];
+  /** The route playing now, by its ID. */
+  audioRoute(): string | null;
+  setAudioRoute(id: string): void;
+  /** A headset came or went, or the route changed. */
+  addListener(event: 'onAudioRoute', listener: () => void): EventSubscription;
 }
 
 export const CallMedia = requireOptionalNativeModule<CallMediaModule>('CallMedia');

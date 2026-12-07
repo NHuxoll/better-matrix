@@ -19,7 +19,6 @@ matrix-sdk-ui.workspace = true
 matrix-sdk-base.workspace = true
 ruma.workspace = true
 mime_guess.workspace = true
-nokhwa = { workspace = true, optional = true }
 # Draws QR codes for others to scan (src/qr.rs).
 qrcode = { version = "0.14", default-features = false }
 # Reads QR codes from camera pictures on the phones (src/qr.rs).
@@ -34,8 +33,6 @@ tokio.workspace = true
 tracing.workspace = true
 url.workspace = true
 ts-rs = { workspace = true, optional = true }
-zune-core = { workspace = true, optional = true }
-zune-jpeg = { workspace = true, optional = true }
 pulldown-cmark = { version = "0.13.6", default-features = false }
 # Search ignores accents: "cafe" finds "café" (src/search.rs).
 unicode-normalization = "0.1.26"
@@ -79,6 +76,11 @@ tokio = { workspace = true, features = ["test-util"] }
 workspace = true
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+# Desktop cameras, and the decoder for their MJPEG frames (src/calls/media/webcam.rs). Phones film
+# with the system's camera API; nokhwa's iOS backend doesn't build there.
+nokhwa = { workspace = true, optional = true }
+zune-core = { workspace = true, optional = true }
+zune-jpeg = { workspace = true, optional = true }
 # Windows needs a prebuilt MapLibre archive with the same static MSVC runtime as libwebrtc.
 maplibre-native-ffi = { version = "=0.202610.3", optional = true }
 

@@ -788,7 +788,14 @@ impl<'a, 'c> Live<'a, 'c> {
         match done {
             Work::Connected(service, result) => {
                 self.connecting.remove(&service);
-                let Ok(link) = result else { return };
+                let link = match result {
+                    Ok(link) => link,
+                    // Whoever publishes there stays unseen until the members change again.
+                    Err(error) => {
+                        tracing::warn!(%service, %error, "call: couldn't reach a call service others publish on");
+                        return;
+                    }
+                };
                 let wanted = rtc::subscriptions(&self.members, &self.cx.own).contains(&service);
                 if !wanted || session.links.contains_key(&service) {
                     tokio::spawn(link.close());

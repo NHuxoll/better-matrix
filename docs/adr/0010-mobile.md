@@ -23,7 +23,8 @@ Date: 2026-11-16
   pickers, the camera roll, audio, video, notifications, the keychain and secure browser
   sessions. Native folders are generated (`expo prebuild`) and not committed; native settings go
   in `app.json` and config plugins.
-- **Navigation:** the platform's tab bar holds Home and Direct messages. Each tab is a folder
+- **Navigation:** the platform's tab bar holds Home, Direct messages and Rooms (every room the
+  account is in, latest first, as Direct messages lists direct chats). Each tab is a folder
   with its own native stack (`ui/shell/TabStack`) for its header; everything opened from a tab
   (rooms, sheets, modals) is declared on the root stack and covers the tabs.
   - _Adding an account:_ sign-in opens a full-screen page with an X at the top left to cancel
@@ -36,9 +37,11 @@ Date: 2026-11-16
     another account has something new. Home's title is the scope with a chevron, opening the
     **space picker** (the desktop's rail). There is no notification list: the system shows
     notifications, and the header has no bell.
-  - _Overview:_ Home and each space show a greeting or a space summary above the room list.
-    Home offers New chat and Saved messages. Unread rooms and recent conversations sit above
-    the room sections and use the same scope and recency rules as the desktop.
+  - _Overview:_ unlike the desktop, Home and spaces show no greeting, space summary or
+    caught-up card: on a phone they took the height the rooms need. New chat is the create
+    button, Saved messages is in the account menu. An Unread section, shown only while
+    something is unread, and Recent sit above the room sections and use the same scope and
+    recency rules as the desktop.
   - _Status message:_ the account menu opens an editor with the calendar button at the end
     of its text field. Presets and native date/time pickers set the same optional expiry the
     desktop passes to the engine. The per-account engine task handles the deadline while
@@ -70,7 +73,11 @@ Date: 2026-11-16
   - Header buttons and menus elsewhere are `Stack.Toolbar` items; Android needs their icons as
     images, so the Material Symbol is drawn to one (`ui/shell/toolbarIcon`). Room lists are as
     compact as the desktop's sidebar (`#` for rooms, a small avatar for direct chats); the DMs
-    tab adds the latest message. Every avatar is the desktop's rounded square. Dragging rooms
+    and Rooms tabs, Unread and Recent add the latest message once it is known (no empty line
+    while it isn't). Rooms keep `#` there too, whatever picture they have. In a conversation, a
+    phone puts the read indicator on a line under the read message, at the end of its reactions'
+    line when it has some (they keep to that line and scroll under it); only a tablet keeps the
+    readers' column beside every message, which on a phone pulled every bubble in from the edge. Every avatar is the desktop's rounded square. Dragging rooms
     between sections becomes the room's long-press sheet, which edits the same `SidebarLayout`.
   - _Administration_ (ADR 0008): room info offers Settings when `can_change_settings`; a long
     press on a space in the space picker opens its sheet (settings, Manage rooms, Leave space).
@@ -533,11 +540,19 @@ Date: 2026-11-16
     UniFFI foreign trait the JavaScript side forwards to the module): the engine starts, stops
     and switches it as it would `nokhwa` (a platform camera, ADR 0009), and the camera's frames
     go to the engine natively (Android: libwebrtc's own Camera2 capturer, I420 over JNI; iOS:
-    AVFoundation NV12 over `bm_camera_frame_nv12`), rotated upright in Rust. Cameras are named
+    AVFoundation NV12 over `bm_camera_frame_nv12`), rotated upright in Rust. On iOS upright is
+    the camera's rotation coordinator's angle for level video, which differs between cameras
+    and follows the phone as it turns; the capture connection is asked for that turn and the
+    rest is passed on. Cameras are named
     `front`, `back`, … and the stage's switch button picks the next.
   - _Audio route:_ communication mode while a call runs (`AudioManager` on Android, the
-    `voiceChat` session on iOS), the earpiece for voice calls and the loudspeaker for video
-    calls, switchable on the stage. The store's call sets it (`installCallAudio`, from `boot`),
+    `voiceChat` session on iOS). A call starts on a connected headset, else the earpiece for
+    voice and the loudspeaker for video. The module lists the routes (earpiece, loudspeaker,
+    each headset; on Android every device the platform offers for calls, a hearing aid too, and
+    before 12 the earpiece, or a wired headset in its place, and the loudspeaker; on iOS headphones without a microphone take the earpiece's
+    place, as iOS won't play there while they are in, and stay listed under the loudspeaker) and reports changes; the stage's audio
+    button switches between two and asks in the platform's chooser once a headset makes more
+    (`ui/call/audioRoutes`), as the phone's own call screen does. The store's call sets it (`installCallAudio`, from `boot`),
     not a view, so a call answered on CallKit with no screen up gets it too.
     Without the module (Expo Go, tests) calls still work as voice: the stage shows faces and hides
     the camera and speaker controls.

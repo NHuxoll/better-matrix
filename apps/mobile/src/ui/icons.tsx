@@ -74,6 +74,8 @@ export const icons = {
   poll: { ios: 'chart.bar', android: 'bar_chart' },
   verified: { ios: 'checkmark.seal', android: 'verified' },
   speaker: { ios: 'speaker.wave.2', android: 'volume_up' },
+  headphones: { ios: 'headphones', android: 'headphones' },
+  earpiece: { ios: 'iphone', android: 'smartphone' },
   flipCamera: { ios: 'arrow.triangle.2.circlepath.camera', android: 'cameraswitch' },
   package: { ios: 'shippingbox', android: 'inventory_2' },
   play: { ios: 'play.fill', android: 'play_arrow' },

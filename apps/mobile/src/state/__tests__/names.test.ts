@@ -1,5 +1,12 @@
 import { roomSummary } from '../../test/fixtures';
-import { customNameFormat, type NameFormat, mentionName, personName, roomName } from '../names';
+import {
+  callTitle,
+  customNameFormat,
+  type NameFormat,
+  mentionName,
+  personName,
+  roomName,
+} from '../names';
 
 const AS_SET: NameFormat = { kind: 'as_set' };
 
@@ -116,6 +123,21 @@ describe('roomName', () => {
   it('should leave an explicitly named direct chat alone', () => {
     const room = roomSummary('!dm:x', 'Design, Support', 'Direct');
     expect(roomName(room, COMMA_SWAP)).toBe('Design, Support');
+  });
+});
+
+describe('callTitle', () => {
+  it('should title a call with its room name', () => {
+    expect(callTitle(roomSummary('!r:x', 'Design'), '!r:x', AS_SET)).toBe('Design');
+  });
+
+  it('should title a call in an unnamed direct chat with the other person', () => {
+    const room = { ...roomSummary('!dm:x', '', 'Direct'), dm_users: ['@grace:x'] };
+    expect(callTitle(room, '!dm:x', AS_SET)).toBe('@grace:x');
+  });
+
+  it('should title a call in a room not yet known with its ID', () => {
+    expect(callTitle(undefined, '!r:x', AS_SET)).toBe('!r:x');
   });
 });
 

@@ -4,7 +4,8 @@
 
 import { useSyncExternalStore } from 'react';
 
-import { CallMedia } from '../../modules/call-media';
+import type { EventSubscription } from 'expo';
+import { type AudioRoute, CallMedia } from '../../modules/call-media';
 import type { Store } from '../state/store';
 
 /** What the user allowed for a call. */
@@ -74,15 +75,67 @@ export function canShowVideo(): boolean {
 
 // ----- the audio route -----------------------------------------------------------------------
 
-let speaker = false;
+/** The routes there are and the one playing, as last read from the phone. */
+export interface AudioRoutes {
+  routes: AudioRoute[];
+  current: string | null;
+}
+
+let audio: AudioRoutes = { routes: [], current: null };
 
 const listeners = new Set<() => void>();
 
-/** Starts (or ends) the phone's call audio; a video call starts on the loudspeaker. */
+let watching: EventSubscription | null = null;
+
+/**
+ * The route a call starts on, or `null` to leave the system's: a headset when one is there, else
+ * the loudspeaker for video and the earpiece for voice.
+ */
+export function startRoute(routes: readonly AudioRoute[], video: boolean): string | null {
+  if (routes.some((route) => route.kind === 'headset')) return null;
+
+  return video ? 'speaker' : 'phone';
+}
+
+/** Whether two readings of the routes are the same, so the stage needn't hear of it. */
+export function sameRoutes(a: AudioRoutes, b: AudioRoutes): boolean {
+  return (
+    a.current === b.current &&
+    a.routes.length === b.routes.length &&
+    a.routes.every((route, index) => {
+      const other = b.routes[index];
+
+      return other?.id === route.id && other.kind === route.kind && other.name === route.name;
+    })
+  );
+}
+
+/** Reads the routes again and tells the stage's button when they changed. */
+function refreshRoutes(): void {
+  const now = { routes: CallMedia?.audioRoutes() ?? [], current: CallMedia?.audioRoute() ?? null };
+
+  if (sameRoutes(audio, now)) return;
+  audio = now;
+
+  for (const listener of listeners) listener();
+}
+
+/**
+ * Starts (or ends) the phone's call audio: on a headset when one is there, else the loudspeaker
+ * for a video call and the earpiece for a voice call.
+ */
 export function setCallAudio(active: boolean, video: boolean): void {
   CallMedia?.setAudioActive(active);
+  watching?.remove();
+  watching = null;
 
-  if (active) setSpeaker(video);
+  if (!active || !CallMedia) return;
+
+  watching = CallMedia.addListener('onAudioRoute', refreshRoutes);
+  const start = startRoute(CallMedia.audioRoutes(), video);
+
+  if (start !== null) CallMedia.setAudioRoute(start);
+  refreshRoutes();
 }
 
 /**
@@ -110,27 +163,29 @@ export function installCallAudio(
   return store.subscribe(follow);
 }
 
-/** Plays the call on the loudspeaker (`true`) or the earpiece. */
-export function setSpeaker(on: boolean): void {
-  speaker = on;
-  CallMedia?.setSpeaker(on);
-
-  for (const listener of listeners) listener();
+/** Plays the call on the route `id`. */
+export function setAudioRoute(id: string): void {
+  CallMedia?.setAudioRoute(id);
+  refreshRoutes();
 }
 
-/** Whether the call plays on the loudspeaker. */
-export function useSpeaker(): boolean {
-  return useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
+/** One function for every render: React subscribes again whenever it is a new one. */
+function subscribeRoutes(listener: () => void): () => void {
+  listeners.add(listener);
+  // Read now: the button can show before the call's audio starts (a screen opened early).
+  refreshRoutes();
 
-      return () => listeners.delete(listener);
-    },
-    () => speaker,
-  );
+  return () => listeners.delete(listener);
 }
 
-/** Whether the phone can choose between earpiece and loudspeaker. */
+const routesNow = () => audio;
+
+/** The routes there are and the one playing, kept current while a call runs. */
+export function useAudioRoutes(): AudioRoutes {
+  return useSyncExternalStore(subscribeRoutes, routesNow);
+}
+
+/** Whether the phone can choose where the call plays. */
 export function canRouteAudio(): boolean {
   return CallMedia !== null;
 }

@@ -173,6 +173,9 @@ end a session at any time, hard or softly.
 - The file fallback is weaker than a keychain: anything running as the user can read it.
 - `CLIENT_URI` is a placeholder; set the real site before release, since servers show it.
 - Each browser sign-in registers a new client, as the loopback port changes.
+- Each platform names itself ("Better Matrix Desktop", "Better Matrix iOS", "Better Matrix
+  Android"): the OAuth client's name and, for password sign-ins and registration, the new
+  device's name. The server's session list and other devices tell the apps apart.
 - `resume` applies only when the sign-in is for that account: the same homeserver, and on a
   password sign-in the same user. Otherwise the sign-in gets a new store, and the suspended
   one stays as it was. Changing server clears `resume`.

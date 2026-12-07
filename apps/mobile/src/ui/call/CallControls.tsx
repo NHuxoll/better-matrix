@@ -1,23 +1,25 @@
 // The call's round controls (the desktop's `ui::call::controls`): microphone, camera (and
-// switching it), speaker, chat, hang up on the full stage; the compact stage over the chat keeps
+// switching it), where the call plays (`audioRoutes`), chat, hang up on the full stage; the compact stage over the chat keeps
 // the microphone, camera and hang up small, and leads back to the full stage.
 
 import type { CallInfo } from '@better-matrix/matrix-native/types';
 import { useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, View } from 'react-native';
 
 import {
   canRouteAudio,
   canShowVideo,
   cameraNames,
-  setSpeaker,
-  useSpeaker,
+  setAudioRoute,
+  useAudioRoutes,
 } from '../../engine/callMedia';
 import { t } from '../../i18n';
 import { hangUp, switchCamera, toggleCamera, toggleMicrophone } from '../../state/actions/calls';
 import { useAppStore } from '../../state/react';
 import { Icon, type IconName } from '../icons';
+import { choose } from '../chooser';
 import { usePalette } from '../theme';
+import { routeIcon, routeLabel, tapRoute } from './audioRoutes';
 import { controls } from './stage';
 
 /** The size of a round control on the full stage, and on the compact one. */
@@ -40,7 +42,25 @@ export function CallControls({
 }) {
   const store = useAppStore();
   const palette = usePalette();
-  const speaker = useSpeaker();
+  const audio = useAudioRoutes();
+  const route = audio.routes.find((r) => r.id === audio.current);
+  const ios = Platform.OS === 'ios';
+
+  const pickRoute = () => {
+    const next = tapRoute(audio.routes, audio.current);
+
+    if (next !== null) setAudioRoute(next);
+    else
+      choose(
+        t('mobile.calls.audio_route'),
+        audio.routes.map((r) => ({
+          label: routeLabel(r, ios),
+          onPress: () => setAudioRoute(r.id),
+        })),
+        t('actions.more'),
+      );
+  };
+
   const { microphone, camera } = controls(info, canShowVideo());
   const [cameras] = useState(cameraNames);
   const size = compact ? SMALL : CONTROL;
@@ -75,14 +95,14 @@ export function CallControls({
           onPress={() => void switchCamera(store)}
         />
       ) : null}
-      {!compact && canRouteAudio() ? (
+      {!compact && canRouteAudio() && audio.routes.length > 1 ? (
         <Control
-          testID="call-speaker"
-          icon="speaker"
-          label={speaker ? t('mobile.calls.speaker_off') : t('mobile.calls.speaker_on')}
-          on={!speaker}
+          testID="call-audio-route"
+          icon={routeIcon(route)}
+          label={`${t('mobile.calls.audio_route')} ${route ? routeLabel(route, ios) : ''}`.trim()}
+          on={route?.kind !== 'speaker'}
           size={size}
-          onPress={() => setSpeaker(!speaker)}
+          onPress={pickRoute}
         />
       ) : null}
       {onChat ? (

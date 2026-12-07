@@ -14,9 +14,26 @@ class CallMediaModule : Module() {
 
   private val camera by lazy { CallCamera(context) }
   private val audio by lazy { CallAudio(context) }
+  private var stopWatching: (() -> Unit)? = null
+
+  private fun stopObserving() {
+    stopWatching?.invoke()
+    stopWatching = null
+  }
 
   override fun definition() = ModuleDefinition {
     Name("CallMedia")
+
+    // A headset connecting or going, or the route chosen: the stage's audio button follows.
+    Events("onAudioRoute")
+
+    OnStartObserving {
+      stopWatching = audio.watch { sendEvent("onAudioRoute", emptyMap<String, Any?>()) }
+    }
+
+    OnStopObserving {
+      stopObserving()
+    }
 
     OnCreate {
       appContext.reactContext?.applicationContext?.let { CallMediaNative.initialize(it) }
@@ -24,6 +41,7 @@ class CallMediaModule : Module() {
 
     OnDestroy {
       camera.stop()
+      stopObserving()
     }
 
     Function("prepare") {
@@ -46,8 +64,16 @@ class CallMediaModule : Module() {
       audio.setActive(active)
     }
 
-    Function("setSpeaker") { on: Boolean ->
-      audio.setSpeaker(on)
+    Function("audioRoutes") {
+      audio.routes()
+    }
+
+    Function("audioRoute") {
+      audio.current()
+    }
+
+    Function("setAudioRoute") { id: String ->
+      audio.choose(id)
     }
 
     View(CallVideoView::class) {

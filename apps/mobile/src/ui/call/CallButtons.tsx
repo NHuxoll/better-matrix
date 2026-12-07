@@ -9,22 +9,14 @@
 import type { AccountId } from '@better-matrix/matrix-native/types';
 import { useRouter } from 'expo-router';
 import { useMemo } from 'react';
-import {
-  ActionSheetIOS,
-  Alert,
-  type AlertButton,
-  Platform,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { t } from '../../i18n';
 import { startCall } from '../../state/actions/calls';
 import { shallow, useAppStore, useStore } from '../../state/react';
 import { room as roomOf, roomMeetings } from '../../state/selectors';
 import { type VideoOption, videoOptions } from '../../state/widgets';
+import { choose } from '../chooser';
 import { openWidget } from '../widgets/launch';
 import { font } from '../../theme/palette';
 import { IconButton } from '../components';
@@ -32,9 +24,6 @@ import { Icon, type IconName } from '../icons';
 import { usePalette } from '../theme';
 import { headerCall } from './stage';
 import { useOpenStage } from './useOpenStage';
-
-/** The most choices Android's alert holds. */
-const ALERT_CHOICES = 3;
 
 /** What a video option says in the chooser. */
 function optionLabel(option: VideoOption): string {
@@ -46,6 +35,21 @@ function optionLabel(option: VideoOption): string {
     case 'start':
       return t('mobile.widgets.start_meeting');
   }
+}
+
+/**
+ * Whether the room's header has call buttons at all. The header gets no right item without them:
+ * iOS draws an empty glass button around an item that renders nothing.
+ */
+export function useHasCallButtons(account: AccountId, roomId: string): boolean {
+  return useStore((s) => {
+    const room = roomOf(s, account, roomId);
+
+    return (
+      headerCall(room, s.call.current, account).kind !== 'none' ||
+      videoOptions(room, roomMeetings(s, account, roomId)).length > 0
+    );
+  });
 }
 
 export function CallButtons({ account, roomId }: { account: AccountId; roomId: string }) {
@@ -81,38 +85,12 @@ export function CallButtons({ account, roomId }: { account: AccountId; roomId: s
     }
   };
 
-  const choose = (from = 0) => {
-    if (Platform.OS === 'ios') {
-      const labels = [...options.map(optionLabel), t('common.cancel')];
-
-      ActionSheetIOS.showActionSheetWithOptions(
-        { options: labels, cancelButtonIndex: options.length },
-        (index) => {
-          const option = options[index];
-
-          if (option) run(option);
-        },
-      );
-
-      return;
-    }
-
-    const hasMore = options.length - from > ALERT_CHOICES;
-    const end = from + (hasMore ? ALERT_CHOICES - 1 : ALERT_CHOICES);
-
-    const buttons: AlertButton[] = options.slice(from, end).map((option) => ({
-      text: optionLabel(option),
-      onPress: () => run(option),
-    }));
-
-    if (hasMore)
-      buttons.push({
-        text: t('mobile.widgets.more_meetings'),
-        onPress: () => choose(end),
-      });
-
-    Alert.alert(t('call.start_video'), undefined, buttons, { cancelable: true });
-  };
+  const chooseVideo = () =>
+    choose(
+      t('call.start_video'),
+      options.map((option) => ({ label: optionLabel(option), onPress: () => run(option) })),
+      t('mobile.widgets.more_meetings'),
+    );
 
   const [first] = options;
 
@@ -125,7 +103,7 @@ export function CallButtons({ account, roomId }: { account: AccountId; roomId: s
         hint={options.length > 1 ? t('mobile.widgets.video_more') : undefined}
         color={palette.textMuted}
         onPress={() => run(first)}
-        onLongPress={options.length > 1 ? () => choose() : undefined}
+        onLongPress={options.length > 1 ? chooseVideo : undefined}
       />
     );
 

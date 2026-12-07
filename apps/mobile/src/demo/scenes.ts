@@ -173,7 +173,7 @@ function hobbyVerified(): EngineEvent[] {
 }
 
 export const scenes = {
-  home: { about: 'Home: Overview, recent conversations, unread rooms and sections' },
+  home: { about: 'Home: unread rooms, recent conversations and sections' },
   'search-ranked': {
     about: 'Search: usage favors design and Kai; try g for rooms or a for people',
     events: [
@@ -189,7 +189,8 @@ export const scenes = {
   'home-light': { about: 'Home in the light appearance', settings: { appearance: 'light' } },
   'home-dark': { about: 'Home in the dark appearance', settings: { appearance: 'dark' } },
   space: { about: 'A space in scope', setup: general },
-  dms: { about: 'The direct messages tab', routes: ['/dms'] },
+  dms: { about: 'The direct messages tab', routes: [routes.dms()] },
+  rooms: { about: 'The rooms tab: every room the account is in', routes: [routes.rooms()] },
   'account-menu': {
     about: 'The account menu, from the avatar in the header',
     routes: [routes.accountMenu()],

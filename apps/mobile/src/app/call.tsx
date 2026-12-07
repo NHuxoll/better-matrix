@@ -17,6 +17,7 @@ import { setCallLayout, showCallChat, toggleCallSelf } from '../state/actions/ca
 import type { CallLayout } from '../state/callLayout';
 import type { CallView } from '../state/callView';
 import { useAppStore, useStore } from '../state/react';
+import { callTitle } from '../state/names';
 import { room as roomOf } from '../state/selectors';
 import { font } from '../theme/palette';
 import { CallControls } from '../ui/call/CallControls';
@@ -45,7 +46,8 @@ function Stage({ info }: { info: CallInfo }) {
   const router = useRouter();
   const palette = usePalette();
   const view = useStore((s) => s.call.view);
-  const roomName = useStore((s) => roomOf(s, info.account, info.room_id)?.name ?? '');
+  const room = useStore((s) => roomOf(s, info.account, info.room_id));
+  const title = useStore((s) => callTitle(room, info.room_id, s.settings.nameFormat));
   const heard = useCallAudio();
   const { planned, size, onLayout, preview } = useCallPlan(info, view, heard.speaker, false);
   const status = stageStatus(info);
@@ -60,7 +62,7 @@ function Stage({ info }: { info: CallInfo }) {
       <Stack.Screen
         options={{
           headerShown: true,
-          title: roomName,
+          title,
           headerTintColor: palette.text,
           headerStyle: { backgroundColor: palette.bg },
           headerShadowVisible: false,

@@ -1,8 +1,9 @@
 // Home: the desktop's sidebar as Slack's mobile app lays it out. The header holds the account's
 // picture (the account menu) and the scope as title (Home or a space, opening the space picker),
 // with the search under it; what it finds takes the list's place while something is typed.
-// Under the banners: the conversations wanting attention, then the scope's sections, in rows as
-// compact as the desktop's. Android's floating button opens the create menu.
+// Under the banners (no greeting or space card: the phone keeps its height for rooms): Unread
+// while something is, Recent, then the scope's sections, in rows as compact as the desktop's.
+// Android's floating button opens the create menu.
 
 import type { Invitation, RoomSummary } from '@better-matrix/matrix-native/types';
 import { router } from 'expo-router';
@@ -39,7 +40,6 @@ import { CallBar } from '../../../ui/call/CallBar';
 import { EmptyState, Touchable } from '../../../ui/components';
 import { Icon } from '../../../ui/icons';
 import { CreateFab } from '../../../ui/shell/CreateFab';
-import { HomeOverview } from '../../../ui/shell/HomeOverview';
 import { InvitationRow } from '../../../ui/shell/InvitationRow';
 import { ScopeTitle } from '../../../ui/shell/ScopeTitle';
 import { RoomRow } from '../../../ui/shell/RoomRow';
@@ -194,10 +194,6 @@ export default function HomeScreen() {
       <EndedSessions />
       <SecurityBanner />
       <CallBar />
-      <HomeOverview
-        account={account}
-        caughtUp={account.roomsLoaded && !list.some((section) => section.id === UNREAD)}
-      />
       {notes ? (
         <RoomRow account={id} room={notes} last={lastMessage(account, notes.room_id)} now={now} />
       ) : null}

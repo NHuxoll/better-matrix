@@ -25,7 +25,7 @@ use crate::model::{
 };
 use crate::session::{Sessions, StoredAccount, StoredAuth, StoredSecrets, new_passphrase};
 use crate::store::StoreLayout;
-use crate::{DEVICE_DISPLAY_NAME, Error, convert};
+use crate::{Error, convert};
 
 /// How long a browser sign-in may take before the engine gives up waiting.
 const BROWSER_LOGIN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -58,7 +58,9 @@ impl std::fmt::Debug for LoginRequest {
 /// How this app describes itself to OAuth servers when it registers.
 #[derive(Clone, Debug)]
 pub struct ClientIdentity {
-    /// The app's name, shown on the consent screen.
+    /// The app's name, shown on the consent screen and, as each new device's name, to other
+    /// devices and in the server's session list. Each platform names itself
+    /// ("Better Matrix Desktop", "Better Matrix iOS"), so its sessions don't pass for another's.
     pub name: String,
     /// The app's public `https` home page; servers show it and may require it.
     pub uri: Url,
@@ -550,13 +552,14 @@ impl Account {
         }
     }
 
-    /// Signs in with a password and saves the session.
+    /// Signs in with a password and saves the session; a new device is named `device_name`.
     pub(crate) async fn login_password(
         layout: &StoreLayout,
         sessions: &Sessions,
         holder: Holder,
         request: &LoginRequest,
         strict: bool,
+        device_name: &str,
     ) -> Result<Self, Error> {
         let resume = request.resume.as_ref();
         let (store_dir, passphrase, device) =
@@ -570,7 +573,7 @@ impl Account {
         let mut login = client.matrix_auth().login_username(&request.username, &request.password);
         login = match &device {
             Some(device) => login.device_id(device.as_str()),
-            None => login.initial_device_display_name(DEVICE_DISPLAY_NAME),
+            None => login.initial_device_display_name(device_name),
         };
         login.await?;
         let (client, crypto) = match expected {

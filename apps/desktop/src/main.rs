@@ -1120,7 +1120,7 @@ fn run_app() {
         Ok(uri) => EngineConfig {
             data_dir: dirs.data().to_path_buf(),
             secrets: platform::system_secrets(dirs.data()),
-            identity: ClientIdentity { name: "Better Matrix".into(), uri },
+            identity: ClientIdentity { name: "Better Matrix Desktop".into(), uri },
             oauth_redirect: matrix_core::OAuthRedirect::Loopback,
             // One instance at a time, and no push opens a store without it.
             stores: matrix_core::StoreSharing::Alone,

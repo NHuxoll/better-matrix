@@ -27,9 +27,11 @@ import {
   type SignInStep,
 } from '../state/actions/accounts';
 import { QrLoginFlow, signInWithQr } from '../state/actions/qrLogin';
+import { routes } from '../routes';
 import { shallow, useAppStore, useStore } from '../state/react';
 import { font } from '../theme/palette';
 import { authBrowser, openInBrowser } from '../ui/accounts/browser';
+import { signInExit } from '../ui/accounts/signInExit';
 import { Logo } from '../ui/accounts/Logo';
 import { Button, IconButton, ListRow, ListSection, TextField } from '../ui/components';
 import { Icon } from '../ui/icons';
@@ -114,13 +116,16 @@ export default function SignInScreen() {
     qr?.snapshot ?? noView,
   );
 
-  // Signed in, the command finished (for QR, not just its last step: leaving cancels it): the
-  // first account opens Home by itself (the root guards on accounts); an added one closes this
-  // page.
+  // Signed in, the command finished (for QR, not just its last step: leaving cancels it): an added
+  // account closes this page; the first replaces it with Home, which the root's guard on accounts
+  // only makes reachable (`signInExit`).
   const done = step.type === 'done' || qrView?.type === 'done';
   useEffect(() => {
-    if (done && router.canGoBack()) router.back();
-  }, [done]);
+    const exit = signInExit({ done, canGoBack: router.canGoBack(), signedIn: adding });
+
+    if (exit === 'back') router.back();
+    else if (exit === 'home') router.replace(routes.home());
+  }, [done, adding]);
 
   const close = () => {
     flow.cancelPending();
