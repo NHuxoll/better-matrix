@@ -1004,6 +1004,17 @@ impl ThemeEditor {
         self.set_by_hand(mode, role);
         if MAIN.contains(&role) {
             self.remake(mode);
+        } else if let Some(mut colors) = self.colors(mode) {
+            // A sidebar colour under Advanced (its text, the selection) moves the text on it.
+            self.settle(mode, &mut colors);
+            let fields = if mode.dark() { &mut self.dark } else { &mut self.light };
+            for role in [Role::SidebarTextMuted, Role::SidebarSelectedText] {
+                if let Some(field) = fields.get_mut(role.index())
+                    && parse_color(&field.text) != Some(colors[role])
+                {
+                    field.replace_text(format_color(colors[role]));
+                }
+            }
         }
     }
 
@@ -1049,7 +1060,10 @@ impl ThemeEditor {
             c[Role::SidebarTextMuted] = mix(c[Role::Sidebar], c[Role::SidebarText], 0.6);
         }
         if !self.hand_set.contains(&(mode, Role::SidebarSelectedText)) {
-            c[Role::SidebarSelectedText] = readable(c[Role::SidebarSelected], c[Role::SidebarText]);
+            // A translucent selection is seen over the sidebar.
+            let fill = c[Role::SidebarSelected];
+            let seen = mix(c[Role::Sidebar], fill.alpha(1.0), fill.a);
+            c[Role::SidebarSelectedText] = readable(seen, c[Role::SidebarText]);
         }
     }
 

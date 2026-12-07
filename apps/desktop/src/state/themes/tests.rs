@@ -450,3 +450,21 @@ fn css_naming_the_selected_rooms_text_should_keep_it() {
     editor.apply_css(&default_colors(false), &default_colors(true));
     assert_eq!(editor.light[Role::SidebarSelectedText.index()].text, "#ff0000");
 }
+
+#[test]
+fn typing_a_selection_fill_should_give_the_selected_room_text_that_reads_on_it() {
+    let mut editor = ThemeEditor::new("Ember", ThemeId::default(), &default_colors(false), &default_colors(true));
+    editor.light[Role::SidebarSelected.index()] = rune::TextEdit::new("#000000");
+    editor.typed(Role::SidebarSelected);
+    let colors = editor.colors(EditMode::Light).unwrap_or_else(|| default_colors(false));
+    assert!(colors[Role::SidebarSelectedText].to_oklab()[0] > 0.8);
+}
+
+#[test]
+fn a_translucent_selection_should_be_read_over_the_sidebar() {
+    let mut editor = ThemeEditor::new("Ember", ThemeId::default(), &default_colors(false), &default_colors(true));
+    editor.css = rune::TextEdit::new("--sidebar: #ffffff; --sidebar-foreground: #000000; --sidebar-accent: #0000000d;");
+    editor.apply_css(&default_colors(false), &default_colors(true));
+    let colors = editor.colors(EditMode::Light).unwrap_or_else(|| default_colors(false));
+    assert!(colors[Role::SidebarSelectedText].to_oklab()[0] < 0.3);
+}
