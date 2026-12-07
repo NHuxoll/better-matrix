@@ -279,7 +279,7 @@ impl Colors {
 /// user made dark under a light theme's dark text.
 fn readable(fill: Color, text: Color) -> Color {
     let lightness = |color: Color| color.to_oklab()[0];
-    if (lightness(fill) - lightness(text)).abs() >= 0.5 {
+    if (lightness(fill) - lightness(text)).abs() >= 0.45 {
         text
     } else if lightness(fill) > 0.58 {
         oklch(0.2, 0.0, 0.0)
@@ -1027,7 +1027,12 @@ impl ThemeEditor {
             .filter(|role| self.hand_set.contains(&(mode, *role)))
             .filter_map(|role| Some((role.token().to_owned(), self.color(mode, role)?)))
             .collect();
-        let (made, _) = Colors::from_main(&base, background, text, accent, sidebar).with_tokens(&own, mode.dark());
+        let made = Colors::from_main(&base, background, text, accent, sidebar);
+        let (mut made, _) = made.with_tokens(&own, made.dark());
+        // Room names stay made on the sidebar, even when the page's muted text was set by hand.
+        if !self.hand_set.contains(&(mode, Role::SidebarTextMuted)) {
+            made[Role::SidebarTextMuted] = mix(made[Role::Sidebar], made[Role::SidebarText], 0.6);
+        }
         let fields = if mode.dark() { &mut self.dark } else { &mut self.light };
         for role in Role::ALL {
             if self.hand_set.contains(&(mode, role)) || MAIN.contains(&role) {
@@ -1088,16 +1093,22 @@ impl ThemeEditor {
             }
             let named = |role: Role| own.iter().any(|(token, _)| Role::from_token(token) == Some(role));
             let fields = if mode.dark() { &mut self.dark } else { &mut self.light };
+            let mut refilled = Vec::new();
             for role in Role::ALL {
                 let Some(field) = fields.get_mut(role.index()) else { continue };
                 let reads = parse_color(&field.text);
-                if kept.contains(&role) && !named(role) && reads.is_some() {
-                    continue;
+                if kept.contains(&role) && !named(role) {
+                    if reads.is_some() {
+                        continue;
+                    }
+                    // Set by hand but not a colour: refilled, it's the base's again, not the user's.
+                    refilled.push(role);
                 }
                 if reads != Some(colors[role]) {
                     field.replace_text(format_color(colors[role]));
                 }
             }
+            self.hand_set.retain(|(m, role)| *m != mode || !refilled.contains(role));
             if MAIN.iter().any(|role| named(*role)) {
                 self.remake(mode);
             }

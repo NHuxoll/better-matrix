@@ -399,3 +399,25 @@ fn colors_following_one_set_by_hand_should_follow_it_when_the_rest_is_made_again
     editor.apply_css(&default_colors(false), &default_colors(true));
     assert_eq!(editor.light[Role::SidebarDivider.index()].text, "#ff0000");
 }
+
+#[test]
+fn muted_sidebar_text_should_stay_made_on_the_sidebar_when_muted_text_was_set_by_hand() {
+    let mut editor = ThemeEditor::new("Ember", ThemeId::default(), &default_colors(false), &default_colors(true));
+    editor.light[Role::TextMuted.index()] = rune::TextEdit::new("#7a7a7a");
+    editor.typed(Role::TextMuted);
+    editor.light[Role::Sidebar.index()] = rune::TextEdit::new("#3b6fd4");
+    editor.typed(Role::Sidebar);
+    let colors = editor.colors(EditMode::Light).unwrap_or_else(|| default_colors(false));
+    let gap = (colors[Role::SidebarTextMuted].to_oklab()[0] - colors[Role::Sidebar].to_oklab()[0]).abs();
+    assert!(gap >= 0.2, "{gap}");
+}
+
+#[test]
+fn a_field_set_by_hand_and_refilled_should_no_longer_count_as_set_by_hand() {
+    let mut editor = ThemeEditor::new("Ember", ThemeId::default(), &default_colors(false), &default_colors(true));
+    editor.light[Role::Surface.index()] = rune::TextEdit::new("#12");
+    editor.typed(Role::Surface);
+    editor.css = rune::TextEdit::new("--primary: #00aa00;");
+    editor.apply_css(&default_colors(false), &default_colors(true));
+    assert!(!editor.hand_set.contains(&(EditMode::Light, Role::Surface)));
+}
