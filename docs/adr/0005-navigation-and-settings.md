@@ -427,7 +427,7 @@ Date: 2026-11-22
     that don't read), and a main colour it names makes the rest as typing it would. Sidebar text that wouldn't
     read on the sidebar (a black sidebar under dark text) turns near white or near black, and
     muted sidebar text (room names) is made on the sidebar, not the page. In the editor both,
-    and the selected room's text on its fill (a translucent fill as seen over the sidebar), are
+    and the selected room's text on its fill (a translucent fill as seen over the sidebar, blended in sRGB as Rune paints it), are
     made again from the final colours after every change, typed or from CSS, unless set by hand
     themselves. Save
     waits for a name and a colour in every field, and names the mode holding one

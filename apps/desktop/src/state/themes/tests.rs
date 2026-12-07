@@ -468,3 +468,13 @@ fn a_translucent_selection_should_be_read_over_the_sidebar() {
     let colors = editor.colors(EditMode::Light).unwrap_or_else(|| default_colors(false));
     assert!(colors[Role::SidebarSelectedText].to_oklab()[0] < 0.3);
 }
+
+#[test]
+fn a_half_clear_light_selection_on_a_dark_sidebar_should_get_dark_text() {
+    let mut editor = ThemeEditor::new("Ember", ThemeId::default(), &default_colors(false), &default_colors(true));
+    editor.mode = EditMode::Dark;
+    editor.css = rune::TextEdit::new("--sidebar: #000000; --sidebar-foreground: #ffffff; --sidebar-accent: #ffffff93;");
+    editor.apply_css(&default_colors(false), &default_colors(true));
+    let colors = editor.colors(EditMode::Dark).unwrap_or_else(|| default_colors(true));
+    assert!(colors[Role::SidebarSelectedText].to_oklab()[0] < 0.3);
+}
