@@ -7,14 +7,13 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import java.util.concurrent.Executors
 
 /**
  * The phone's audio during a call: communication mode (the platform's echo cancellation and the
  * call volume), and where the call plays: the earpiece, the loudspeaker or a headset. libwebrtc's audio
  * device module plays and records; this only routes.
  */
-class CallAudio(context: Context) {
+class CallAudio(private val context: Context) {
   private val manager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
   private var active = false
 
@@ -36,19 +35,19 @@ class CallAudio(context: Context) {
 
   /**
    * The routes there are now: `id`, `kind` ("phone", "speaker" or "headset") and the headset's
-   * name. Before Android 12 the platform routes headsets itself: only the earpiece and the
-   * loudspeaker are offered.
+   * name. Every device the platform offers for calls is one (a hearing aid too), so the one
+   * playing is always among them. Before Android 12 the platform routes headsets itself: only
+   * the earpiece and the loudspeaker are offered.
    */
   fun routes(): List<Map<String, Any?>> {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
       return listOf(route(PHONE, "phone", null), route(SPEAKER, "speaker", null))
     }
-    return manager.availableCommunicationDevices.mapNotNull { device ->
+    return manager.availableCommunicationDevices.map { device ->
       when (device.type) {
         AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> route(PHONE, "phone", null)
         AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> route(SPEAKER, "speaker", null)
-        in HEADSETS -> route(device.id.toString(), "headset", device.productName.toString())
-        else -> null
+        else -> route(device.id.toString(), "headset", device.productName.toString())
       }
     }.distinctBy { it["id"] }
   }
@@ -95,7 +94,7 @@ class CallAudio(context: Context) {
       return { manager.unregisterAudioDeviceCallback(devices) }
     }
     val chosen = AudioManager.OnCommunicationDeviceChangedListener { changed() }
-    manager.addOnCommunicationDeviceChangedListener(Executors.newSingleThreadExecutor(), chosen)
+    manager.addOnCommunicationDeviceChangedListener(context.mainExecutor, chosen)
     return {
       manager.unregisterAudioDeviceCallback(devices)
       manager.removeOnCommunicationDeviceChangedListener(chosen)
@@ -107,13 +106,5 @@ class CallAudio(context: Context) {
   private companion object {
     const val PHONE = "phone"
     const val SPEAKER = "speaker"
-
-    val HEADSETS = setOf(
-      AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
-      AudioDeviceInfo.TYPE_WIRED_HEADSET,
-      AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
-      AudioDeviceInfo.TYPE_USB_HEADSET,
-      AudioDeviceInfo.TYPE_BLE_HEADSET,
-    )
   }
 }

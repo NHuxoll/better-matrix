@@ -2,17 +2,19 @@ import AVFoundation
 import ExpoModulesCore
 
 /// The phone's camera for calls: AVFoundation's frames (NV12) go to the engine over its C entry
-/// point with the rotation that stands them upright for the portrait app. The connection is asked
-/// to rotate them itself; what it didn't (it may not, and then hands landscape frames) the engine
-/// rotates.
-/// The sensor's frames turned this far clockwise stand upright in portrait, the app's only
-/// orientation.
-private let portraitAngle: CGFloat = 90
-
+/// point with the rotation that stands them upright. Upright is the camera's own rotation
+/// coordinator's angle for level video: it differs between cameras (an iPhone 17 Pro's front camera
+/// needs none in portrait, most need 90°) and follows the phone as it turns. The connection is
+/// asked to rotate the frames itself; what it didn't (it may not, and then hands them unturned) the
+/// engine rotates.
 final class CallCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
   private let session = AVCaptureSession()
   private let queue = DispatchQueue(label: "call-camera")
   private var observer: NSObjectProtocol?
+  private var coordinator: AVCaptureDevice.RotationCoordinator?
+  private var turning: NSKeyValueObservation?
+  /// How far clockwise the sensor's frames turn to stand upright; read and set on `queue`.
+  private var upright: CGFloat = 90
 
   private func devices() -> [(String, AVCaptureDevice)] {
     let found = AVCaptureDevice.DiscoverySession(
@@ -46,9 +48,14 @@ final class CallCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     }
     session.addInput(input)
     session.addOutput(output)
-    if let connection = output.connection(with: .video), connection.isVideoRotationAngleSupported(90) {
-      // Portrait frames: upright for a phone held normally.
-      connection.videoRotationAngle = portraitAngle
+    if let connection = output.connection(with: .video) {
+      let coordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: nil)
+      turn(connection, to: coordinator.videoRotationAngleForHorizonLevelCapture)
+      turning = coordinator.observe(\.videoRotationAngleForHorizonLevelCapture) { [weak self, weak connection] coordinator, _ in
+        let angle = coordinator.videoRotationAngleForHorizonLevelCapture
+        self?.queue.async { if let connection { self?.turn(connection, to: angle) } }
+      }
+      self.coordinator = coordinator
     }
     session.commitConfiguration()
     observer = NotificationCenter.default.addObserver(
@@ -57,9 +64,17 @@ final class CallCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     queue.async { self.session.startRunning() }
   }
 
+  /// Stands the frames upright: the connection turns them when it can, the engine the rest.
+  private func turn(_ connection: AVCaptureConnection, to angle: CGFloat) {
+    upright = angle
+    if connection.isVideoRotationAngleSupported(angle) { connection.videoRotationAngle = angle }
+  }
+
   func stop() {
     if let observer { NotificationCenter.default.removeObserver(observer) }
     observer = nil
+    turning = nil
+    coordinator = nil
     queue.sync {
       session.stopRunning()
       session.beginConfiguration()
@@ -75,7 +90,7 @@ final class CallCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     defer { CVPixelBufferUnlockBaseAddress(pixels, .readOnly) }
     guard let y = CVPixelBufferGetBaseAddressOfPlane(pixels, 0), let uv = CVPixelBufferGetBaseAddressOfPlane(pixels, 1) else { return }
     // What the connection left to turn, clockwise.
-    let left = (Int((portraitAngle - connection.videoRotationAngle).rounded()) % 360 + 360) % 360
+    let left = (Int((upright - connection.videoRotationAngle).rounded()) % 360 + 360) % 360
     _ = bm_camera_frame_nv12(
       UInt32(CVPixelBufferGetWidth(pixels)), UInt32(CVPixelBufferGetHeight(pixels)), UInt32(left),
       y.assumingMemoryBound(to: UInt8.self), UInt32(CVPixelBufferGetBytesPerRowOfPlane(pixels, 0)),

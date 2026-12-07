@@ -135,6 +135,18 @@ export function roomName(room: RoomSummary, format: NameFormat): string {
   return room.name_from_member ? personName(room.name, format) : room.name;
 }
 
+/**
+ * What a call's stage is titled: the room's name, else (a direct chat with none) the other
+ * person's ID, else the room's, so the title is never blank.
+ */
+export function callTitle(
+  room: RoomSummary | undefined,
+  roomId: string,
+  format: NameFormat,
+): string {
+  return (room && roomName(room, format).trim()) || room?.dm_users[0] || roomId;
+}
+
 /** Keep a mention's leading @ with the displayed name. */
 export function mentionName(label: string, userId: string, format: NameFormat): string {
   if (label === userId || label === `@${userId}`) return label;

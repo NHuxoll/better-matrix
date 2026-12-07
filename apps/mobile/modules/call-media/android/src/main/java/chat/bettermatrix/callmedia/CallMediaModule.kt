@@ -16,6 +16,11 @@ class CallMediaModule : Module() {
   private val audio by lazy { CallAudio(context) }
   private var stopWatching: (() -> Unit)? = null
 
+  private fun stopObserving() {
+    stopWatching?.invoke()
+    stopWatching = null
+  }
+
   override fun definition() = ModuleDefinition {
     Name("CallMedia")
 
@@ -27,8 +32,7 @@ class CallMediaModule : Module() {
     }
 
     OnStopObserving {
-      stopWatching?.invoke()
-      stopWatching = null
+      stopObserving()
     }
 
     OnCreate {
@@ -37,6 +41,7 @@ class CallMediaModule : Module() {
 
     OnDestroy {
       camera.stop()
+      stopObserving()
     }
 
     Function("prepare") {

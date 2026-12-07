@@ -540,13 +540,17 @@ Date: 2026-11-16
     UniFFI foreign trait the JavaScript side forwards to the module): the engine starts, stops
     and switches it as it would `nokhwa` (a platform camera, ADR 0009), and the camera's frames
     go to the engine natively (Android: libwebrtc's own Camera2 capturer, I420 over JNI; iOS:
-    AVFoundation NV12 over `bm_camera_frame_nv12`), rotated upright in Rust. iOS asks its
-    capture connection to turn frames to portrait and passes on whatever turn it didn't apply. Cameras are named
+    AVFoundation NV12 over `bm_camera_frame_nv12`), rotated upright in Rust. On iOS upright is
+    the camera's rotation coordinator's angle for level video, which differs between cameras
+    and follows the phone as it turns; the capture connection is asked for that turn and the
+    rest is passed on. Cameras are named
     `front`, `back`, … and the stage's switch button picks the next.
   - _Audio route:_ communication mode while a call runs (`AudioManager` on Android, the
     `voiceChat` session on iOS). A call starts on a connected headset, else the earpiece for
     voice and the loudspeaker for video. The module lists the routes (earpiece, loudspeaker,
-    each headset; Android before 12 only the first two) and reports changes; the stage's audio
+    each headset; on Android every device the platform offers for calls, a hearing aid too, and
+    before 12 only the first two; on iOS headphones without a microphone take the earpiece's
+    place, as iOS won't play there while they are in) and reports changes; the stage's audio
     button switches between two and asks in the platform's chooser once a headset makes more
     (`ui/call/audioRoutes`), as the phone's own call screen does. The store's call sets it (`installCallAudio`, from `boot`),
     not a view, so a call answered on CallKit with no screen up gets it too.
