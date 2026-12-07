@@ -14,8 +14,20 @@ enum CallAudioRoutes {
   private static let builtIn: Set<AVAudioSession.Port> = [.builtInSpeaker, .builtInReceiver]
 
   /// Headphones without a microphone that played before the loudspeaker was chosen: its override
-  /// takes them out of the route, and clearing it plays there again.
-  private static var underSpeaker: [AVAudioSessionPortDescription] = []
+  /// takes them out of the route, and clearing it plays there again. Read on the JavaScript
+  /// thread, cleared on the main one: kept behind `lock`.
+  private static var hidden: [AVAudioSessionPortDescription] = []
+  private static let lock = NSLock()
+
+  private static var underSpeaker: [AVAudioSessionPortDescription] {
+    get { lock.withLock { hidden } }
+    set { lock.withLock { hidden = newValue } }
+  }
+
+  /// The call's audio ended: headphones unplugged before the next call mustn't be offered then.
+  static func forget() {
+    underSpeaker = []
+  }
 
   /// What plays now other than the phone itself.
   private static func playing(_ session: AVAudioSession) -> [AVAudioSessionPortDescription] {

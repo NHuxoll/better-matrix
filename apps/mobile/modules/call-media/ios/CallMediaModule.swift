@@ -50,6 +50,7 @@ public class CallMediaModule: Module {
         try? session.setActive(true)
       } else {
         try? session.setActive(false, options: .notifyOthersOnDeactivation)
+        CallAudioRoutes.forget()
       }
     }
 
