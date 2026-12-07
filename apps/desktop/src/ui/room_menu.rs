@@ -9,7 +9,7 @@ use super::components::{Tone, divider, menu_action, menu_icon, menu_row, popover
 use super::icons;
 use super::theme::{Palette, font};
 use crate::i18n::{t, tf};
-use crate::state::{AccountData, State};
+use crate::state::{AccountData, ShareCopy, Shared, State};
 
 /// The key the notifications submenu anchors to.
 const NOTIFICATIONS_ROW: &str = "room-menu-notifications";
@@ -84,6 +84,7 @@ pub fn room_menu(s: &State, account: &AccountData, room_id: &str, notifications_
                 s.set_room_priority(&to_low, priority);
             },
         ))
+        .children(home_action(account, room, p))
         .child(divider(p))
         .child(
             submenu_row(&icons::BELL, t!("notify.heading"), notifications_open, p)
@@ -108,6 +109,7 @@ pub fn room_menu(s: &State, account: &AccountData, room_id: &str, notifications_
                 .on_press(move |s: &mut State| s.open_room_settings(&id))
         }))
         .child(divider(p))
+        .children(share_actions(room, p))
         .child({
             let reported = room.room_id.clone();
             menu_action(&icons::FLAG, t!("report.room_action"), Tone::Normal, p)
@@ -124,6 +126,43 @@ pub fn room_menu(s: &State, account: &AccountData, room_id: &str, notifications_
         panels.push(notifications_menu(account, room, p));
     }
     panels
+}
+
+/// Adding a room of a space to Home, or taking it off again; nothing for a room Home lists anyway.
+fn home_action(account: &AccountData, room: &RoomSummary, p: &Palette) -> Option<El> {
+    account.home_space(&room.room_id)?;
+    let added = account.is_added_to_home(&room.room_id);
+    let (label, glyph, key) = if added {
+        (t!("room_menu.remove_home"), &icons::HOME, "room-menu-remove-home")
+    } else {
+        (t!("room_menu.add_home"), &icons::HOME, "room-menu-add-home")
+    };
+    let id = room.room_id.clone();
+    Some(
+        menu_action(glyph, label, Tone::Normal, p)
+            .key(key)
+            .on_press(move |s: &mut State| s.set_added_to_home(&id, !added)),
+    )
+}
+
+/// Copying the link to the conversation and its address, then a rule: a direct chat with one
+/// person shares the person. Nothing for the note to self.
+fn share_actions(room: &RoomSummary, p: &Palette) -> Vec<El> {
+    let Some(shared) = Shared::conversation(room) else { return Vec::new() };
+    let (link, address) = match shared {
+        Shared::Person(_) => (t!("share.copy_profile_link"), t!("share.copy_id")),
+        Shared::Room(_) => (t!("share.copy_room_link"), t!("share.copy_address")),
+    };
+    let copied = shared.clone();
+    vec![
+        menu_action(&icons::LINK, link, Tone::Normal, p)
+            .key("room-menu-copy-link")
+            .on_press_tx(move |s: &mut State, tx| s.copy_shared(&copied, ShareCopy::Link, tx)),
+        menu_action(&icons::COPY, address, Tone::Normal, p)
+            .key("room-menu-copy-address")
+            .on_press_tx(move |s: &mut State, tx| s.copy_shared(&shared, ShareCopy::Address, tx)),
+        divider(p),
+    ]
 }
 
 /// The three modes, then (after a rule) following the account default.

@@ -114,6 +114,8 @@ pub mod font {
     pub const SECTION_STRONG: TextStyle = TextStyle::new(13.0, 700.0);
     pub const META: TextStyle = TextStyle::new(12.0, 400.0);
     pub const BADGE: TextStyle = TextStyle::new(11.0, 700.0);
+    /// A tag beside a name, such as the space a room on Home comes from.
+    pub const TAG: TextStyle = TextStyle::new(11.0, 500.0);
     pub const TITLE: TextStyle = TextStyle::new(28.0, 700.0);
 }
 

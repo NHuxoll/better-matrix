@@ -357,6 +357,7 @@ mod tests {
                 name: (*room_id).into(),
                 name_from_member: false,
                 topic: None,
+                alias: None,
                 kind: RoomKind::Group,
                 unread: 0,
                 mentions: 0,

@@ -475,6 +475,18 @@ Date: 2026-11-22
   same parser in TypeScript (`apps/mobile/src/state/permalinks.ts`); both run the shared vectors
   in `packages/matrix-core/src/permalinks.json`, so a link reads the same in every app. A new
   case is a new vector.
+- **Sharing** (`Shared`, `state/share.rs`; phones: `state/share.ts`): a person by their Matrix
+  ID, a room by its main alias (`RoomSummary::alias`, the canonical alias) or else its ID. A
+  direct chat with one person shares the person; the note to self shares nothing. Links are
+  written as people read them (`permalinks::id_link`, `room_share_link`; `mentionLink`,
+  `roomShareLink` in TypeScript, vectors in `share_links.json`): a room without an alias gets
+  `?via=` the account's server, so other servers can find it. The desktop shows the address
+  under the name in the profile panel and the room's overview, where a press copies it (with a
+  notice), and shares through one share menu (`Popover::Share`: copy the link, copy the address,
+  show the link as a QR code, `Modal::ShareCode`), from the overview's Share row and the user's
+  own profile; another person's More menu and the sidebar's room menu offer the same entries,
+  so Message keeps its width beside the calls. Phones copy the address with a tap (its icon
+  turns into a check) and share the link through the system share sheet.
 - **Typed links:** search fields also read what is pasted or typed as a link
   (`Permalink::parse_typed`, `parseTyped` in TypeScript, vectors in `typed_links.json`): a
   permalink, a matrix.to link without its scheme, or a bare room alias, room ID or user ID. A
@@ -528,7 +540,8 @@ Date: 2026-11-22
   itself.
 - Opening a room makes no member request. A large room's full list is fetched once, on demand.
 - New pictures should go through `media_avatar` and `request_avatars` and stay on-screen only.
-- A room only an alias names can't be checked against the room lists (summaries carry no
-  aliases), so it always costs a preview request before it opens, even when joined.
+- A room only an alias names can't be checked against the room lists (summaries carry only the
+  main alias, and an alias may point elsewhere since), so it always costs a preview request
+  before it opens, even when joined.
 - A private room's link shows no preview: its members see it, nobody else (by design).
 - Watch: a change to how links read goes into both parsers and the shared vectors together.

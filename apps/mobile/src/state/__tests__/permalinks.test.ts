@@ -1,6 +1,14 @@
 import vectors from '../../../../../packages/matrix-core/src/permalinks.json';
 import typedVectors from '../../../../../packages/matrix-core/src/typed_links.json';
-import { isPermalink, mentionLink, parsePermalink, parseTyped, permalinkUri } from '../permalinks';
+import shareVectors from '../../../../../packages/matrix-core/src/share_links.json';
+import {
+  isPermalink,
+  mentionLink,
+  parsePermalink,
+  parseTyped,
+  permalinkUri,
+  roomShareLink,
+} from '../permalinks';
 
 describe('parsePermalink', () => {
   // The engine's parser is tested against the same vectors (packages/matrix-core/src/permalinks.rs).
@@ -69,4 +77,16 @@ describe('mentionLink', () => {
       id: '@a/b:x.org',
       event: null,
     }));
+});
+
+describe('share links', () => {
+  // The engine builds them from the same vectors (`id_link`, `room_share_link` in permalinks.rs).
+  it.each(shareVectors)('should write $link as the engine does', (vector) => {
+    const link =
+      vector.user !== undefined
+        ? mentionLink(vector.user)
+        : roomShareLink(vector.room ?? '', vector.alias ?? null, vector.account ?? '');
+
+    expect(link).toBe(vector.link);
+  });
 });

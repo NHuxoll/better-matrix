@@ -900,6 +900,7 @@ export function demoEngine(resolveMedia: MediaResolver): Engine {
     name,
     name_from_member: false,
     topic,
+    alias: null,
     kind: 'Group',
     unread: 0,
     mentions: 0,

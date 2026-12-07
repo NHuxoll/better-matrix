@@ -17,6 +17,7 @@ import { toggleSection } from '../../../state/actions/shell';
 import { shallow, useAppStore, useStore } from '../../../state/react';
 import {
   activity,
+  addedFrom,
   FAVOURITES,
   hasUnread,
   isBuiltin,
@@ -256,6 +257,7 @@ export default function HomeScreen() {
                   previewAt={section.id === RECENT ? activity(account, item, now) : undefined}
                   last={lastMessage(account, item.room_id)}
                   now={now}
+                  space={scope === 'home' ? addedFrom(account, item.room_id) : undefined}
                 />
               )
             }

@@ -26,6 +26,10 @@ pub struct SidebarLayout {
     /// ones it does.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spaces: Vec<String>,
+    /// Rooms of spaces the user added to Home too, by room ID, in the order added: Home lists
+    /// them beside the rooms in no space, each marked with its space.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub home: Vec<String>,
     /// When it was changed, in milliseconds since the Unix epoch: of two layouts, the later
     /// one wins, so a sync delivering an older save never undoes a newer one.
     #[serde(default)]

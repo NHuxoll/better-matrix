@@ -388,6 +388,7 @@ function room(
     name,
     name_from_member: false,
     topic,
+    alias: null,
     kind: 'Group',
     unread,
     mentions,
@@ -875,12 +876,19 @@ function work(): Fixture {
 
   return {
     rooms: [
-      [room(GENERAL, 'general', 'Company-wide announcements and chatter', 0, 0), room0],
+      [
+        {
+          ...room(GENERAL, 'general', 'Company-wide announcements and chatter', 0, 0),
+          alias: '#general:example.org',
+        },
+        room0,
+      ],
       [
         // Public: anyone may join and post, so the account's media choice may hold its
         // pictures back (ADR 0011). People ask to join it: its member list shows them to Ada.
         {
           ...room(DESIGN, 'design', 'Mockups, reviews and the component library', 3, 0),
+          alias: '#design:example.org',
           public: true,
           knocks: 2,
         },

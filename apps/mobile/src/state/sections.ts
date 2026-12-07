@@ -170,8 +170,13 @@ function scopeIndex(account: Pick<AccountData, 'rooms' | 'spaces'>): ScopeIndex 
   return index;
 }
 
+/** What a scope's rooms are worked out from: the rooms, the spaces, and the layout's rooms added to Home. */
+type ScopeSource = Pick<AccountData, 'rooms' | 'spaces'> & {
+  sidebar?: Pick<SidebarLayout, 'home'>;
+};
+
 function findRoomsInScope(
-  account: Pick<AccountData, 'rooms' | 'spaces'>,
+  account: ScopeSource,
   scope: Scope,
   kind: RoomKind | undefined,
 ): RoomSummary[] {
@@ -179,8 +184,11 @@ function findRoomsInScope(
 
   if (scope === 'home') {
     const inSpaces = roomsInSpaces(account.spaces);
+    const added = new Set(account.sidebar?.home ?? []);
 
-    return ofKind.filter((room) => room.kind === 'Direct' || !inSpaces.has(room.room_id));
+    return ofKind.filter(
+      (room) => room.kind === 'Direct' || !inSpaces.has(room.room_id) || added.has(room.room_id),
+    );
   }
 
   const rooms = spaceRooms(account.spaces, scope.space);
@@ -195,18 +203,27 @@ function findRoomsInScope(
   );
 }
 
+/** What a scope's lists are cached under: Home's also changes with the rooms added to it. */
+function cacheKey(account: ScopeSource, scope: Scope): string {
+  const added = scope === 'home' ? (account.sidebar?.home ?? []).join(' ') : '';
+
+  return added ? `${scopeKey(scope)} ${added}` : scopeKey(scope);
+}
+
 /**
- * The rooms a scope shows. Home: every direct chat (the note to self included), and the group
- * rooms in no space. A space: its rooms (subspaces included) and direct chats in it or with its
- * members, never the note to self. The same list while the account's rooms and spaces are.
+ * The rooms a scope shows. Home: every direct chat (the note to self included), the group rooms
+ * in no space, and the rooms of spaces the user added to Home (`SidebarLayout.home`). A space:
+ * its rooms (subspaces included) and direct chats in it or with its members, never the note to
+ * self. The same list while the account's rooms, spaces and rooms added to Home are.
  */
 export function roomsInScope(
-  account: Pick<AccountData, 'rooms' | 'spaces'>,
+  account: ScopeSource,
   scope: Scope,
   kind?: RoomKind,
 ): readonly RoomSummary[] {
   const index = scopeIndex(account);
-  const key = kind === undefined ? scopeKey(scope) : `${kind} ${scopeKey(scope)}`;
+  const scoped = cacheKey(account, scope);
+  const key = kind === undefined ? scoped : `${kind} ${scoped}`;
   let rooms = index.rooms.get(key);
 
   if (!rooms) {
@@ -218,9 +235,9 @@ export function roomsInScope(
 }
 
 /** Whether the scope gets an unread dot. Direct chats contribute to Home only. */
-export function hasUnread(account: Pick<AccountData, 'rooms' | 'spaces'>, scope: Scope): boolean {
+export function hasUnread(account: ScopeSource, scope: Scope): boolean {
   const index = scopeIndex(account);
-  const key = scopeKey(scope);
+  const key = cacheKey(account, scope);
   let unread = index.unread.get(key);
 
   if (unread === undefined) {
@@ -407,10 +424,7 @@ function scopeLayout(layout: SidebarLayout, scope: Scope): ScopeLayout | undefin
  * The user's note to self, which Home's room list shows above every section; once the user made
  * one, as only Home lists it.
  */
-export function noteToSelf(
-  account: Pick<AccountData, 'rooms' | 'spaces'>,
-  scope: Scope,
-): RoomSummary | undefined {
+export function noteToSelf(account: ScopeSource, scope: Scope): RoomSummary | undefined {
   return roomsInScope(account, scope, 'Direct').find((room) => room.note_to_self);
 }
 
@@ -485,10 +499,7 @@ export function sections(
  * The rooms of a scope wanting attention: mentions first, then by unread count. The note to self
  * says so in its own row above them.
  */
-export function unreadRooms(
-  account: Pick<AccountData, 'rooms' | 'spaces'>,
-  scope: Scope,
-): RoomSummary[] {
+export function unreadRooms(account: ScopeSource, scope: Scope): RoomSummary[] {
   return roomsInScope(account, scope)
     .filter((room) => wantsAttention(room) && !room.note_to_self)
     .sort((a, b) => b.mentions - a.mentions || b.unread - a.unread);
@@ -496,7 +507,7 @@ export function unreadRooms(
 
 /** Recent conversations in this scope, including rooms whose preview has yet to arrive. */
 export function recentConversations(
-  account: Pick<AccountData, 'rooms' | 'spaces'> & RecencySource,
+  account: ScopeSource & RecencySource,
   scope: Scope,
   now: number,
 ): RoomSummary[] {
@@ -548,6 +559,44 @@ export function orderedSpaces(
     .map((x) => x.space);
 }
 
+/**
+ * The space a group room belongs to, which Home names beside it once the user added it there:
+ * the first in the user's order that lists it directly, else one listing it through a subspace.
+ * `undefined` for a room in no space, and for direct chats.
+ */
+export function homeSpace(
+  account: Pick<AccountData, 'rooms' | 'spaces' | 'sidebar'>,
+  roomId: string,
+): SpaceSummary | undefined {
+  const room = account.rooms.find((r) => r.room_id === roomId);
+
+  if (room?.kind !== 'Group' || !roomsInSpaces(account.spaces).has(roomId)) return undefined;
+  const ordered = orderedSpaces(account.spaces, account.sidebar);
+
+  return (
+    ordered.find((space) => space.children.includes(roomId)) ??
+    ordered.find((space) => spaceRooms(account.spaces, space.room_id).has(roomId))
+  );
+}
+
+/** Whether the user added this room of a space to Home. */
+export function isAddedToHome(
+  account: Pick<AccountData, 'rooms' | 'spaces' | 'sidebar'>,
+  roomId: string,
+): boolean {
+  return (account.sidebar.home ?? []).includes(roomId) && homeSpace(account, roomId) !== undefined;
+}
+
+/** The name of the space a room on Home comes from, when the user added it there from one. */
+export function addedFrom(
+  account: Pick<AccountData, 'rooms' | 'spaces' | 'sidebar'>,
+  roomId: string,
+): string | undefined {
+  return (account.sidebar.home ?? []).includes(roomId)
+    ? homeSpace(account, roomId)?.name
+    : undefined;
+}
+
 /** The user's section in `scope` holding `roomId`, if any. */
 export function sectionOf(layout: SidebarLayout, scope: Scope, roomId: string): string | null {
   return scopeLayout(layout, scope)?.sections.find((s) => s.rooms.includes(roomId))?.id ?? null;
@@ -573,6 +622,17 @@ function withScope(
     ...layout,
     scopes: { ...layout.scopes, [key]: change(layout.scopes[key] ?? EMPTY_SCOPE) },
   };
+}
+
+/** Adds a room of a space to Home too, or takes it off Home again. */
+export function setAddedToHome(
+  layout: SidebarLayout,
+  roomId: string,
+  added: boolean,
+): SidebarLayout {
+  const home = (layout.home ?? []).filter((id) => id !== roomId);
+
+  return { ...layout, home: added ? [...home, roomId] : home };
 }
 
 /** Collapses a section, or expands it again. */

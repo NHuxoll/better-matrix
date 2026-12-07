@@ -18,7 +18,7 @@ use super::components::{
 use super::icons;
 use super::theme::{Palette, font};
 use crate::i18n::{t, tf};
-use crate::state::{AccountData, MemberSubmenu, State, matches};
+use crate::state::{AccountData, MemberSubmenu, ShareCopy, Shared, State, matches};
 
 /// A member row's height, for the list's estimate.
 const ROW: f32 = 52.0;
@@ -291,6 +291,8 @@ fn listed_presence(member: &RoomMember, me: bool) -> PersonPresence {
 const PERSON_PICTURE: f32 = 96.0;
 /// The person panel's More button, which the member menu opens beside.
 pub const PERSON_MORE: &str = "person-more";
+/// The person panel's Share button, which the share menu hangs from.
+pub const PERSON_SHARE: &str = "person-share";
 
 /// Someone's profile beside the room, from their name or picture on a message: their picture,
 /// name, user ID, presence, role and whether the user verified them, then a chat, calls and the
@@ -328,14 +330,7 @@ pub fn person(s: &State, account: &AccountData, room: &RoomSummary, shown_as: &P
                 .wrap_anywhere()
                 .selectable(true),
         )
-        .child(
-            text(person.id.clone())
-                .key("person-id")
-                .font(font::META)
-                .color(p.text_muted)
-                .wrap_anywhere()
-                .selectable(true),
-        );
+        .child(super::share::address_chip("person-id", &Shared::Person(person.id.clone()), &person.id, false, p));
     if let Some(words) = shown.and_then(super::components::presence_text) {
         head = head.child(text(words).key("person-presence").font(font::BODY).color(p.text_muted).wrap_anywhere());
     }
@@ -427,9 +422,14 @@ fn person_actions(account: &AccountData, user_id: &str, me: bool, p: &Palette) -
     let square = |glyph: &'static rune::Icon, label: &str, key: &str| {
         framed(key, label).w(36.0).help(label.to_owned()).child(icon(glyph, 18.0).color(p.text))
     };
+    // Others share through More (the member menu), so Message keeps its width beside the calls.
     if me {
+        let shared = Shared::Person(user_id.to_owned());
+        let share = square(&icons::SHARE, t!("share.title"), PERSON_SHARE)
+            .on_press(move |s: &mut State| s.toggle_share_menu(shared.clone(), PERSON_SHARE));
         return actions
-            .child(labelled(&icons::PENCIL, t!("person.edit_profile"), "person-edit").on_press(State::open_profile));
+            .child(labelled(&icons::PENCIL, t!("person.edit_profile"), "person-edit").on_press(State::open_profile))
+            .child(share);
     }
     let id = user_id.to_owned();
     let mut actions = actions.child({
@@ -558,6 +558,27 @@ pub fn menu(
             .key(INVITE_ROW)
             .on_press(|s: &mut State| s.toggle_member_submenu(MemberSubmenu::Invite)),
     );
+    {
+        let (by_link, by_id, by_code) =
+            (Shared::Person(id.clone()), Shared::Person(id.clone()), Shared::Person(id.clone()));
+        panel = panel
+            .child(divider(p))
+            .child(
+                menu_action(&icons::LINK, t!("share.copy_profile_link"), Tone::Normal, p)
+                    .key("member-menu-copy-link")
+                    .on_press_tx(move |s: &mut State, tx| s.copy_shared(&by_link, ShareCopy::Link, tx)),
+            )
+            .child(
+                menu_action(&icons::COPY, t!("share.copy_id"), Tone::Normal, p)
+                    .key("member-menu-copy-id")
+                    .on_press_tx(move |s: &mut State, tx| s.copy_shared(&by_id, ShareCopy::Address, tx)),
+            )
+            .child(
+                menu_action(&icons::QR, t!("share.show_code"), Tone::Normal, p)
+                    .key("member-menu-show-code")
+                    .on_press(move |s: &mut State| s.show_share_code(&by_code)),
+            );
+    }
     let roles: Vec<MemberRole> = [MemberRole::Admin, MemberRole::Moderator, MemberRole::Member]
         .into_iter()
         .filter(|role| {

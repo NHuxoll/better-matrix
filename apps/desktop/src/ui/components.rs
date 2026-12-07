@@ -576,6 +576,29 @@ pub enum NavEmphasis {
 /// One row in the sidebar: a leading mark, a label and an optional status mark. Something new
 /// in it lights it up and sets its label in bold; how many mentions is its section's to say.
 pub fn nav_row(leading: El, label: &str, emphasis: NavEmphasis, status: Option<El>, p: &Palette) -> El {
+    tagged_nav_row(leading, label, None, emphasis, status, p)
+}
+
+/// A small tag set beside a sidebar row's name: the space a room on Home comes from.
+pub fn nav_tag(label: &str, p: &Palette) -> El {
+    el().h(16.0)
+        .max_w(110.0)
+        .px(5.0)
+        .radius(4.0)
+        .center()
+        .fill(p.sidebar_text_muted.alpha(0.14))
+        .child(text(label.to_owned()).font(font::TAG).color(p.sidebar_text_muted).truncate())
+}
+
+/// A [`nav_row`] with a small tag ([`nav_tag`]) right after its label (the space a room on Home comes from).
+pub fn tagged_nav_row(
+    leading: El,
+    label: &str,
+    tag: Option<El>,
+    emphasis: NavEmphasis,
+    status: Option<El>,
+    p: &Palette,
+) -> El {
     let (fill, color, style) = match emphasis {
         NavEmphasis::Selected => (p.sidebar_selected, p.sidebar_selected_text, font::NAV_STRONG),
         NavEmphasis::Unread => (p.sidebar_unread, p.sidebar_text, font::NAV_STRONG),
@@ -594,8 +617,15 @@ pub fn nav_row(leading: El, label: &str, emphasis: NavEmphasis, status: Option<E
         .cursor(rune::Cursor::Pointer)
         .label(label.to_owned())
         .focusable(true)
-        .child(leading)
-        .child(text(label.to_owned()).font(style).color(color).grow(1.0).truncate());
+        .child(leading);
+    r = match tag {
+        None => r.child(text(label.to_owned()).font(style).color(color).grow(1.0).truncate()),
+        // The label gives way first, so the tag stays readable beside it.
+        Some(tag) => r
+            .child(text(label.to_owned()).font(style).color(color).shrink().min_w(0.0).truncate())
+            .child(tag)
+            .child(el().grow(1.0)),
+    };
     if emphasis != NavEmphasis::Selected {
         r = r.hover(p.sidebar_hover);
     }

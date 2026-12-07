@@ -40,6 +40,7 @@ export function roomSummary(
     name,
     name_from_member: false,
     topic: null,
+    alias: null,
     kind,
     unread: 0,
     mentions: 0,

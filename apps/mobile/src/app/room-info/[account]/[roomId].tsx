@@ -28,6 +28,7 @@ import {
   setNotificationMode,
 } from '../../../state/actions/people';
 import { filterMembers, fileOpens, may } from '../../../state/people';
+import { conversationShared } from '../../../state/share';
 import { useAppStore, useStore } from '../../../state/react';
 import {
   account as accountOf,
@@ -47,6 +48,7 @@ import { historyLabel, notificationHint, notificationLabel } from '../../../ui/p
 import { QuickAction } from '../../../ui/people/QuickAction';
 import { MemberRow } from '../../../ui/people/rows';
 import { Segments } from '../../../ui/people/Segments';
+import { AddressChip, shareLink } from '../../../ui/share/Address';
 import { usePalette } from '../../../ui/theme';
 
 type Segment = 'members' | 'threads' | 'files';
@@ -100,6 +102,8 @@ export default function RoomInfoScreen() {
 
   if (!room) return null;
   const direct = room.kind === 'Direct';
+  // A direct chat with one person shares the person; the note to self, nothing.
+  const shared = conversationShared(room);
 
   const confirmLeave = () =>
     askToLeave(room, (forget) => {
@@ -225,6 +229,7 @@ export default function RoomInfoScreen() {
         <Text style={[font.title, styles.center, { color: palette.text }]} selectable>
           {name}
         </Text>
+        {shared ? <AddressChip testID="info-address" shared={shared} /> : null}
         <Text
           testID="info-topic"
           style={[font.body, styles.center, { color: palette.textMuted }]}
@@ -241,6 +246,14 @@ export default function RoomInfoScreen() {
           active={modes}
           onPress={() => setModes((open) => !open)}
         />
+        {shared ? (
+          <QuickAction
+            testID="info-share"
+            icon="share"
+            label={t('share.title')}
+            onPress={() => shareLink(shared, account)}
+          />
+        ) : null}
         {members?.can_invite ? (
           <QuickAction
             testID="info-invite"
@@ -496,8 +509,12 @@ const styles = StyleSheet.create({
   center: { textAlign: 'center' },
   actions: {
     flexDirection: 'row',
+    // Held to the screen's width so more actions than fit wrap onto a second line.
+    alignSelf: 'stretch',
+    flexWrap: 'wrap',
     justifyContent: 'center',
-    gap: 8,
+    columnGap: 8,
+    rowGap: 14,
     marginTop: 20,
     paddingHorizontal: 12,
   },

@@ -9,7 +9,7 @@ use super::components::{ButtonKind, button, divider, icon_button, media_avatar, 
 use super::icons;
 use super::theme::{Palette, font};
 use crate::i18n::{t, tf, tp};
-use crate::state::{AccountData, SidePanel, State};
+use crate::state::{AccountData, Shared, SidePanel, State};
 
 /// A panel's frame: a title and a close button, then its content, which scrolls, and a footer
 /// that stays at the bottom.
@@ -60,6 +60,9 @@ pub(super) fn link_row(glyph: &'static rune::Icon, title: &str, detail: Option<S
     entry.child(icon(&icons::CHEVRON_RIGHT, 16.0).color(p.text_muted))
 }
 
+/// The overview's Share row, which the share menu hangs from.
+const INFO_SHARE: &str = "info-share";
+
 /// The room's overview.
 pub fn overview(s: &State, room: &RoomSummary, p: &Palette) -> El {
     let count = s.active_account().map_or(room.member_count, |account| account.member_count(room));
@@ -73,6 +76,8 @@ pub fn overview(s: &State, room: &RoomSummary, p: &Palette) -> El {
             _ => text(topic.to_owned()).key("info-topic").font(font::BODY).color(p.text_muted).wrap().selectable(true),
         }
     });
+    // A direct chat with one person shares the person; the note to self, nothing.
+    let shared = Shared::conversation(room);
     let head = col()
         .w_full()
         .padding(20.0)
@@ -80,6 +85,10 @@ pub fn overview(s: &State, room: &RoomSummary, p: &Palette) -> El {
         .items_center()
         .child(media_avatar(&room.room_id, &s.settings.room_name(room), room.avatar.as_ref(), &s.media, 72.0))
         .child(text(super::room::display_name(room, &s.settings)).font(font::HEADER).color(p.text).wrap())
+        .children(shared.as_ref().zip(s.active_account()).map(|(shared, account)| {
+            let locked = matches!(shared, Shared::Room(_)) && !room.public;
+            super::share::address_chip("info-address", shared, &shared.address(account), locked, p)
+        }))
         .children(topic);
     let room_id = room.room_id.clone();
     let (leave_label, leave_icon) = match room.kind {
@@ -114,6 +123,10 @@ pub fn overview(s: &State, room: &RoomSummary, p: &Palette) -> El {
             };
             link_row(&icons::USER, t!("members.title"), Some(detail), "info-members", p)
                 .on_press(|s: &mut State| s.show_side(SidePanel::Members))
+        }))
+        .children(shared.map(|shared| {
+            link_row(&icons::SHARE, t!("share.title"), None, INFO_SHARE, p)
+                .on_press(move |s: &mut State| s.toggle_share_menu(shared.clone(), INFO_SHARE))
         }))
         .child(
             link_row(&icons::THREAD, t!("info.threads"), None, "info-threads", p)

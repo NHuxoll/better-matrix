@@ -30,7 +30,12 @@ Date: 2026-11-22
   bookmark button lit while the list shows. The search keeps the bar's middle: a spacer as wide
   as the button balances it. Phones keep saved messages in their account sheet (ADR 0010).
 - **Scope:** what the sidebar lists, filtered in one place (`AccountData::rooms_in`).
-  - Home: every direct chat, and the rooms in no space.
+  - Home: every direct chat, the rooms in no space, and the rooms of spaces the user added to
+    Home (`SidebarLayout::home`, from the room menu's Add to Home, which a room of a space
+    offers; Remove from Home takes it off). Such a room stays in its space too, and Home tags it
+    with its space's name (the first in the rail's order listing it directly, else through a
+    subspace; `AccountData::home_space`, `homeSpace` on phones). The list syncs with the layout,
+    so every device shows it.
   - A space: its rooms, subspaces included (cycle-safe), and direct chats with its members.
   - Each account remembers its own scope and open room.
   - The device remembers which account was last used and opens it at launch (ADR 0003).

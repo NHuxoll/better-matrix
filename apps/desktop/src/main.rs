@@ -716,6 +716,47 @@ fn spec() -> AppSpec<State> {
                     avatar: None,
                 }));
             }),
+            ("demo-share", |s| {
+                demo::seed(s);
+                s.select_room(demo::DEMO_THREAD.0);
+                s.show_side(state::SidePanel::Person(matrix_core::Person {
+                    id: demo::ADA.into(),
+                    name: "Ada Lovelace".into(),
+                    avatar: None,
+                }));
+                s.toggle_share_menu(state::Shared::Person(demo::ADA.into()), "person-share");
+            }),
+            ("demo-person-menu", |s| {
+                demo::seed(s);
+                s.select_room(demo::DEMO_THREAD.0);
+                s.show_side(state::SidePanel::Person(matrix_core::Person {
+                    id: demo::GRACE.into(),
+                    name: "Grace Hopper".into(),
+                    avatar: None,
+                }));
+                s.toggle_member_menu(demo::GRACE);
+            }),
+            ("demo-share-room", |s| {
+                demo::seed(s);
+                s.select_room(demo::DEMO_THREAD.0);
+                s.toggle_side(state::SidePanel::Info);
+                s.toggle_share_menu(state::Shared::Room(demo::DEMO_THREAD.0.into()), "info-share");
+            }),
+            ("demo-share-code", |s| {
+                demo::seed(s);
+                s.select_room(demo::DEMO_THREAD.0);
+                s.show_share_code(&state::Shared::Room(demo::DEMO_THREAD.0.into()));
+            }),
+            ("demo-dm-info", |s| {
+                demo::seed(s);
+                s.select_room("!dm-grace:example.org");
+                s.toggle_side(state::SidePanel::Info);
+            }),
+            ("demo-home-added", demo::added_to_home),
+            ("demo-home-added-menu", |s| {
+                demo::added_to_home(s);
+                s.toggle_room_menu("!meetup:example.org");
+            }),
             ("demo-room-info", |s| {
                 demo::seed(s);
                 s.select_room(demo::DEMO_THREAD.0);

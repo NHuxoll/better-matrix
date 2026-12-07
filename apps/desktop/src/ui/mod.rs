@@ -39,6 +39,7 @@ mod schedule;
 mod search;
 mod security;
 mod settings;
+mod share;
 mod sidebar;
 mod sign_in;
 mod stickers;
@@ -161,6 +162,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         (Some(Popover::Scheduled), _) if !s.scheduled_here().is_empty() => vec![schedule::list(s, &p)],
         (Some(Popover::Update), _) => rail::update_panel(s, &p).into_iter().collect(),
         (Some(Popover::VideoOptions), _) => vec![call::video_options_menu(s, &p)],
+        (Some(Popover::Share { shared, anchor }), _) => vec![share::menu(shared, anchor, &p)],
         (Some(Popover::WidgetsMenu), Some(account)) => s
             .active_room_id()
             .and_then(|room_id| account.room(room_id))
@@ -221,6 +223,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             Some(typst::form(s, width, &p))
         }
         Some(Modal::TypstSource(source)) => Some(typst::source(source, &p)),
+        Some(Modal::ShareCode { shared, address, code }) => Some(share::code_dialog(shared, address, code, &p)),
         Some(Modal::LocationMap(viewer)) => {
             let window = cx.layout_size("root").unwrap_or([1200.0, 760.0]);
             Some(location::viewer(s, viewer, window, &p))

@@ -31,6 +31,7 @@ import { account as accountOf, identityOf, memberPresence } from '../state/selec
 import { font } from '../theme/palette';
 import { Avatar } from '../ui/Avatar';
 import { Divider, ListRow, ListSection } from '../ui/components';
+import { AddressChip, shareLink } from '../ui/share/Address';
 import { usePrompt } from '../ui/accounts/Prompt';
 import { levelLabel } from '../ui/admin/labels';
 import { Icon } from '../ui/icons';
@@ -223,9 +224,7 @@ export default function MemberScreen() {
             </View>
           ) : null}
         </View>
-        <Text style={[font.body, { color: palette.textMuted }]} selectable>
-          {person.id}
-        </Text>
+        <AddressChip testID="member-id" shared={{ kind: 'person', id: person.id }} />
         <Text style={[font.meta, { color: palette.textMuted }]}>
           {me ? t('mobile.people.you') : roleLabel(member.role)}
         </Text>
@@ -238,9 +237,27 @@ export default function MemberScreen() {
           </Text>
         </View>
       ) : null}
-      {me ? null : (
+      {me ? (
+        <ListSection>
+          <ListRow
+            testID="member-share"
+            icon="share"
+            title={t('share.title')}
+            onPress={() => shareLink({ kind: 'person', id: person.id }, account)}
+            chevron={false}
+          />
+        </ListSection>
+      ) : (
         <>
           <ListSection>
+            <ListRow
+              testID="member-share"
+              icon="share"
+              title={t('share.title')}
+              onPress={() => shareLink({ kind: 'person', id: person.id }, account)}
+              chevron={false}
+            />
+            <Divider inset={52} />
             <ListRow
               testID="member-chat"
               icon="chat"

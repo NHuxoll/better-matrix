@@ -92,6 +92,21 @@ export function changeLayout(
   return true;
 }
 
+/** Adds a room of a space to Home too, or takes it off Home again, and says so. */
+export function setAddedToHome(
+  store: Store,
+  account: AccountId,
+  roomId: string,
+  added: boolean,
+): void {
+  const changed = changeLayout(store, account, (l) => sections.setAddedToHome(l, roomId, added));
+
+  if (changed) {
+    const said = added ? t('room_menu.added_home') : t('room_menu.removed_home');
+    store.update((s) => addNotice(s, said, account));
+  }
+}
+
 /** Collapses a section of the room list, or expands it again. */
 export function toggleSection(store: Store, account: AccountId, scope: Scope, id: string): void {
   changeLayout(store, account, (l) => sections.toggleCollapsed(l, scope, id));

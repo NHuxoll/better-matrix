@@ -374,6 +374,13 @@ pub fn organised(s: &mut State) {
     s.accounts.set_keywords(&ada, vec!["deploy".into(), "release".into()]);
 }
 
+/// The Rust Meetup space's room, which the user added to Home: Home lists it, naming its space.
+pub fn added_to_home(s: &mut State) {
+    seed(s);
+    let layout = matrix_core::SidebarLayout { home: vec!["!meetup:example.org".into()], ..Default::default() };
+    apply(s, Event::SidebarLayout { account: AccountId::new(ADA), layout });
+}
+
 pub fn seed(s: &mut State) {
     add_account(s, ADA, "Ada Lovelace", "example.org", SignInMethod::Password, work());
     // The release notes' card, as the homeserver would describe the page.
@@ -953,12 +960,19 @@ pub fn room_changes(s: &mut State) {
     s.select_room(DEMO_THREAD.0);
 }
 
+/// A plain group room of the demo's, named by its ID.
+#[cfg(test)]
+pub fn sample_room(id: &str) -> RoomSummary {
+    room(id, id, None, 0, 0)
+}
+
 fn room(id: &str, name: &str, topic: Option<&str>, unread: u64, mentions: u64) -> RoomSummary {
     RoomSummary {
         room_id: id.into(),
         name: name.into(),
         name_from_member: false,
         topic: topic.map(Into::into),
+        alias: None,
         kind: RoomKind::Group,
         unread,
         mentions,
@@ -1154,9 +1168,18 @@ fn work() -> Fixture {
     .collect();
     Fixture {
         rooms: vec![
-            (room("!general:example.org", "general", Some("Company-wide announcements and chatter"), 0, 0), general),
             (
-                room("!design:example.org", "design", Some("Mockups, reviews and the component library"), 3, 0),
+                RoomSummary {
+                    alias: Some("#general:example.org".into()),
+                    ..room("!general:example.org", "general", Some("Company-wide announcements and chatter"), 0, 0)
+                },
+                general,
+            ),
+            (
+                RoomSummary {
+                    alias: Some("#design:example.org".into()),
+                    ..room("!design:example.org", "design", Some("Mockups, reviews and the component library"), 3, 0)
+                },
                 messages(vec![(GRACE, "Grace Hopper", text("New sidebar spacing is ready for review."), 0)]),
             ),
             (

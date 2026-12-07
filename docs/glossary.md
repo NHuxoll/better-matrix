@@ -42,7 +42,15 @@ then "+" to create a space, with the account avatar at the bottom.
 : What the sidebar lists: **Home** or one **space**. Each account remembers its own.
 
 **Home**
-: The scope with every direct chat and the rooms that belong to no space.
+: The scope with every direct chat, the rooms that belong to no space, and the rooms of spaces
+the user **added to Home**, each tagged with its space's name.
+
+**Added to Home**
+: A room of a space the user also keeps on Home (`SidebarLayout::home`), from the room menu.
+
+**Share menu**
+: Copying the link to a person or room (a matrix.to link), copying their address (Matrix ID, or
+the room's main alias, else its ID), or showing the link as a QR code (`Shared`, `Popover::Share`).
 
 **Space**
 : A Matrix room that groups other rooms and subspaces. Its scope lists its rooms (subspaces
