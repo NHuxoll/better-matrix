@@ -1,11 +1,13 @@
 {
   "mobile.tabs.home": "Accueil",
   "mobile.tabs.dms": "Messages",
+  "mobile.tabs.rooms": "Salons",
   "mobile.shell.search": "Rechercher ou coller un lien",
   "mobile.shell.search_clear": "Effacer la recherche",
   "mobile.shell.room_hint": "Maintenez appuyé pour plus d’options",
   "mobile.shell.section_empty": "Maintenez une conversation appuyée pour la déplacer ici",
   "mobile.shell.dms_empty": "Commencez une conversation avec quelqu’un pour la voir ici.",
+  "mobile.shell.rooms_empty": "Rejoignez ou créez un salon pour le voir ici.",
   "mobile.shell.move_to_section": "Déplacer vers une section",
   "mobile.shell.remove_from_section": "Retirer de la section",
   "mobile.shell.channel_messages": "Messages",

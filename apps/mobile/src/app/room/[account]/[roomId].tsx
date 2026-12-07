@@ -1,7 +1,7 @@
-// A room: the native header with its face and name (opening its info) and the call buttons (the
-// video button also joining or starting the room's meetings), the compact stage while its call
-// runs with the chat chosen, the timeline, who is typing, and the composer. An `eventId` scrolls
-// to that message.
+// A room: the native header with its face and name (opening its info) and the call buttons when
+// the room has any (the video button also joining or starting the room's meetings), the compact
+// stage while its call runs with the chat chosen, the timeline, who is typing, and the composer.
+// An `eventId` scrolls to that message.
 
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useRoomName } from '../../../ui/displayNames';
@@ -18,7 +18,7 @@ import { routes } from '../../../routes';
 import { font } from '../../../theme/palette';
 import { SuccessorBanner } from '../../../ui/admin/SuccessorBanner';
 import { Avatar } from '../../../ui/Avatar';
-import { CallButtons } from '../../../ui/call/CallButtons';
+import { CallButtons, useHasCallButtons } from '../../../ui/call/CallButtons';
 import { CompactCall } from '../../../ui/call/CompactCall';
 import { EmptyState } from '../../../ui/components';
 import { Composer } from '../../../ui/composer/Composer';
@@ -40,6 +40,7 @@ export default function RoomScreen() {
   const name = useRoomName(room);
   const loaded = useStore((s) => accountOf(s, account)?.roomsLoaded ?? true);
   const key = useMemo(() => roomKey(roomId), [roomId]);
+  const calls = useHasCallButtons(account, roomId);
 
   if (!room) {
     return (
@@ -82,7 +83,7 @@ export default function RoomScreen() {
               </Text>
             </Pressable>
           ),
-          headerRight: () => <CallButtons account={account} roomId={roomId} />,
+          headerRight: calls ? () => <CallButtons account={account} roomId={roomId} /> : undefined,
         }}
       />
       <Conversation

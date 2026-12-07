@@ -21,7 +21,7 @@ use crate::account::{Account, Holder, NewStore};
 use crate::model::Password;
 use crate::session::Sessions;
 use crate::store::StoreLayout;
-use crate::{Answer, DEVICE_DISPLAY_NAME, Error};
+use crate::{Answer, Error};
 
 /// What creating an account on a password homeserver needs.
 #[derive(Clone, PartialEq, Eq)]
@@ -152,6 +152,7 @@ impl Account {
         sessions: &Sessions,
         holder: Holder,
         request: &RegisterRequest,
+        device_name: &str,
         ask: &(dyn Fn(RegistrationStep) + Send + Sync),
         mut answers: mpsc::UnboundedReceiver<Answer>,
     ) -> Result<Self, Error> {
@@ -166,7 +167,7 @@ impl Account {
                 let mut register = register::v3::Request::new();
                 register.username = Some(request.username.trim().to_owned());
                 register.password = Some(request.password.0.clone());
-                register.initial_device_display_name = Some(DEVICE_DISPLAY_NAME.to_owned());
+                register.initial_device_display_name = Some(device_name.to_owned());
                 register.auth = auth.take();
                 let error = match client.matrix_auth().register(register).await {
                     Ok(_) if client.user_id().is_some() => return Ok((client, crypto)),

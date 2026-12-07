@@ -1,5 +1,5 @@
 // The tab bar, the platform's own (UITabBar on iOS, Material's bottom navigation on Android):
-// Home and Direct messages. The account is the avatar at the right of each tab's header
+// Home, Direct messages and Rooms. The account is the avatar at the right of each tab's header
 // (`ui/shell/TabHeader`), and the search sits under each tab's title.
 //
 // On iOS the bar also holds "+", which opens the create sheet instead of a screen: it is
@@ -45,6 +45,10 @@ export default function TabsLayout() {
           }}
           md="forum"
         />
+      </NativeTabs.Trigger>
+      <NativeTabs.Trigger name="rooms">
+        <NativeTabs.Trigger.Label>{t('mobile.tabs.rooms')}</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Icon sf="number" md="tag" />
       </NativeTabs.Trigger>
       <NativeTabs.Trigger
         name="new"

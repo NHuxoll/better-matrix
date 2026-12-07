@@ -48,6 +48,21 @@ function optionLabel(option: VideoOption): string {
   }
 }
 
+/**
+ * Whether the room's header has call buttons at all. The header gets no right item without them:
+ * iOS draws an empty glass button around an item that renders nothing.
+ */
+export function useHasCallButtons(account: AccountId, roomId: string): boolean {
+  return useStore((s) => {
+    const room = roomOf(s, account, roomId);
+
+    return (
+      headerCall(room, s.call.current, account).kind !== 'none' ||
+      videoOptions(room, roomMeetings(s, account, roomId)).length > 0
+    );
+  });
+}
+
 export function CallButtons({ account, roomId }: { account: AccountId; roomId: string }) {
   const store = useAppStore();
   const router = useRouter();

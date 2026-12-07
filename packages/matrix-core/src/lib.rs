@@ -116,9 +116,6 @@ pub use widgets::session::{
 };
 pub use widgets::{RoomBridge, Widget, Widgets};
 
-/// Shown to other devices and in the server's session list.
-pub const DEVICE_DISPLAY_NAME: &str = "Better Matrix";
-
 /// Everything that can go wrong in the core.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

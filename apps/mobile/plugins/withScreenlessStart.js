@@ -23,7 +23,7 @@ const STARTER = `    // Better Matrix: runs JavaScript for a call or reply that 
     ScreenlessStart.starter = { [weak factory] in
       guard let factory, factory.rootViewFactory.value(forKey: "reactHost") == nil else { return false }
       factory.rootViewFactory.initializeReactHost(
-        withLaunchOptions: nil,
+        launchOptions: nil,
         bundleConfiguration: factory.bundleConfiguration,
         devMenuConfiguration: factory.devMenuConfiguration ?? RCTDevMenuConfiguration.default()
       )
@@ -45,9 +45,13 @@ function withStarter(contents) {
     return contents;
   }
 
-  return contents
-    .replace(IMPORT, `${IMPORT}import SystemNotifications\n`)
-    .replace(FACTORY, `${FACTORY}${STARTER}`);
+  return (
+    contents
+      // The app target's generated code imports the module `internal`; Swift rejects a plain
+      // import of it next to that ("ambiguous implicit access level").
+      .replace(IMPORT, `${IMPORT}internal import SystemNotifications\n`)
+      .replace(FACTORY, `${FACTORY}${STARTER}`)
+  );
 }
 
 module.exports = function withScreenlessStart(config) {

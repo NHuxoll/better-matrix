@@ -1,11 +1,13 @@
 {
   "mobile.tabs.home": "Home",
   "mobile.tabs.dms": "DMs",
+  "mobile.tabs.rooms": "Rooms",
   "mobile.shell.search": "Search or paste a link",
   "mobile.shell.search_clear": "Clear search",
   "mobile.shell.room_hint": "Touch and hold for more options",
   "mobile.shell.section_empty": "Touch and hold a conversation to move it here",
   "mobile.shell.dms_empty": "Start a conversation with someone to see it here.",
+  "mobile.shell.rooms_empty": "Join or create a room to see it here.",
   "mobile.shell.move_to_section": "Move to section",
   "mobile.shell.remove_from_section": "Remove from section",
   "mobile.shell.channel_messages": "Messages",

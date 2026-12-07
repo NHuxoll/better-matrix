@@ -1,7 +1,8 @@
-// One conversation in a list. Compact, as the desktop's sidebar draws it: `#` for a room, the
-// other person's picture for a direct chat or a note for the note to self, the name (bold while it wants attention, dimmed when
-// muted), the notification mode's icon and a badge for mentions. The detailed form (the DMs tab)
-// adds the latest message and its time. Tapping opens it; a long press opens its menu.
+// One conversation in a list. Compact, as the desktop's sidebar draws it: `#` for a room (in both
+// forms, whatever picture the room has), the other person's picture for a direct chat or a note
+// for the note to self, the name (bold while it wants attention, dimmed when muted), the
+// notification mode's icon and a badge for mentions. The detailed form (the DMs tab, Unread and
+// Recent) adds the latest message, once known, and its time. Tapping opens it; a long press opens its menu.
 
 import type { AccountId, Message, RoomSummary } from '@better-matrix/matrix-native/types';
 import { usePersonName, useRoomName } from '../displayNames';
@@ -106,7 +107,7 @@ export const RoomRow = memo(function RoomRow({
     >
       {detailed ? (
         <>
-          {room.note_to_self || (!direct && !room.avatar) ? (
+          {room.note_to_self || !direct ? (
             <View style={[styles.detailedMark, { backgroundColor: palette.bubbleOwn }]}>
               {room.note_to_self ? (
                 <Icon name="note" size={18} color={palette.accent} />
@@ -135,19 +136,22 @@ export const RoomRow = memo(function RoomRow({
                 </Text>
               )}
             </View>
-            <View style={styles.line}>
-              <Text
-                style={[
-                  font.meta,
-                  styles.preview,
-                  { color: attention ? palette.text : palette.textMuted },
-                ]}
-                numberOfLines={1}
-              >
-                {preview ?? ''}
-              </Text>
-              <Badge count={badge} mention={room.mentions > 0} />
-            </View>
+            {/* No second line until the room's newest message is known: the name centres. */}
+            {preview || badge > 0 ? (
+              <View style={styles.line}>
+                <Text
+                  style={[
+                    font.meta,
+                    styles.preview,
+                    { color: attention ? palette.text : palette.textMuted },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {preview ?? ''}
+                </Text>
+                <Badge count={badge} mention={room.mentions > 0} />
+              </View>
+            ) : null}
           </View>
         </>
       ) : (

@@ -1,11 +1,13 @@
 {
   "mobile.tabs.home": "Start",
   "mobile.tabs.dms": "Direkt",
+  "mobile.tabs.rooms": "Räume",
   "mobile.shell.search": "Suchen oder Link einfügen",
   "mobile.shell.search_clear": "Suche löschen",
   "mobile.shell.room_hint": "Gedrückt halten für weitere Optionen",
   "mobile.shell.section_empty": "Halte eine Unterhaltung gedrückt, um sie hierher zu verschieben",
   "mobile.shell.dms_empty": "Beginne eine Unterhaltung mit jemandem, um sie hier zu sehen.",
+  "mobile.shell.rooms_empty": "Tritt einem Raum bei oder erstelle einen, um ihn hier zu sehen.",
   "mobile.shell.move_to_section": "In Abschnitt verschieben",
   "mobile.shell.remove_from_section": "Aus Abschnitt entfernen",
   "mobile.shell.channel_messages": "Nachrichten",
