@@ -1623,6 +1623,9 @@ fn every_demo_dialog_should_close_on_escape_even_when_a_field_is_focused() {
         if state.modal.is_none() {
             continue;
         }
+        // One press closes one layer: the theme editor goes back to the themes it opened over.
+        let back_to = matches!(state.modal, Some(crate::state::Modal::Theme(_)))
+            .then_some(crate::state::Modal::Settings(SettingsSection::Appearance));
         state.popover = None;
         state.preview = None;
         // A menu the dialog holds itself closes on the first Escape (tested on its own).
@@ -1632,7 +1635,7 @@ fn every_demo_dialog_should_close_on_escape_even_when_a_field_is_focused() {
         rt.frame(0.0);
         rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
         rt.frame(0.0);
-        assert!(rt.state.modal.is_none(), "{name} should close on Escape");
+        assert_eq!(rt.state.modal, back_to, "{name} should close on Escape");
         checked += 1;
     }
     assert!(checked >= 20, "exercise the app’s different dialog kinds");
@@ -3421,6 +3424,11 @@ fn choosing_chat_bubbles_in_the_appearance_settings_should_lay_messages_out_in_b
         s.open_settings();
         s.show_settings_section(SettingsSection::Appearance);
     });
+    // Below the colour mode and themes.
+    rt.update(|_, tx| tx.scroll_into_view_in("settings-body", "message-layout-bubbles".to_owned()));
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
     press(&mut rt, "message-layout-bubbles");
     assert_eq!(rt.state.settings.message_layout, crate::state::MessageLayout::Bubbles);
 }
@@ -5681,4 +5689,136 @@ fn the_drafts_bin_should_ask_before_throwing_the_draft_away() {
     press(&mut rt, "draft-discard-!design:example.org");
     assert!(matches!(rt.state.modal, Some(crate::state::Modal::Confirm(crate::state::Confirm::DiscardDraft { .. }))));
     assert!(rt.presented("draft-!design:example.org").is_some());
+}
+
+fn appearance(s: &mut State) {
+    s.open_settings();
+    s.show_settings_section(SettingsSection::Appearance);
+}
+
+#[test]
+fn pressing_a_themes_dark_swatch_should_choose_it_for_dark_mode_only() {
+    use crate::state::{Preset, ThemeId};
+    let mut rt = runtime(appearance);
+    press(&mut rt, "theme-claude-dark");
+    assert_eq!(rt.state.settings.dark_theme, ThemeId::Preset(Preset::Claude));
+    assert_eq!(rt.state.settings.light_theme, ThemeId::default());
+}
+
+#[test]
+fn choosing_dark_mode_should_paint_with_the_theme_chosen_for_it() {
+    use crate::state::{Preset, ThemeId};
+    let mut rt = runtime(appearance);
+    press(&mut rt, "theme-vercel-dark");
+    press(&mut rt, "appearance-dark");
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    let body = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("settings-body")).map(|e| e.fill);
+    assert_eq!(body, Some(Preset::Vercel.colors(true)[crate::state::Role::Background]));
+    assert_eq!(rt.state.settings.dark_theme, ThemeId::Preset(Preset::Vercel));
+}
+
+#[test]
+fn creating_a_theme_should_open_the_editor_over_appearance() {
+    let mut rt = runtime(appearance);
+    press(&mut rt, "theme-create");
+    assert!(rt.state.theme_editor().is_some());
+    assert!(rt.find("theme-editor").is_some() && rt.find("theme-color-primary").is_some());
+}
+
+#[test]
+fn advanced_should_show_every_colour_in_the_editor() {
+    let mut rt = runtime(|s| {
+        appearance(s);
+        s.create_theme();
+    });
+    assert!(rt.find("theme-color-rail").is_none());
+    press(&mut rt, "theme-advanced");
+    assert!(rt.find("theme-color-rail").is_some());
+}
+
+#[test]
+fn the_omarchy_theme_should_show_only_on_omarchy() {
+    let rt = runtime(appearance);
+    assert!(rt.find("theme-omarchy").is_none());
+    let rt = runtime(|s| {
+        s.omarchy = Some(crate::state::default_colors(true));
+        appearance(s);
+    });
+    assert!(rt.find("theme-omarchy").is_some());
+}
+
+#[test]
+fn tab_in_the_theme_editor_should_never_reach_the_settings_under_it() {
+    let mut rt = runtime(|s| {
+        appearance(s);
+        s.create_theme();
+    });
+    for _ in 0..40 {
+        rt.key(rune::KeyEvent { key: rune::Key::Tab, mods: rune::Mods::default() });
+        rt.frame(1.0 / 60.0);
+        let focused = rt.elements().into_iter().find(|e| e.focused);
+        assert!(
+            focused.as_ref().is_none_or(|e| e.path.contains("theme-editor") && !e.inert),
+            "{:?} took focus",
+            focused.map(|e| e.path)
+        );
+    }
+}
+
+#[test]
+fn a_press_beside_the_theme_editor_should_not_throw_the_theme_away() {
+    let mut rt = runtime(|s| {
+        appearance(s);
+        s.create_theme();
+    });
+    rt.pointer_down(20.0, 20.0);
+    rt.pointer_up(20.0, 20.0);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.theme_editor().is_some());
+}
+
+#[test]
+fn the_delete_confirmation_should_show_over_appearance() {
+    let mut rt = runtime(|s| {
+        appearance(s);
+        s.create_theme();
+        s.save_theme();
+        let id = s.settings.themes.first().map_or(0, |theme| theme.id);
+        s.edit_theme(id);
+    });
+    press(&mut rt, "theme-delete");
+    assert!(rt.find("confirm-dialog").is_some() && rt.find("settings-appearance").is_some());
+}
+
+#[test]
+fn apply_without_css_should_do_nothing() {
+    let mut rt = runtime(|s| {
+        appearance(s);
+        s.create_theme();
+        s.toggle_theme_css();
+    });
+    press(&mut rt, "theme-css-apply");
+    assert_eq!(rt.state.theme_editor().and_then(|editor| editor.css_applied), None);
+}
+
+#[test]
+fn a_chosen_theme_thats_gone_should_ring_the_default_it_paints_with() {
+    let rt = runtime(|s| {
+        appearance(s);
+        s.settings.light_theme = crate::state::ThemeId::Omarchy;
+        s.omarchy = None;
+    });
+    let ring = |rt: &Runtime<State>, key: &str| {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).and_then(|e| e.border_color).map(|c| c.a)
+    };
+    assert!(ring(&rt, "theme-default-light").is_some_and(|alpha| alpha > 0.0));
+}
+
+#[test]
+fn a_narrow_settings_page_should_fit_fewer_theme_cards_in_a_row() {
+    assert_eq!(super::themes::columns(800.0), 3);
+    assert_eq!(super::themes::columns(400.0), 2);
+    assert_eq!(super::themes::columns(120.0), 1);
 }

@@ -2303,3 +2303,33 @@ pub fn sticker_message(s: &mut State) {
     );
     demo_pack_pictures(s);
 }
+
+/// Themes to choose from: T3 Chat for light mode, the Default theme for dark, Omarchy's (as if
+/// on Omarchy) and one the user made.
+pub fn themes(s: &mut State) {
+    use crate::state::{CustomTheme, Preset, ThemeId};
+    s.omarchy = crate::state::omarchy_colors(OMARCHY_COLORS);
+    s.settings.light_theme = ThemeId::Preset(Preset::T3Chat);
+    s.settings.dark_theme = ThemeId::Preset(Preset::Default);
+    s.settings.appearance = crate::state::Appearance::Light;
+    let (light, dark) = (s.colors_of(ThemeId::Preset(Preset::Claude), false), s.colors_of(ThemeId::Omarchy, true));
+    s.settings.themes.push(CustomTheme { id: 1, name: "Ember".to_owned(), light, dark, hand_set: Vec::new() });
+}
+
+/// An Omarchy theme's `colors.toml`, as Omarchy writes one.
+const OMARCHY_COLORS: &str = r##"mode = "dark"
+
+accent = "#78824b"
+selection = "#383838"
+muted = "#666666"
+
+background = "#222222"
+dark_background = "#191919"
+darker_background = "#121212"
+lighter_background = "#2c2c2c"
+
+foreground = "#c2c2b0"
+red = "#685742"
+yellow = "#b36d43"
+green = "#5f875f"
+"##;

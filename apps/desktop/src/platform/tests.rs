@@ -194,3 +194,32 @@ fn a_tray_lost_while_the_window_shows_should_be_tried_again_when_due() {
 fn a_tray_lost_while_the_window_is_closed_should_quit() {
     assert_eq!(tray_step(false, Some(true), true), TrayStep::Quit);
 }
+
+#[test]
+fn themes_and_their_choices_should_survive_saving_and_loading_settings() {
+    let colors = |dark| crate::state::default_colors(dark);
+    let theme = CustomTheme {
+        id: 4,
+        name: "Ember".into(),
+        light: colors(false),
+        dark: colors(true),
+        hand_set: vec![(crate::state::EditMode::Dark, crate::state::Role::OwnBubble)],
+    };
+    // Saved colours are hex: a theme read back from hex reads back the same again.
+    let theme = CustomTheme::from_saved(&theme.saved());
+    let settings = Settings {
+        light_theme: ThemeId::Custom(4),
+        dark_theme: ThemeId::Omarchy,
+        themes: vec![theme],
+        ..Settings::fixed_english()
+    };
+    let mut prefs = Prefs::memory();
+    write_settings(&mut prefs, &settings).unwrap();
+    assert_eq!(load_settings(&prefs), settings);
+}
+
+#[test]
+fn older_settings_should_paint_with_the_default_theme() {
+    let settings = load_settings(&Prefs::memory());
+    assert_eq!((settings.light_theme, settings.dark_theme), (ThemeId::default(), ThemeId::default()));
+}

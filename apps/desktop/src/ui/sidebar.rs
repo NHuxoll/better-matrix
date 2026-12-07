@@ -284,17 +284,11 @@ fn room_row(
         (name.as_ref(), room.unread, room.mentions, room.marked_unread, room.notifications, room.kind, &room.dm_users),
         room.note_to_self,
         partner,
-        (&room.avatar, picture_ready, selected, dragged, colour_bits(p.sidebar_bg)),
+        (&room.avatar, picture_ready, selected, dragged, p.identity),
     );
     rune::memo(format!("room-{}", room.room_id), version, || {
         build_room_row(room, &name, partner, selected, dragged, media, p)
     })
-}
-
-/// A colour as its exact bits, for a memo's version: the palette's identity, without formatting
-/// it for every row.
-fn colour_bits(colour: rune::Color) -> [u32; 4] {
-    [colour.r.to_bits(), colour.g.to_bits(), colour.b.to_bits(), colour.a.to_bits()]
 }
 
 /// The one other person in a direct chat of two, when it is one: a chat marked direct with one

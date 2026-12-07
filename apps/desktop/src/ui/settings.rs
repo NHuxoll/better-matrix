@@ -13,11 +13,14 @@ use super::room_menu::{mode_id, modes};
 use super::theme::{Palette, font};
 use crate::i18n::{Language, t, tf};
 use crate::state::{
-    AccountData, Appearance, ContactStep, Emoticons, GifKey, MessageLayout, NameFormat, Popover, SelectFor,
-    SettingsSection, State, Zoom,
+    AccountData, ContactStep, Emoticons, GifKey, MessageLayout, NameFormat, Popover, SelectFor, SettingsSection, State,
+    Zoom,
 };
 use crate::third_party;
 use matrix_core::{ContactDetail, ContactKind, OfflineDevice, RecoveryStatus, Session, SignInMethod};
+
+/// The widest a section's page grows, padding included.
+const MAX_BODY: f32 = 840.0;
 
 /// How much of the whole window (rail and sidebar included) the modal takes, each way.
 const SHARE: f32 = 0.9;
@@ -38,7 +41,7 @@ pub fn settings(s: &State, section: SettingsSection, window: [f32; 2], p: &Palet
         .gap(2.0)
         .fill(p.sidebar_bg)
         .border_sides([0.0, 1.0, 0.0, 0.0], p.divider)
-        .child(text(t!("settings.title")).font(font::WORKSPACE).color(p.text).px(10.0).py(10.0))
+        .child(text(t!("settings.title")).font(font::WORKSPACE).color(p.sidebar_text).px(10.0).py(10.0))
         .child(nav_heading(t!("settings.preferences_group"), p))
         .children(SettingsSection::PREFERENCES.map(|item| nav_item(item, section, p)))
         .child(nav_heading(t!("settings.account_group"), p).mt(12.0))
@@ -48,7 +51,8 @@ pub fn settings(s: &State, section: SettingsSection, window: [f32; 2], p: &Palet
 
     let body = match section {
         SettingsSection::General => general(s, p),
-        SettingsSection::Appearance => appearance(s, p),
+        // The page's width inside its padding, for how many theme cards fit side by side.
+        SettingsSection::Appearance => appearance(s, content_width.min(MAX_BODY) - 2.0 * gutter, p),
         SettingsSection::MessagesMedia => messages_media(s, p),
         SettingsSection::Profile => profile(s, p),
         SettingsSection::Notifications => notifications(s, p),
@@ -83,7 +87,7 @@ pub fn settings(s: &State, section: SettingsSection, window: [f32; 2], p: &Palet
             .scroll(ScrollSpec { stick_bottom: false })
             // Scope descendant identities to the section, so Rune cannot tween an old
             // control's colours into an unrelated heading or avatar.
-            .child(body.key(format!("settings-section-{}", section.id())).max_w(840.0).padding(gutter)),
+            .child(body.key(format!("settings-section-{}", section.id())).max_w(MAX_BODY).padding(gutter)),
     );
 
     // The border sits on a frame around the clipped panes, so the sidebar's fill can't cover it.
@@ -101,7 +105,7 @@ pub fn settings(s: &State, section: SettingsSection, window: [f32; 2], p: &Palet
 }
 
 fn nav_heading(title: &str, p: &Palette) -> El {
-    text(title.to_owned()).font(font::META).color(p.text_muted).px(10.0).py(4.0)
+    text(title.to_owned()).font(font::META).color(p.sidebar_text_muted).px(10.0).py(4.0)
 }
 
 fn nav_item(item: SettingsSection, section: SettingsSection, p: &Palette) -> El {
@@ -127,18 +131,18 @@ fn nav_item(item: SettingsSection, section: SettingsSection, p: &Palette) -> El 
         .gap(9.0)
         .center_y()
         .radius(7.0)
-        .fill(if selected { p.accent.alpha(0.13) } else { Color::TRANSPARENT })
-        .hover(p.hover.alpha(p.hover.a * 2.0))
+        .fill(if selected { p.sidebar_selected } else { Color::TRANSPARENT })
+        .hover(p.sidebar_hover.alpha(p.sidebar_hover.a * 2.0))
         .role("tab")
         .cursor(rune::Cursor::Pointer)
         .checked(selected)
         .focusable(true)
         .label(item.label())
-        .child(icon(glyph, 16.0).color(if selected { p.accent } else { p.text_muted }))
+        .child(icon(glyph, 16.0).color(if selected { p.sidebar_selected_text } else { p.sidebar_text_muted }))
         .child(
             text(item.label())
                 .font(if selected { font::BODY_STRONG } else { font::BODY })
-                .color(p.text)
+                .color(if selected { p.sidebar_selected_text } else { p.sidebar_text })
                 .grow(1.0)
                 .min_w(0.0)
                 .wrap(),
@@ -383,15 +387,9 @@ fn giphy_key(s: &State, p: &Palette) -> El {
         )
 }
 
-/// How the app looks: the theme, message layout and interface size.
-fn appearance(s: &State, p: &Palette) -> El {
-    let themes = Appearance::ALL.into_iter().fold(col().w_full().gap(8.0), |list, appearance| {
-        list.child(
-            choice_row(appearance.label(), None, s.settings.appearance == appearance, p)
-                .key(format!("appearance-{}", appearance.id()))
-                .on_press(move |s: &mut State| s.set_appearance(appearance)),
-        )
-    });
+/// How the app looks: the colour mode and themes, message layout and interface size.
+fn appearance(s: &State, width: f32, p: &Palette) -> El {
+    let columns = super::themes::columns(width);
     let layouts = MessageLayout::ALL.into_iter().fold(col().w_full().gap(8.0), |list, layout| {
         list.child(
             choice_row(layout.label(), Some(layout.hint()), s.settings.message_layout == layout, p)
@@ -400,7 +398,9 @@ fn appearance(s: &State, p: &Palette) -> El {
         )
     });
     cards()
-        .child(setting_card(&icons::SUN_MOON, t!("settings.theme"), t!("settings.theme_hint"), themes, p))
+        .gap(24.0)
+        .child(super::themes::color_mode(s, columns, p))
+        .child(super::themes::themes(s, columns, p))
         .child(setting_card(&icons::THREAD, t!("settings.messages"), t!("settings.messages_hint"), layouts, p))
         .child(setting_card(&icons::ZOOM, t!("settings.zoom"), t!("settings.zoom_hint"), zoom(s, p), p))
 }
@@ -669,6 +669,7 @@ fn select_key(of: &SelectFor) -> String {
         SelectFor::Notifications(account) => format!("select-default-{account}"),
         SelectFor::Ring => "select-ring".into(),
         SelectFor::Device(kind) => format!("select-device-{kind:?}"),
+        SelectFor::ThemeBase => "select-theme-base".into(),
         SelectFor::Permission(permission) => super::admin::permission_key(*permission),
     }
 }
@@ -746,6 +747,17 @@ pub fn select_options(s: &State, of: &SelectFor, p: &Palette) -> El {
             })
             .collect(),
         SelectFor::Device(kind) => device_options(s, *kind, p),
+        SelectFor::ThemeBase => {
+            let current = s.theme_editor().map(|editor| editor.base);
+            s.themes()
+                .into_iter()
+                .map(|id| {
+                    select_option(&s.theme_name(id), None, current == Some(id), p)
+                        .key(format!("theme-base-{}", id.id()))
+                        .on_press(move |s: &mut State| s.choose_theme_base(id))
+                })
+                .collect()
+        }
         // The room settings' permission selects are the room settings' to list.
         SelectFor::Permission(permission) => return super::admin::permission_options(s, *permission, p),
     };
@@ -791,14 +803,10 @@ fn device_options(s: &State, kind: matrix_core::DeviceKind, p: &Palette) -> Vec<
     options
 }
 
-/// The dimmed layer behind any modal; a press on it closes the modal.
-pub fn backdrop() -> El {
-    el().key("modal-backdrop")
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .fill(Color::BLACK.alpha(0.45))
-        .on_press(State::close_modal)
+/// The dimmed layer behind any modal; a press on it closes the modal when `closes`.
+pub fn backdrop(closes: bool) -> El {
+    let backdrop = el().key("modal-backdrop").absolute(0.0, 0.0).w_full().h_full().fill(Color::BLACK.alpha(0.45));
+    if closes { backdrop.on_press(State::close_modal) } else { backdrop }
 }
 
 /// Whose account the page shows, with avatar, name and ID.

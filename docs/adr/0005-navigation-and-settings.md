@@ -334,7 +334,8 @@ Date: 2026-11-22
   - Choices with more than a couple of options (language, each account's notifications,
     the ring, devices) are selects: the current choice in a button that opens its list
     (`select_button`, `select_option`, `select_menu`; `Popover::Select(SelectFor)`). The list
-    draws above the settings modal. The theme, message layout and emoticons use radio rows.
+    draws above the settings modal. The colour mode and themes use cards (below); the message
+    layout and emoticons use radio rows.
     On/off options use switches with their explanations visible in either state.
   - The navigation groups preferences and account pages. General holds language, name
     format, close to tray (desktop) and developer tools. Appearance holds theme, interface size and message layout
@@ -380,6 +381,72 @@ Date: 2026-11-22
     are listed by hand in the script (`BUNDLED`).
   - `bun run lint` runs `third-party:check`, so a dependency change that isn't listed fails.
   - The list stays behind a button and is virtualized when shown: it runs to hundreds of rows.
+- **Themes (desktop):** Appearance opens with the colour mode (System, Light, Dark), three cards
+  each drawing a little window in the colours it would show (System half light, half dark), then
+  the themes. Light and dark mode each choose their own theme (`Settings::light_theme`,
+  `dark_theme`): a theme's card has a light and a dark swatch, and pressing one chooses that
+  theme for that mode, which then wears a ring and its sun or moon.
+  - A theme is a colour for every `Palette` role (`themes::Role`, `Colors`), named by its CSS
+    custom property: shadcn's where shadcn has the role (`--background`, `--primary`,
+    `--sidebar-accent`), the app's own otherwise (`--bubble-own`, `--rail`). A token set without
+    the roles made from it (hover, rail, own bubble, unread tint) moves them too
+    (`Colors::with_tokens`); tweakcn's `--sidebar-border` is not read, since themes set it
+    carelessly (Claude's dark one is near white), and the sidebar's divider follows `--border`.
+    `--sidebar-background` reads as `--sidebar`. Blocks read by their selector alone (`:root`,
+    `html`, `.light` for light; `.dark`, `:root.dark` for dark; a list such as `:root, .dark` for
+    each it names), so a component's `.dark .button` is passed over. `@layer` is looked through,
+    `@media (prefers-color-scheme: dark)` (that query alone, spaced or minified) makes the rules
+    in it dark mode's,
+    and any other
+    at-rule (`@media print`, `@theme`) is passed over with everything in it.
+  - Presets: Default (the app's own colours), and Claude, T3 Chat and Vercel, their tweakcn
+    tokens written into the source as CSS and read once through the same path as pasted CSS.
+    Nothing is fetched. Claude's light and T3 Chat's dark `--destructive` are left out: they sit
+    too close to their background to read, and the app's own danger does; a test holds every
+    preset's danger apart from its background.
+  - On Omarchy (Linux, with `$XDG_STATE_HOME/omarchy/current/theme/colors.toml`), an Omarchy
+    theme follows the desktop's current theme: background, foreground, accent, selection, red,
+    green and yellow, with the rest made from them by `Colors::from_main`. Its one set of colours
+    serves either mode. It is read at launch before the first frame, and again off the UI thread
+    whenever the window comes to the front, and once more a few seconds after (skipped where
+    there is no Omarchy state folder at all), rather than
+    watched: a theme switch happens from Omarchy's menu, away from the window, which can get focus
+    back before the switch has written the new colours. A failed read keeps the colours last read.
+  - The user's themes (`CustomTheme`) are made in the theme editor (`Modal::Theme`), over the
+    dimmed Appearance page it returns to: a name, the theme it starts from (choosing another
+    refills every colour), Light or Dark to show that mode's fields, the five main colours or,
+    under Advanced, every role, each a swatch and a field taking hex, `rgb()`, `hsl()` or
+    `oklch()`. Custom CSS takes a theme's variables as tweakcn or shadcn export them (`:root` for
+    light, `.dark` for dark, loose ones for the mode showing); Apply fills the fields from it
+    and says how many colours it set. Typing a main colour (background, text, accent, sidebar)
+    makes every colour not set by hand again from the four (`Colors::from_main`: surfaces and
+    dividers as the text over the background at a few strengths), so five fields make a readable
+    theme. Which colours were set by hand is saved with the theme (and kept by a copy of it), so
+    a theme reopened keeps them and remakes the rest, the roles following a hand-set colour
+    following it; CSS applied leaves colours set by hand that it doesn't name (or
+    that don't read), and a main colour it names makes the rest as typing it would. Sidebar text that wouldn't
+    read on the sidebar (a black sidebar under dark text) turns near white or near black, and
+    muted sidebar text (room names) is made on the sidebar, not the page. In the editor both,
+    and the selected room's text on its fill (a translucent fill as seen over the sidebar, blended in sRGB as Rune paints it), are
+    made again from the final colours after every change, typed or from CSS, unless set by hand
+    themselves. Save
+    waits for a name and a colour in every field, and names the mode holding one
+    that doesn't read. Create
+    theme starts from light mode's theme; a card's copy button starts from that theme; Import
+    opens the editor with its CSS open. A new theme is chosen for both modes; Delete, in the
+    editor of a theme the user made, asks first by its saved name (`Confirm::DeleteTheme`, whose
+    Cancel goes back to the editor as left, both over the dimmed Appearance page) and puts the
+    modes using it back on Default. A press on the backdrop beside the editor doesn't close it,
+    so a stray click keeps a theme half made; its Cancel, close button and Escape do.
+  - Saved with the settings: each mode's choice by id, and the user's themes as every token
+    with its colour in hex, plus the tokens set by hand in each mode. A chosen theme that's gone
+    paints as Default, whose swatch then wears the ring.
+  - Settings' section list paints with the sidebar roles, as the room sidebar does (its
+    selected section as a selected room), since it sits on the sidebar's colour.
+  - `Palette::identity` hashes its colours; the sidebar's memoised room rows key on it, so any
+    colour a theme changes repaints them.
+  - Whether a palette is dark goes by its background, not the mode, so code colours and the
+    sign-in backdrop suit a dark theme chosen for light mode. Phones keep their own palette.
 - **Interface size:** `Cx::zoom(settings.zoom.factor())`, Rune's page zoom, on every run.
   - `Zoom` steps through 67, 75, 80, 90, 100, 110, 125, 150, 175%; 100% is the default.
   - Settings, Appearance has − / + and Reset; no shortcuts.

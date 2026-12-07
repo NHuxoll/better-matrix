@@ -93,9 +93,7 @@ pub fn composer(s: &State, target: ComposerTarget, placeholder: &str, p: &Palett
                 .key(key(target, "composer-scroll"))
                 .px(16.0)
                 .children(selection_caret(s, target, cx))
-                .scroll_bar_styled(
-                    ScrollBarStyle::neutral(s.dark(cx.system_dark())).thumb(p.divider).thumb_hover(p.text_muted),
-                ),
+                .scroll_bar_styled(ScrollBarStyle::neutral(p.dark).thumb(p.divider).thumb_hover(p.text_muted)),
         );
 
     let mut frame = col()

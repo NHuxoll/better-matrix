@@ -56,6 +56,7 @@ mod sign_in;
 mod slash;
 mod status_message;
 mod suggest;
+mod themes;
 mod typing;
 mod typst;
 mod updates;
@@ -125,6 +126,12 @@ pub use status_message::{
     Expiry as StatusExpiry, ExpiryPicker as StatusExpiryPicker, leading_emoji, suggestions as status_suggestions,
 };
 pub use suggest::{Suggestion, Trigger};
+#[cfg(test)]
+pub use themes::default_colors;
+pub use themes::{
+    Colors, CustomTheme, EditMode, Preset, Role, SavedTheme, ThemeEditor, ThemeField, ThemeId, colors_of,
+    omarchy_colors,
+};
 pub use typst::{TypstForm, TypstPreview};
 pub use updates::Update;
 pub use widgets::{PromptKey, VideoOption, WidgetPermissions, WidgetPrompt};
@@ -226,6 +233,8 @@ pub enum SelectFor {
     Ring,
     /// A microphone, speaker or camera.
     Device(matrix_core::DeviceKind),
+    /// The theme a theme being made starts from.
+    ThemeBase,
     /// The level a permission asks for, in the open room settings.
     Permission(matrix_core::Permission),
 }
@@ -514,6 +523,8 @@ pub enum Modal {
         space: String,
     },
     Settings(SettingsSection),
+    /// Making or changing a theme, over Settings → Appearance, where it returns.
+    Theme(Box<ThemeEditor>),
     /// Signing in to another account over the current conversation.
     SignIn,
     /// Writing a poll (`State::poll_form`).
@@ -656,7 +667,7 @@ pub struct ReportForm {
 }
 
 /// An action that waits for the user's confirmation. New destructive actions are new variants.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Confirm {
     LeaveRoom {
         account: AccountId,
@@ -695,6 +706,11 @@ pub enum Confirm {
     DiscardDraft {
         account: AccountId,
         key: TimelineKey,
+    },
+    /// Delete a theme the user made, from its editor (which Cancel goes back to).
+    DeleteTheme {
+        name: String,
+        editor: Box<ThemeEditor>,
     },
     /// End a poll: nobody can vote after, and it can't be opened again.
     EndPoll {
@@ -1197,6 +1213,9 @@ pub struct State {
     pub third_party_shown: bool,
     /// A newer desktop release, offered until the user chooses to install it.
     pub update: Update,
+    /// The Omarchy desktop's current theme, when the app runs on Omarchy: the Omarchy theme's
+    /// colours, read at launch and again whenever the window comes back to the front.
+    pub omarchy: Option<Colors>,
     /// A file drag is over the room, for the drop highlight.
     pub drop_hover: bool,
     /// Whether the window has keyboard focus; notifications for the open room are skipped then.
@@ -1325,6 +1344,7 @@ impl State {
             name_format_draft: NameFormatDraft::of(&settings.custom_names),
             third_party_shown: false,
             update: Update::default(),
+            omarchy: None,
             settings,
             drop_hover: false,
             window_focused: true,
@@ -1434,6 +1454,22 @@ impl State {
             Appearance::Light => false,
             Appearance::Dark => true,
         }
+    }
+
+    /// The colours the app paints with: the theme chosen for the mode showing.
+    pub fn theme_colors(&self, system_dark: bool) -> Colors {
+        self.mode_colors(self.dark(system_dark))
+    }
+
+    /// The colours of the theme chosen for light or dark mode.
+    pub fn mode_colors(&self, dark: bool) -> Colors {
+        let id = if dark { self.settings.dark_theme } else { self.settings.light_theme };
+        self.colors_of(id, dark)
+    }
+
+    /// The colours `id` paints with in light or dark mode.
+    pub fn colors_of(&self, id: ThemeId, dark: bool) -> Colors {
+        colors_of(id, dark, self.omarchy.as_ref(), &self.settings.themes)
     }
 
     // ----- engine --------------------------------------------------------------------------
@@ -2751,6 +2787,10 @@ impl State {
             // What failed to load while away (asleep, the network not back yet) loads now,
             // rather than showing as a link until its wait ends.
             self.gifs.try_shown_again();
+            // Omarchy's theme may have changed while the window was behind (its menu, a
+            // terminal), or not have been there to read at launch: it arrives through
+            // `omarchy_theme_read`.
+            self.shell.read_omarchy_theme();
         }
         // Linked GIFs play only while someone can see them.
         self.fetch_linked(std::time::Instant::now());
@@ -4799,6 +4839,12 @@ impl State {
                 self.discard_draft(account, &key);
                 return;
             }
+            Confirm::DeleteTheme { editor, .. } => {
+                if let Some(id) = editor.editing {
+                    self.delete_theme(id);
+                }
+                return;
+            }
             other => other,
         };
         let (command, purpose) = match confirm {
@@ -4825,7 +4871,10 @@ impl State {
                 self.change_safety(&account, matrix_core::SafetyChange::Ignore { user_id, ignored: true }, decline);
                 return;
             }
-            Confirm::Deactivate { .. } | Confirm::CopyToStickers { .. } | Confirm::DiscardDraft { .. } => return,
+            Confirm::Deactivate { .. }
+            | Confirm::CopyToStickers { .. }
+            | Confirm::DiscardDraft { .. }
+            | Confirm::DeleteTheme { .. } => return,
         };
         self.dispatch(command, purpose);
     }
@@ -5413,6 +5462,10 @@ impl State {
                 }
             }
             Some(Modal::Packs) => self.pack_manager = None,
+            // A theme left unsaved goes back to the themes it was made among.
+            Some(Modal::Theme(_)) => self.modal = Some(Modal::Settings(SettingsSection::Appearance)),
+            // Not deleting goes back to the theme's editor as it was left.
+            Some(Modal::Confirm(Confirm::DeleteTheme { editor, .. })) => self.modal = Some(Modal::Theme(editor)),
             Some(Modal::Typst) => self.keep_typst_draft(),
             _ => {}
         }

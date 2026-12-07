@@ -1,11 +1,15 @@
 //! Semantic colours for the whole app. Views read roles (`sidebar_text`, `unread`, …), never
-//! raw colours, so a new theme or appearance is one constructor here.
+//! raw colours; the theme chosen for the mode showing fills them ([`Palette::new`]).
 
-use rune::{Color, oklch, oklcha};
+use rune::{Color, oklch};
+
+use crate::state::{Colors, Role};
 
 /// Every colour role the UI paints with.
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
+    /// Which colours these are ([`Colors::identity`]), for a memo's version.
+    pub identity: u64,
     pub dark: bool,
     pub rail_bg: Color,
     pub sidebar_bg: Color,
@@ -39,115 +43,48 @@ pub struct Palette {
     pub syntax: rune_kit::syntax::SyntaxTheme,
 }
 
-/// The app's palette, light or dark: the design tokens (`--background`, `--primary`,
-/// `--sidebar-accent`, …) mapped onto the roles views paint with. The sidebar follows the
-/// appearance like the content pane; the rail sits a step darker than the sidebar.
-pub fn palette(dark: bool) -> Palette {
-    let primary = oklch(0.6231, 0.1880, 259.8145);
-    let destructive = oklch(0.6368, 0.2078, 25.3313);
-    let (sidebar, content) = if dark {
-        (
-            Sidebar {
-                rail_bg: oklch(0.17, 0.0, 0.0),
-                sidebar_bg: oklch(0.2046, 0.0, 0.0),
-                sidebar_text: oklch(0.9219, 0.0, 0.0),
-                sidebar_text_muted: oklch(0.7155, 0.0, 0.0),
-                sidebar_hover: oklcha(1.0, 0.0, 0.0, 0.06),
-                sidebar_selected: oklch(0.3791, 0.1378, 265.5222),
-                sidebar_unread: oklcha(0.6231, 0.1880, 259.8145, 0.18),
-                sidebar_selected_text: oklch(0.8823, 0.0571, 254.1284),
-                sidebar_divider: oklch(0.3715, 0.0, 0.0),
-            },
-            Content {
-                bg: oklch(0.2046, 0.0, 0.0),
-                surface: oklch(0.2686, 0.0, 0.0),
-                text: oklch(0.9219, 0.0, 0.0),
-                text_muted: oklch(0.7155, 0.0, 0.0),
-                divider: oklch(0.3715, 0.0, 0.0),
-                hover: oklcha(1.0, 0.0, 0.0, 0.05),
-                bubble: oklch(0.2840, 0.0, 0.0),
-                bubble_own: oklch(0.2700, 0.0400, 262.0),
-                bubble_meta: oklch(0.7155, 0.0, 0.0),
-            },
-        )
-    } else {
-        (
-            Sidebar {
-                rail_bg: oklch(0.9670, 0.0029, 264.5419),
-                sidebar_bg: oklch(0.9846, 0.0017, 247.8389),
-                sidebar_text: oklch(0.3211, 0.0, 0.0),
-                sidebar_text_muted: oklch(0.5510, 0.0234, 264.3637),
-                sidebar_hover: oklcha(0.0, 0.0, 0.0, 0.05),
-                sidebar_selected: oklch(0.9514, 0.0250, 236.8242),
-                sidebar_unread: oklcha(0.6231, 0.1880, 259.8145, 0.12),
-                sidebar_selected_text: oklch(0.3791, 0.1378, 265.5222),
-                sidebar_divider: oklch(0.9276, 0.0058, 264.5313),
-            },
-            Content {
-                bg: oklch(1.0, 0.0, 0.0),
-                surface: oklch(0.9846, 0.0017, 247.8389),
-                text: oklch(0.3211, 0.0, 0.0),
-                text_muted: oklch(0.5510, 0.0234, 264.3637),
-                divider: oklch(0.9276, 0.0058, 264.5313),
-                hover: oklcha(0.0, 0.0, 0.0, 0.04),
-                bubble: oklch(0.9550, 0.0040, 264.0),
-                bubble_own: oklch(0.9300, 0.0350, 255.0),
-                bubble_meta: oklch(0.4500, 0.0250, 264.0),
-            },
-        )
-    };
-    Palette {
-        dark,
-        syntax: rune_kit::syntax::SyntaxTheme::neutral(dark),
-        rail_bg: sidebar.rail_bg,
-        sidebar_bg: sidebar.sidebar_bg,
-        sidebar_text: sidebar.sidebar_text,
-        sidebar_text_muted: sidebar.sidebar_text_muted,
-        sidebar_hover: sidebar.sidebar_hover,
-        sidebar_selected: sidebar.sidebar_selected,
-        sidebar_unread: sidebar.sidebar_unread,
-        sidebar_selected_text: sidebar.sidebar_selected_text,
-        sidebar_divider: sidebar.sidebar_divider,
-        bg: content.bg,
-        surface: content.surface,
-        text: content.text,
-        text_muted: content.text_muted,
-        divider: content.divider,
-        hover: content.hover,
-        bubble: content.bubble,
-        bubble_own: content.bubble_own,
-        bubble_meta: content.bubble_meta,
-        accent: primary,
-        on_accent: oklch(1.0, 0.0, 0.0),
-        mention: destructive,
-        danger: destructive,
-        success: oklch(0.68, 0.15, 150.0),
-        warning: oklch(0.78, 0.15, 75.0),
+impl Palette {
+    /// The roles views paint with, from a theme's colours ([`crate::state::themes`]). Whether
+    /// it is dark goes by the background, so a dark theme chosen for light mode still draws
+    /// code and the sign-in backdrop for a dark background.
+    pub fn new(c: &Colors) -> Palette {
+        let dark = c.dark();
+        Palette {
+            identity: c.identity(),
+            dark,
+            syntax: rune_kit::syntax::SyntaxTheme::neutral(dark),
+            rail_bg: c[Role::Rail],
+            sidebar_bg: c[Role::Sidebar],
+            sidebar_text: c[Role::SidebarText],
+            sidebar_text_muted: c[Role::SidebarTextMuted],
+            sidebar_hover: c[Role::SidebarHover],
+            sidebar_selected: c[Role::SidebarSelected],
+            sidebar_unread: c[Role::SidebarUnread],
+            sidebar_selected_text: c[Role::SidebarSelectedText],
+            sidebar_divider: c[Role::SidebarDivider],
+            bg: c[Role::Background],
+            surface: c[Role::Surface],
+            text: c[Role::Text],
+            text_muted: c[Role::TextMuted],
+            divider: c[Role::Divider],
+            hover: c[Role::Hover],
+            bubble: c[Role::Bubble],
+            bubble_own: c[Role::OwnBubble],
+            bubble_meta: c[Role::BubbleMeta],
+            accent: c[Role::Accent],
+            on_accent: c[Role::OnAccent],
+            mention: c[Role::Mention],
+            danger: c[Role::Danger],
+            success: c[Role::Success],
+            warning: c[Role::Warning],
+        }
     }
 }
 
-struct Sidebar {
-    rail_bg: Color,
-    sidebar_bg: Color,
-    sidebar_text: Color,
-    sidebar_text_muted: Color,
-    sidebar_hover: Color,
-    sidebar_selected: Color,
-    sidebar_unread: Color,
-    sidebar_selected_text: Color,
-    sidebar_divider: Color,
-}
-
-struct Content {
-    bg: Color,
-    surface: Color,
-    text: Color,
-    text_muted: Color,
-    divider: Color,
-    hover: Color,
-    bubble: Color,
-    bubble_own: Color,
-    bubble_meta: Color,
+/// The Default theme's palette, light or dark.
+#[cfg(test)]
+pub fn palette(dark: bool) -> Palette {
+    Palette::new(&crate::state::default_colors(dark))
 }
 
 /// A stable colour per Matrix ID, for avatars and sender names.

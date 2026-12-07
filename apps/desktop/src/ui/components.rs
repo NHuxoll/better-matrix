@@ -270,7 +270,9 @@ pub fn choice_row(title: &str, hint: Option<&str>, selected: bool, p: &Palette) 
 /// A setting that is on or off: its title and optional hint, and a switch at the end. The
 /// caller adds `key` and `on_press`.
 pub fn switch_row(title: &str, hint: Option<&str>, on: bool, p: &Palette) -> El {
-    let knob = el().size(16.0, 16.0).radius(8.0).fill(Color::WHITE);
+    // On, the knob takes the colour made for the accent: a white accent (Vercel's dark theme)
+    // would hide a white one.
+    let knob = el().size(16.0, 16.0).radius(8.0).fill(if on { p.on_accent } else { Color::WHITE });
     let track = row()
         .w(36.0)
         .h(20.0)

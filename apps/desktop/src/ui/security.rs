@@ -39,6 +39,7 @@ pub fn dialog_for(modal: &Modal, p: &Palette) -> Option<El> {
         | Modal::Saved(_)
         | Modal::Translate(_)
         | Modal::Settings(_)
+        | Modal::Theme(_)
         | Modal::SignIn
         | Modal::Confirm(_)
         | Modal::Invite { .. }
