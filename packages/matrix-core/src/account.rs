@@ -289,6 +289,8 @@ pub(crate) struct RoomCache {
     joined: std::collections::BTreeSet<String>,
     /// Whether a list was built from it yet: the first is, even when empty.
     listed: bool,
+    /// Each room's latest message reported from what the SDK keeps, by event ID.
+    latest: HashMap<String, String>,
 }
 
 /// Puts `value` under `id`; true when that changed what `map` held.
@@ -966,6 +968,33 @@ impl Account {
                 SignInMethod::Password
             },
         }
+    }
+
+    /// The latest messages the SDK keeps for the joined rooms in `changed` (every one when
+    /// `None`) not reported yet, by room: what room lists preview from the start, before a sync
+    /// brings a room anything new or its timeline is opened, and once a message that couldn't be
+    /// read yet is decrypted.
+    pub(crate) async fn new_latest_messages(
+        &self,
+        cache: &mut RoomCache,
+        changed: Option<&HashSet<String>>,
+    ) -> Vec<(String, crate::Message)> {
+        let (mut found, mut joined) = (Vec::new(), HashSet::new());
+        for room in self.client.joined_rooms() {
+            let id = room.room_id().to_string();
+            joined.insert(id.clone());
+            if changed.is_some_and(|changed| !changed.contains(&id)) || room.is_space() {
+                continue;
+            }
+            let Some(message) = convert::stored_latest_message(&room).await else { continue };
+            if cache.latest.get(&id) != Some(&message.event_id) {
+                cache.latest.insert(id.clone(), message.event_id.clone());
+                found.push((id, message));
+            }
+        }
+        // Left rooms: one rejoined reports its latest message again.
+        cache.latest.retain(|id, _| joined.contains(id));
+        found
     }
 
     /// Every joined room and space, each sorted by name, re-reading only the rooms in

@@ -31,7 +31,10 @@ see who is typing there.
   - Sync reports each room's newest message (`Event::LatestMessage`) for the room list and the
     overview, which open no timeline. Across restarts the room list's order comes from the
     store's latest event (`RoomSummary::activity_ms`; the room list re-reads a room when the SDK
-    says its latest event changed).
+    says its latest event changed). That latest event, when it is a message, is reported as
+    `LatestMessage` too, once per event (the room cache holds what was reported): from the start,
+    before any sync, and when the SDK works out a newer one (a message decrypted late), so a room
+    never opened still shows its preview.
 - **Timeline keys:** every timeline is a `TimelineKey { room_id, thread }`: the room's main
   timeline (thread replies hidden) or one thread, focused on its root.
   - Opening, closing, paging, sending and reacting all take a key, so the thread panel is a
@@ -565,7 +568,8 @@ see who is typing there.
   - The desktop keeps the list while the room is open and forgets it on close.
   - The typing line sits under the room's composer at a fixed height: up to three faces, three
     dots pulsing on Rune's clock (no rebuilds), and "Ada is typing…", "Ada and Grace are
-    typing…" or "Ada, Grace and 2 others are typing…".
+    typing…" or "Ada, Grace and 2 others are typing…". On mobile it is the timeline's footer,
+    under the newest message and scrolling with it, and takes no room while nobody types.
 - **Typing, sent:** `poll` runs `state::typing::Typing`, which compares the composers' drafts
   and yields `Command::Typing`.
   - A changed, non-empty draft says "typing" at most every 3 s (`REPEAT`); the SDK repeats it

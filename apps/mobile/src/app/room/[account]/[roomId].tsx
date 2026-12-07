@@ -101,8 +101,8 @@ export default function RoomScreen() {
           account={account}
           timelineKey={key}
           target={eventId ?? null}
+          footer={<TypingLine account={account} roomId={roomId} />}
         />
-        <TypingLine account={account} roomId={roomId} />
       </Conversation>
     </>
   );

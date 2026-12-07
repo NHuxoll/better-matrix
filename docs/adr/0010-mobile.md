@@ -174,6 +174,8 @@ Date: 2026-11-16
   does. + opens every other option in the keyboard's place (photos and videos, camera, files,
   poll, location, stickers & GIFs, formatting, emoji), four to a row; formatting, once picked, puts the
   toolbar above the row until it is closed. A long press on Send schedules the message (below).
+  The keyboard goes away as in other chat apps: dragged down with the timeline, or with a tap
+  anywhere in the timeline (a tap on a message, a reaction or a link too; scrolling doesn't).
 - **The composer writes formatting as markers.** The native text field holds plain text;
   `Format`s insert and remove markdown-style markers (`**bold**`, `_italic_`, `~~strike~~`,
   `` `code` ``, `[text](url)`, `- `/`1. ` lists, `> ` quotes, ``` fences), and lists and quotes

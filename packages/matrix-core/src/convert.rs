@@ -273,6 +273,14 @@ pub(crate) async fn latest_message(room: &Room, events: &[TimelineEvent]) -> Opt
     None
 }
 
+/// The room's latest event as the SDK works it out and stores it, as a message if it is one.
+pub(crate) async fn stored_latest_message(room: &Room) -> Option<Message> {
+    let matrix_sdk_base::latest_event::LatestEventValue::Remote(event) = room.latest_event() else {
+        return None;
+    };
+    message(room, &event).await
+}
+
 /// The event as a message, if it is one ([`messages`]).
 async fn message(room: &Room, event: &TimelineEvent) -> Option<Message> {
     let raw = event.raw();
@@ -739,6 +747,51 @@ mod tests {
         assert_eq!(summaries[0].latest_event_id.as_deref(), Some("$old"));
         assert_eq!(summaries[1].latest_event_id.as_deref(), Some("$new"));
         assert_ne!(summaries[0], summaries[1]);
+    }
+
+    /// A synced account whose room's stored latest event is a message, `$latest`.
+    async fn with_stored_latest() -> (crate::test_server::Server, crate::Account, Room) {
+        use matrix_sdk_base::{RoomInfoNotableUpdateReasons, latest_event::LatestEventValue};
+
+        let server = crate::test_server::Server::new(crate::test_server::thread_response);
+        let account = crate::Account::for_test(&server.url()).await;
+        account.client().sync_once(matrix_sdk::config::SyncSettings::default()).await.expect("initial sync");
+        let room = account.client().get_room(matrix_sdk::ruma::room_id!("!room:example.org")).expect("room");
+        let message = event(serde_json::json!({
+            "type": "m.room.message", "event_id": "$latest", "sender": "@b:example.org",
+            "origin_server_ts": 7, "content": {"msgtype": "m.text", "body": "See you tomorrow"}
+        }));
+        room.update_and_save_room_info(|mut info| {
+            info.set_latest_event(LatestEventValue::Remote(message));
+            (info, RoomInfoNotableUpdateReasons::LATEST_EVENT)
+        })
+        .await
+        .expect("latest event");
+        (server, account, room)
+    }
+
+    #[tokio::test]
+    async fn a_room_s_stored_latest_message_should_be_its_preview_before_any_sync_brings_it() {
+        let (_server, _account, room) = with_stored_latest().await;
+
+        let latest = stored_latest_message(&room).await.expect("a message");
+        assert_eq!((latest.event_id.as_str(), latest.timestamp_ms), ("$latest", 7));
+        assert!(matches!(latest.content, MessageContent::Text { ref body, .. } if body == "See you tomorrow"));
+    }
+
+    #[tokio::test]
+    async fn a_room_s_stored_latest_message_should_be_reported_once() {
+        let (_server, account, _room) = with_stored_latest().await;
+        let mut cache = crate::account::RoomCache::default();
+
+        let first = account.new_latest_messages(&mut cache, None).await;
+        let again = account.new_latest_messages(&mut cache, None).await;
+
+        assert_eq!(
+            first.iter().map(|(room, m)| (room.as_str(), m.event_id.as_str())).collect::<Vec<_>>(),
+            [("!room:example.org", "$latest")]
+        );
+        assert!(again.is_empty());
     }
 
     async fn direct_room_summary(name: Option<&'static str>) -> RoomSummary {
