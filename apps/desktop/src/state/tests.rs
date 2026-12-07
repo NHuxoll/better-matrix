@@ -10838,6 +10838,24 @@ fn reopening_a_theme_saved_as_its_base_made_it_should_still_follow_its_main_colo
 }
 
 #[test]
+fn a_copy_of_a_users_theme_should_keep_its_colours_set_by_hand() {
+    let (mut s, _) = state();
+    s.create_theme();
+    *s.theme_field(ThemeField::Color(Role::OwnBubble)) = TextEdit::new("#ff00ff");
+    s.theme_color_typed(Role::OwnBubble);
+    s.save_theme();
+    let id = s.settings.themes.first().map_or(0, |theme| theme.id);
+    s.duplicate_theme(ThemeId::Custom(id));
+    *s.theme_field(ThemeField::Color(Role::Accent)) = TextEdit::new("#00aa00");
+    s.theme_color_typed(Role::Accent);
+    let bubble = s
+        .theme_editor()
+        .and_then(|editor| editor.field(EditMode::Light, Role::OwnBubble))
+        .map(|field| field.text.clone());
+    assert_eq!(bubble.as_deref(), Some("#ff00ff"));
+}
+
+#[test]
 fn deleting_a_theme_should_name_it_as_saved_not_as_half_renamed() {
     let (mut s, _) = state();
     s.create_theme();

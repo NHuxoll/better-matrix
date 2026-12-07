@@ -769,10 +769,13 @@ impl Block {
             return Block::Other;
         }
         if let Some(rule) = selector.strip_prefix('@') {
-            return match rule.split_whitespace().next() {
-                Some("layer") => Block::Layer,
-                // Only the query for dark mode alone: `print and (…: dark)` isn't the desktop's.
-                Some("media") if rule.split_whitespace().collect::<String>() == "media(prefers-color-scheme:dark)" => {
+            let end = rule.find(|c: char| !c.is_ascii_alphanumeric() && c != '-').unwrap_or(rule.len());
+            let (keyword, query) = rule.split_at(end);
+            return match keyword {
+                "layer" => Block::Layer,
+                // Only the query for dark mode alone, spaced or minified: `print and (…: dark)`
+                // isn't the desktop's.
+                "media" if query.split_whitespace().collect::<String>() == "(prefers-color-scheme:dark)" => {
                     Block::DarkMedia
                 }
                 _ => Block::Other,
@@ -1017,7 +1020,14 @@ impl ThemeEditor {
                 base[role] = color;
             }
         }
-        let made = Colors::from_main(&base, background, text, accent, sidebar);
+        // The colours set by hand go back over what the main ones made, and what follows them
+        // (dividers on the sidebar, a message's time) follows them, not what they replaced.
+        let own: Vec<(String, Color)> = Role::ALL
+            .into_iter()
+            .filter(|role| self.hand_set.contains(&(mode, *role)))
+            .filter_map(|role| Some((role.token().to_owned(), self.color(mode, role)?)))
+            .collect();
+        let (made, _) = Colors::from_main(&base, background, text, accent, sidebar).with_tokens(&own, mode.dark());
         let fields = if mode.dark() { &mut self.dark } else { &mut self.light };
         for role in Role::ALL {
             if self.hand_set.contains(&(mode, role)) || MAIN.contains(&role) {
@@ -1147,6 +1157,16 @@ impl super::State {
     pub fn duplicate_theme(&mut self, id: ThemeId) {
         let name = crate::i18n::tf!("theme.copy_name", name = self.theme_name(id));
         self.open_theme_editor(&name, id);
+        // A copy of the user's own theme keeps which of its colours were set by hand.
+        let hand_set = self
+            .settings
+            .themes
+            .iter()
+            .find(|theme| ThemeId::Custom(theme.id) == id)
+            .map(|theme| theme.hand_set.clone());
+        if let (Some(hand_set), Some(editor)) = (hand_set, self.theme_editor_mut()) {
+            editor.hand_set = hand_set;
+        }
     }
 
     /// A new theme from CSS the user pastes (tweakcn's, shadcn's): the editor with its CSS open.

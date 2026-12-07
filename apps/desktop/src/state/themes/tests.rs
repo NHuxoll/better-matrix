@@ -386,3 +386,16 @@ fn applying_css_should_refill_a_field_set_by_hand_that_doesnt_read() {
     editor.apply_css(&default_colors(false), &default_colors(true));
     assert!(editor.colors(EditMode::Light).is_some());
 }
+
+#[test]
+fn a_minified_dark_media_query_should_set_the_dark_theme() {
+    assert_eq!(read_tokens("@media(prefers-color-scheme:dark){:root{--primary:#ff0000}}").dark.len(), 1);
+}
+
+#[test]
+fn colors_following_one_set_by_hand_should_follow_it_when_the_rest_is_made_again() {
+    let mut editor = ThemeEditor::new("Ember", ThemeId::default(), &default_colors(false), &default_colors(true));
+    editor.css = rune::TextEdit::new(":root { --background: #ffffff; --foreground: #000000; --border: #ff0000; }");
+    editor.apply_css(&default_colors(false), &default_colors(true));
+    assert_eq!(editor.light[Role::SidebarDivider.index()].text, "#ff0000");
+}

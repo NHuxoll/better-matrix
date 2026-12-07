@@ -395,7 +395,8 @@ Date: 2026-11-22
     `--sidebar-background` reads as `--sidebar`. Blocks read by their selector alone (`:root`,
     `html`, `.light` for light; `.dark`, `:root.dark` for dark; a list such as `:root, .dark` for
     each it names), so a component's `.dark .button` is passed over. `@layer` is looked through,
-    `@media (prefers-color-scheme: dark)` (that query alone) makes the rules in it dark mode's,
+    `@media (prefers-color-scheme: dark)` (that query alone, spaced or minified) makes the rules
+    in it dark mode's,
     and any other
     at-rule (`@media print`, `@theme`) is passed over with everything in it.
   - Presets: Default (the app's own colours), and Claude, T3 Chat and Vercel, their tweakcn
@@ -420,8 +421,9 @@ Date: 2026-11-22
     and says how many colours it set. Typing a main colour (background, text, accent, sidebar)
     makes every colour not set by hand again from the four (`Colors::from_main`: surfaces and
     dividers as the text over the background at a few strengths), so five fields make a readable
-    theme. Which colours were set by hand is saved with the theme, so a theme reopened keeps
-    them and remakes the rest; CSS applied leaves colours set by hand that it doesn't name (or
+    theme. Which colours were set by hand is saved with the theme (and kept by a copy of it), so
+    a theme reopened keeps them and remakes the rest, the roles following a hand-set colour
+    following it; CSS applied leaves colours set by hand that it doesn't name (or
     that don't read), and a main colour it names makes the rest as typing it would. Sidebar text that wouldn't
     read on the sidebar (a black sidebar under dark text) turns near white or near black, and
     muted sidebar text (room names) is made on the sidebar, not the page. Save
@@ -436,8 +438,8 @@ Date: 2026-11-22
   - Saved with the settings: each mode's choice by id, and the user's themes as every token
     with its colour in hex, plus the tokens set by hand in each mode. A chosen theme that's gone
     paints as Default, whose swatch then wears the ring.
-  - Settings' section list paints with the sidebar roles, as the room sidebar does, since it
-    sits on the sidebar's colour.
+  - Settings' section list paints with the sidebar roles, as the room sidebar does (its
+    selected section as a selected room), since it sits on the sidebar's colour.
   - `Palette::identity` hashes its colours; the sidebar's memoised room rows key on it, so any
     colour a theme changes repaints them.
   - Whether a palette is dark goes by its background, not the mode, so code colours and the
