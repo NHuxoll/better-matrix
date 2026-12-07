@@ -1029,10 +1029,7 @@ impl ThemeEditor {
             .collect();
         let made = Colors::from_main(&base, background, text, accent, sidebar);
         let (mut made, _) = made.with_tokens(&own, made.dark());
-        // Room names stay made on the sidebar, even when the page's muted text was set by hand.
-        if !self.hand_set.contains(&(mode, Role::SidebarTextMuted)) {
-            made[Role::SidebarTextMuted] = mix(made[Role::Sidebar], made[Role::SidebarText], 0.6);
-        }
+        self.settle(mode, &mut made);
         let fields = if mode.dark() { &mut self.dark } else { &mut self.light };
         for role in Role::ALL {
             if self.hand_set.contains(&(mode, role)) || MAIN.contains(&role) {
@@ -1041,6 +1038,18 @@ impl ThemeEditor {
             if let Some(field) = fields.get_mut(role.index()) {
                 field.replace_text(format_color(made[role]));
             }
+        }
+    }
+
+    /// The sidebar's own text made again on its final colours, unless set by hand: room names
+    /// on the sidebar, the selected room's name on its fill. A sidebar or selection set apart
+    /// from the page (typed, or from CSS) then can't swallow them.
+    fn settle(&self, mode: EditMode, c: &mut Colors) {
+        if !self.hand_set.contains(&(mode, Role::SidebarTextMuted)) {
+            c[Role::SidebarTextMuted] = mix(c[Role::Sidebar], c[Role::SidebarText], 0.6);
+        }
+        if !self.hand_set.contains(&(mode, Role::SidebarSelectedText)) {
+            c[Role::SidebarSelectedText] = readable(c[Role::SidebarSelected], c[Role::SidebarText]);
         }
     }
 
@@ -1084,13 +1093,14 @@ impl ThemeEditor {
                     start[role] = color;
                 }
             }
-            let (colors, count) = start.with_tokens(&own, mode.dark());
+            let (mut colors, count) = start.with_tokens(&own, mode.dark());
             used += count;
             // What the user set before keeps, unless the CSS names it.
             let kept: Vec<Role> = Role::ALL.into_iter().filter(|role| self.hand_set.contains(&(mode, *role))).collect();
             for role in own.iter().filter_map(|(token, _)| Role::from_token(token)) {
                 self.set_by_hand(mode, role);
             }
+            self.settle(mode, &mut colors);
             let named = |role: Role| own.iter().any(|(token, _)| Role::from_token(token) == Some(role));
             let fields = if mode.dark() { &mut self.dark } else { &mut self.light };
             let mut refilled = Vec::new();

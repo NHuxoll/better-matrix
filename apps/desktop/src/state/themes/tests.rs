@@ -421,3 +421,32 @@ fn a_field_set_by_hand_and_refilled_should_no_longer_count_as_set_by_hand() {
     editor.apply_css(&default_colors(false), &default_colors(true));
     assert!(!editor.hand_set.contains(&(EditMode::Light, Role::Surface)));
 }
+
+#[test]
+fn css_setting_muted_text_after_the_sidebar_should_leave_room_names_readable() {
+    let mut editor = ThemeEditor::new("Ember", ThemeId::default(), &default_colors(false), &default_colors(true));
+    editor.css = rune::TextEdit::new("--sidebar: #444444;");
+    editor.apply_css(&default_colors(false), &default_colors(true));
+    editor.css = rune::TextEdit::new("--muted-foreground: #444444;");
+    editor.apply_css(&default_colors(false), &default_colors(true));
+    assert_ne!(editor.light[Role::SidebarTextMuted.index()].text, "#444444");
+}
+
+#[test]
+fn a_selection_fill_from_css_should_get_text_that_reads_on_it() {
+    let mut editor = ThemeEditor::new("Ember", ThemeId::default(), &default_colors(false), &default_colors(true));
+    editor.css =
+        rune::TextEdit::new("--background: #fff; --foreground: #000; --sidebar: #fff; --sidebar-accent: #000;");
+    editor.apply_css(&default_colors(false), &default_colors(true));
+    let colors = editor.colors(EditMode::Light).unwrap_or_else(|| default_colors(false));
+    let gap = (colors[Role::SidebarSelectedText].to_oklab()[0] - colors[Role::SidebarSelected].to_oklab()[0]).abs();
+    assert!(gap >= 0.45, "{gap}");
+}
+
+#[test]
+fn css_naming_the_selected_rooms_text_should_keep_it() {
+    let mut editor = ThemeEditor::new("Ember", ThemeId::default(), &default_colors(false), &default_colors(true));
+    editor.css = rune::TextEdit::new("--sidebar-accent: #000; --sidebar-accent-foreground: #ff0000;");
+    editor.apply_css(&default_colors(false), &default_colors(true));
+    assert_eq!(editor.light[Role::SidebarSelectedText.index()].text, "#ff0000");
+}
