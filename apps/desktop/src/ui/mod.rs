@@ -277,7 +277,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         let window = cx.layout_size("root").unwrap_or([1200.0, 760.0]);
         // The theme editor opens over the themes it is made among, dimmed under it.
         // Inert: Tab and presses stay in the editor, so nothing under it can close it.
-        let behind = matches!(s.modal, Some(Modal::Theme(_))).then(|| {
+        // Its delete confirmation too, which goes back to it.
+        let editing = matches!(s.modal, Some(Modal::Theme(_)));
+        let deleting = matches!(s.modal, Some(Modal::Confirm(crate::state::Confirm::DeleteTheme { .. })));
+        let behind = (editing || deleting).then(|| {
             el().absolute(0.0, 0.0).w_full().h_full().center().inert().a11y_hidden().child(settings::settings(
                 s,
                 crate::state::SettingsSection::Appearance,
@@ -293,7 +296,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .center()
                 .modal(false, State::close_modal)
                 .children(behind)
-                .child(settings::backdrop())
+                // A stray press beside the theme editor would lose a theme half made: only its
+                // own Cancel, close button and Escape close it.
+                .child(settings::backdrop(!editing))
                 // A press inside the dialog that nothing in it takes stays there, rather than
                 // reaching the backdrop behind and closing it.
                 .child(

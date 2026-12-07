@@ -803,14 +803,10 @@ fn device_options(s: &State, kind: matrix_core::DeviceKind, p: &Palette) -> Vec<
     options
 }
 
-/// The dimmed layer behind any modal; a press on it closes the modal.
-pub fn backdrop() -> El {
-    el().key("modal-backdrop")
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .fill(Color::BLACK.alpha(0.45))
-        .on_press(State::close_modal)
+/// The dimmed layer behind any modal; a press on it closes the modal when `closes`.
+pub fn backdrop(closes: bool) -> El {
+    let backdrop = el().key("modal-backdrop").absolute(0.0, 0.0).w_full().h_full().fill(Color::BLACK.alpha(0.45));
+    if closes { backdrop.on_press(State::close_modal) } else { backdrop }
 }
 
 /// Whose account the page shows, with avatar, name and ID.

@@ -229,6 +229,13 @@ impl Shell {
         let Some(app) = self.app.clone().filter(|_| cfg!(target_os = "linux")) else { return };
         let spawned = std::thread::Builder::new().name("omarchy-theme".into()).spawn(move || {
             let colors = read_omarchy_theme();
+            // Not Omarchy at all (no `omarchy/` above `current/theme/colors.toml`): nothing to
+            // read again.
+            let omarchy =
+                omarchy_theme_file().is_some_and(|file| file.ancestors().nth(3).is_some_and(|dir| dir.exists()));
+            if colors.is_none() && !omarchy {
+                return;
+            }
             app.update(move |s: &mut State, _| s.omarchy_theme_read(colors));
             std::thread::sleep(SETTLE);
             let colors = read_omarchy_theme();

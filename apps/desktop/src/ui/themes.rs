@@ -458,11 +458,11 @@ fn css(editor: &ThemeEditor, p: &Palette) -> El {
             .wrap()
     });
     section = section.child(text(t!("theme.css_hint")).font(font::META).color(p.text_muted).wrap()).child(field).child(
-        row().w_full().gap(10.0).center_y().child(el().grow(1.0).min_w(0.0).children(result)).child(
-            button(t!("theme.css_apply"), ButtonKind::Secondary, !editor.css.text.trim().is_empty(), p)
-                .key("theme-css-apply")
-                .on_press(State::apply_theme_css),
-        ),
+        row().w_full().gap(10.0).center_y().child(el().grow(1.0).min_w(0.0).children(result)).child({
+            let ready = !editor.css.text.trim().is_empty();
+            let apply = button(t!("theme.css_apply"), ButtonKind::Secondary, ready, p).key("theme-css-apply");
+            if ready { apply.on_press(State::apply_theme_css) } else { apply }
+        }),
     );
     section
 }

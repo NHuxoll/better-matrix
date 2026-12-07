@@ -5755,9 +5755,49 @@ fn tab_in_the_theme_editor_should_never_reach_the_settings_under_it() {
     for _ in 0..40 {
         rt.key(rune::KeyEvent { key: rune::Key::Tab, mods: rune::Mods::default() });
         rt.frame(1.0 / 60.0);
-        let focused = rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
-        assert!(!focused.as_deref().is_some_and(|key| key.starts_with("settings-")), "{focused:?} took focus");
+        let focused = rt.elements().into_iter().find(|e| e.focused);
+        assert!(
+            focused.as_ref().is_none_or(|e| e.path.contains("theme-editor") && !e.inert),
+            "{:?} took focus",
+            focused.map(|e| e.path)
+        );
     }
+}
+
+#[test]
+fn a_press_beside_the_theme_editor_should_not_throw_the_theme_away() {
+    let mut rt = runtime(|s| {
+        appearance(s);
+        s.create_theme();
+    });
+    rt.pointer_down(20.0, 20.0);
+    rt.pointer_up(20.0, 20.0);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.theme_editor().is_some());
+}
+
+#[test]
+fn the_delete_confirmation_should_show_over_appearance() {
+    let mut rt = runtime(|s| {
+        appearance(s);
+        s.create_theme();
+        s.save_theme();
+        let id = s.settings.themes.first().map_or(0, |theme| theme.id);
+        s.edit_theme(id);
+    });
+    press(&mut rt, "theme-delete");
+    assert!(rt.find("confirm-dialog").is_some() && rt.find("settings-appearance").is_some());
+}
+
+#[test]
+fn apply_without_css_should_do_nothing() {
+    let mut rt = runtime(|s| {
+        appearance(s);
+        s.create_theme();
+        s.toggle_theme_css();
+    });
+    press(&mut rt, "theme-css-apply");
+    assert_eq!(rt.state.theme_editor().and_then(|editor| editor.css_applied), None);
 }
 
 #[test]

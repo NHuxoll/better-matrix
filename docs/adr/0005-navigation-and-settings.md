@@ -406,7 +406,8 @@ Date: 2026-11-22
     theme follows the desktop's current theme: background, foreground, accent, selection, red,
     green and yellow, with the rest made from them by `Colors::from_main`. Its one set of colours
     serves either mode. It is read at launch before the first frame, and again off the UI thread
-    whenever the window comes to the front, and once more a few seconds after, rather than
+    whenever the window comes to the front, and once more a few seconds after (skipped where
+    there is no Omarchy state folder at all), rather than
     watched: a theme switch happens from Omarchy's menu, away from the window, which can get focus
     back before the switch has written the new colours. A failed read keeps the colours last read.
   - The user's themes (`CustomTheme`) are made in the theme editor (`Modal::Theme`), over the
@@ -426,7 +427,9 @@ Date: 2026-11-22
     theme starts from light mode's theme; a card's copy button starts from that theme; Import
     opens the editor with its CSS open. A new theme is chosen for both modes; Delete, in the
     editor of a theme the user made, asks first by its saved name (`Confirm::DeleteTheme`, whose
-    Cancel goes back to the editor as left) and puts the modes using it back on Default.
+    Cancel goes back to the editor as left, both over the dimmed Appearance page) and puts the
+    modes using it back on Default. A press on the backdrop beside the editor doesn't close it,
+    so a stray click keeps a theme half made; its Cancel, close button and Escape do.
   - Saved with the settings: each mode's choice by id, and the user's themes as every token
     with its colour in hex.
   - `Palette::identity` hashes its colours; the sidebar's memoised room rows key on it, so any
