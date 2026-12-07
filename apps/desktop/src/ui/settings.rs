@@ -41,7 +41,7 @@ pub fn settings(s: &State, section: SettingsSection, window: [f32; 2], p: &Palet
         .gap(2.0)
         .fill(p.sidebar_bg)
         .border_sides([0.0, 1.0, 0.0, 0.0], p.divider)
-        .child(text(t!("settings.title")).font(font::WORKSPACE).color(p.text).px(10.0).py(10.0))
+        .child(text(t!("settings.title")).font(font::WORKSPACE).color(p.sidebar_text).px(10.0).py(10.0))
         .child(nav_heading(t!("settings.preferences_group"), p))
         .children(SettingsSection::PREFERENCES.map(|item| nav_item(item, section, p)))
         .child(nav_heading(t!("settings.account_group"), p).mt(12.0))
@@ -105,7 +105,7 @@ pub fn settings(s: &State, section: SettingsSection, window: [f32; 2], p: &Palet
 }
 
 fn nav_heading(title: &str, p: &Palette) -> El {
-    text(title.to_owned()).font(font::META).color(p.text_muted).px(10.0).py(4.0)
+    text(title.to_owned()).font(font::META).color(p.sidebar_text_muted).px(10.0).py(4.0)
 }
 
 fn nav_item(item: SettingsSection, section: SettingsSection, p: &Palette) -> El {
@@ -132,17 +132,17 @@ fn nav_item(item: SettingsSection, section: SettingsSection, p: &Palette) -> El 
         .center_y()
         .radius(7.0)
         .fill(if selected { p.accent.alpha(0.13) } else { Color::TRANSPARENT })
-        .hover(p.hover.alpha(p.hover.a * 2.0))
+        .hover(p.sidebar_hover.alpha(p.sidebar_hover.a * 2.0))
         .role("tab")
         .cursor(rune::Cursor::Pointer)
         .checked(selected)
         .focusable(true)
         .label(item.label())
-        .child(icon(glyph, 16.0).color(if selected { p.accent } else { p.text_muted }))
+        .child(icon(glyph, 16.0).color(if selected { p.accent } else { p.sidebar_text_muted }))
         .child(
             text(item.label())
                 .font(if selected { font::BODY_STRONG } else { font::BODY })
-                .color(p.text)
+                .color(p.sidebar_text)
                 .grow(1.0)
                 .min_w(0.0)
                 .wrap(),

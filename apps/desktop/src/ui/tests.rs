@@ -5711,8 +5711,11 @@ fn choosing_dark_mode_should_paint_with_the_theme_chosen_for_it() {
     let mut rt = runtime(appearance);
     press(&mut rt, "theme-vercel-dark");
     press(&mut rt, "appearance-dark");
-    let p = super::theme::Palette::new(&Preset::Vercel.colors(true));
-    assert_eq!(super::theme::Palette::new(&rt.state.theme_colors(false)).bg, p.bg);
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    let body = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("settings-body")).map(|e| e.fill);
+    assert_eq!(body, Some(Preset::Vercel.colors(true)[crate::state::Role::Background]));
     assert_eq!(rt.state.settings.dark_theme, ThemeId::Preset(Preset::Vercel));
 }
 

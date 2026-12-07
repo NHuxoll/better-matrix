@@ -268,17 +268,20 @@ impl Colors {
                 c[role] = derive(&c, dark);
             }
         }
+        // Room names are muted sidebar text: made on the sidebar, which can be far from the
+        // page's background.
+        c[Role::SidebarTextMuted] = mix(sidebar, c[Role::SidebarText], 0.6);
         c
     }
 }
 
-/// `text` when it reads on `fill`; else near black or near white, whichever does: a sidebar the
+/// `text` when it reads on `fill`; else near black or near white, whichever stands further off: a sidebar the
 /// user made dark under a light theme's dark text.
 fn readable(fill: Color, text: Color) -> Color {
     let lightness = |color: Color| color.to_oklab()[0];
-    if (lightness(fill) - lightness(text)).abs() >= 0.4 {
+    if (lightness(fill) - lightness(text)).abs() >= 0.5 {
         text
-    } else if lightness(fill) > 0.6 {
+    } else if lightness(fill) > 0.58 {
         oklch(0.2, 0.0, 0.0)
     } else {
         oklch(0.96, 0.0, 0.0)
@@ -745,7 +748,8 @@ impl Block {
         if let Some(rule) = selector.strip_prefix('@') {
             return match rule.split_whitespace().next() {
                 Some("layer") => Block::Layer,
-                Some("media") if rule.split_whitespace().collect::<String>().contains("prefers-color-scheme:dark") => {
+                // Only the query for dark mode alone: `print and (…: dark)` isn't the desktop's.
+                Some("media") if rule.split_whitespace().collect::<String>() == "media(prefers-color-scheme:dark)" => {
                     Block::DarkMedia
                 }
                 _ => Block::Other,

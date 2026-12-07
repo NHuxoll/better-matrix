@@ -341,3 +341,22 @@ fn colors_with_the_same_values_should_share_an_identity() {
     assert_eq!(default_colors(true).identity(), default_colors(true).identity());
     assert_ne!(default_colors(true).identity(), default_colors(false).identity());
 }
+
+#[test]
+fn a_print_media_query_asking_for_dark_should_not_count() {
+    let tokens = read_tokens("@media print and (prefers-color-scheme: dark) { :root { --primary: #abcdef; } }");
+    assert!(tokens.light.is_empty() && tokens.dark.is_empty());
+}
+
+#[test]
+fn muted_sidebar_text_should_read_on_a_sidebar_far_from_the_background() {
+    let colors = Colors::from_main(
+        &default_colors(false),
+        Color::WHITE,
+        Color::BLACK,
+        oklch(0.6, 0.15, 260.0),
+        hex_color("#484848"),
+    );
+    let gap = (colors[Role::SidebarTextMuted].to_oklab()[0] - colors[Role::Sidebar].to_oklab()[0]).abs();
+    assert!(gap >= 0.25, "{gap}");
+}
