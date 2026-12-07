@@ -13,6 +13,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import { t } from '../../i18n';
 import { routes } from '../../routes';
 import { listTime, messageText, previewLine } from '../../state/lists';
+import { avatarId } from '../../state/selectors';
 import { wantsAttention } from '../../state/sections';
 import { font } from '../../theme/palette';
 import { Avatar } from '../Avatar';
@@ -142,7 +143,7 @@ export const RoomRow = memo(function RoomRow({
           ) : (
             <Avatar
               account={account}
-              id={room.dm_users[0] ?? room.room_id}
+              id={avatarId(room)}
               name={title}
               media={room.avatar}
               size={DETAILED_AVATAR}
@@ -186,7 +187,7 @@ export const RoomRow = memo(function RoomRow({
             ) : direct ? (
               <Avatar
                 account={account}
-                id={room.dm_users[0] ?? room.room_id}
+                id={avatarId(room)}
                 name={displayName}
                 media={room.avatar}
                 size={COMPACT_AVATAR}

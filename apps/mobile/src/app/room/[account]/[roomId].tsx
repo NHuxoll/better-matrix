@@ -11,7 +11,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { t } from '../../../i18n';
 import { useStore } from '../../../state/react';
 import { reachParam } from '../../../state/seek';
-import { account as accountOf, room as roomOf } from '../../../state/selectors';
+import { account as accountOf, avatarId, room as roomOf } from '../../../state/selectors';
 import { roomKey } from '../../../state/timeline';
 import { inlineName } from '../../../state/timelineText';
 import { routes } from '../../../routes';
@@ -70,7 +70,7 @@ export default function RoomScreen() {
             >
               <Avatar
                 account={account}
-                id={room.room_id}
+                id={avatarId(room)}
                 name={name}
                 media={room.avatar}
                 size={28}

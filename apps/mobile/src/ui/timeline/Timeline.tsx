@@ -4,7 +4,8 @@
 // scrolled up, a button jumps back down. A quoted message, or the `target` a link names,
 // scrolls into view and is highlighted; one not loaded yet is looked for a few pages back
 // (state/seek.ts). Read at the newest, it stays there as the last message grows (a receipt, a
-// reaction) or the footer (who is typing) shows; a tap on it puts the keyboard away.
+// reaction), the footer (who is typing) shows or the keyboard comes up; the user's own message
+// takes it down to the newest when sent. A tap on it puts the keyboard away.
 
 import type { AccountId, Message, TimelineKey } from '@better-matrix/matrix-native/types';
 import {
@@ -552,9 +553,24 @@ export function Timeline({
     setFarFromLatest(fromEnd > layoutMeasurement.height);
   }, []);
 
-  const onContentSizeChange = useCallback(() => {
+  // What grows at the end, or a view that shrinks (the keyboard coming up, the composer growing),
+  // keeps the newest in sight.
+  const followEnd = useCallback(() => {
     if (atEnd.current) list.current?.scrollToEnd({ animated: false });
   }, []);
+
+  // The user's own message, just sent, takes the view down to it from wherever they were reading.
+  const last = rows[rows.length - 1];
+  const sent = last?.kind === 'message' && last.message.pending ? last.key : null;
+  const lastSent = useRef(sent);
+  useEffect(() => {
+    const previous = lastSent.current;
+    lastSent.current = sent;
+
+    if (sent === null || sent === previous) return;
+    atEnd.current = true;
+    list.current?.scrollToEnd({ animated: true });
+  }, [sent]);
 
   // A tap in the timeline puts the keyboard away, as in other chat apps; a scroll leaves it to
   // the interactive dismissal.
@@ -612,7 +628,12 @@ export function Timeline({
     <TimelineContext.Provider value={context}>
       <PinnedContext.Provider value={pinned}>
         <SpoilerContext.Provider value={spoilers}>
-          <View style={styles.frame} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
+          <View
+            style={styles.frame}
+            onLayout={followEnd}
+            onTouchStart={onTouchStart}
+            onTouchEnd={onTouchEnd}
+          >
             <FlashList
               ref={list}
               data={rows}
@@ -621,7 +642,7 @@ export function Timeline({
               getItemType={typeOf}
               extraData={highlighted}
               onScroll={onScroll}
-              onContentSizeChange={onContentSizeChange}
+              onContentSizeChange={followEnd}
               onViewableItemsChanged={onViewableItemsChanged}
               scrollEventThrottle={32}
               onStartReached={startReached}

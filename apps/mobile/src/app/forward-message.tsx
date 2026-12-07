@@ -9,7 +9,7 @@ import { font } from '../theme/palette';
 import { Avatar } from '../ui/Avatar';
 import { Icon } from '../ui/icons';
 import { useAppStore, useStore } from '../state/react';
-import { account as accountOf } from '../state/selectors';
+import { account as accountOf, avatarId } from '../state/selectors';
 import { roomKey, threadKey } from '../state/timeline';
 import { ListRow, EmptyState } from '../ui/components';
 import { usePalette } from '../ui/theme';
@@ -110,7 +110,7 @@ export default function ForwardMessageScreen() {
                 ) : (
                   <Avatar
                     account={account}
-                    id={item.dm_users[0] ?? item.room_id}
+                    id={avatarId(item)}
                     name={item.name}
                     media={item.avatar}
                     size={28}
