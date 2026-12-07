@@ -543,6 +543,12 @@ impl Shell {
         self.taskbar.flash();
     }
 
+    /// Shows `toast` in place of the notification with its id (a conversation's next burst).
+    pub fn replace_notification(&self, toast: &Toast) {
+        self.notifier.replace(toast);
+        self.taskbar.flash();
+    }
+
     /// Takes back the notification `id` (a ring that ended), if it shows.
     pub fn withdraw_notification(&self, id: &str) {
         self.notifier.withdraw(id);

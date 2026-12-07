@@ -184,7 +184,10 @@ Date: 2026-11-22
     once. The next burst takes the earlier notification away and posts anew rather than
     replacing it: Plasma keeps a replaced notification's banner timed out, and a notification's
     actions never change under it (a Plasma reply being typed into one taken away is lost, not
-    sent elsewhere). Rings post at once. The list starts afresh, and the notification is
+    sent elsewhere). A server that leaves a card on screen when the app closes it (Quickshell,
+    which Omarchy's shell runs on, keeps a visible card after `CloseNotification`) gets the
+    earlier notification updated in place (`replaces_id`) instead, or every burst would add a
+    card beside the last (`Notifier::replace`). Rings post at once. The list starts afresh, and the notification is
     withdrawn, once the room is read (here or on another device: its count seen above zero since
     the newest message, then at zero; a count behind its message doesn't count), looked at, or
     opened or marked read here (at once, without waiting for the server's count; the first time
