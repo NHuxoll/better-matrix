@@ -3,7 +3,8 @@ import type { CallInfo } from '@better-matrix/matrix-native/types';
 
 import { Store } from '../../state/store';
 import { ADA } from '../../test/fixtures';
-import { installCallAudio } from '../callMedia';
+import type { AudioRoute } from '../../../modules/call-media';
+import { installCallAudio, startRoute } from '../callMedia';
 
 function call(change: Partial<CallInfo> = {}): CallInfo {
   return {
@@ -59,5 +60,25 @@ describe('installCallAudio', () => {
     });
     await flush();
     expect(routes.at(-1)).toBe('false false');
+  });
+});
+
+const PHONE: AudioRoute = { id: 'phone', kind: 'phone', name: null };
+
+const SPEAKER: AudioRoute = { id: 'speaker', kind: 'speaker', name: null };
+
+const AIRPODS: AudioRoute = { id: 'bt-1', kind: 'headset', name: 'AirPods' };
+
+describe('startRoute', () => {
+  it('a video call should start on the loudspeaker', () => {
+    expect(startRoute([PHONE, SPEAKER], true)).toBe('speaker');
+  });
+
+  it('a voice call should start on the earpiece', () => {
+    expect(startRoute([PHONE, SPEAKER], false)).toBe('phone');
+  });
+
+  it('a call should stay on a connected headset', () => {
+    expect(startRoute([PHONE, SPEAKER, AIRPODS], true)).toBeNull();
   });
 });

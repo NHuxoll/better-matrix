@@ -2,7 +2,10 @@
   "mobile.calls.microphone_needed": "Calls need the microphone. Allow it in the system settings.",
   "mobile.calls.camera_needed": "Video needs the camera. Allow it in the system settings; the call starts without video.",
   "mobile.calls.minimize": "Back to the chat",
-  "mobile.calls.speaker_on": "Use the loudspeaker",
-  "mobile.calls.speaker_off": "Use the earpiece",
-  "mobile.calls.flip_camera": "Switch camera"
+  "mobile.calls.flip_camera": "Switch camera",
+  "mobile.calls.audio_route": "Play the call on",
+  "mobile.calls.route_iphone": "iPhone",
+  "mobile.calls.route_phone": "Phone",
+  "mobile.calls.route_speaker": "Speaker",
+  "mobile.calls.route_headset": "Headset"
 }

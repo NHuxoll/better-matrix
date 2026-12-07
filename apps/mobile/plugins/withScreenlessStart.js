@@ -32,9 +32,22 @@ const STARTER = `    // Better Matrix: runs JavaScript for a call or reply that 
 #endif
 `;
 
-/** The app delegate with the starter handed over, or as it was when it is already there. */
+/**
+ * An app delegate an earlier version of this plugin wrote, brought up to date: a plain import of
+ * the module and the `withLaunchOptions:` label, which Swift rejects with the SDK 58 template.
+ */
+function upgraded(contents) {
+  return contents
+    .replace(/^import SystemNotifications$/m, 'internal import SystemNotifications')
+    .replace(
+      'initializeReactHost(\n        withLaunchOptions:',
+      'initializeReactHost(\n        launchOptions:',
+    );
+}
+
+/** The app delegate with the starter handed over, or brought up to date when it is there. */
 function withStarter(contents) {
-  if (contents.includes(MARK)) return contents;
+  if (contents.includes(MARK)) return upgraded(contents);
 
   if (!contents.includes(IMPORT) || !contents.includes(FACTORY)) {
     WarningAggregator.addWarningIOS(

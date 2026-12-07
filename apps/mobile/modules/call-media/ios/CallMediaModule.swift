@@ -5,9 +5,24 @@ import ExpoModulesCore
 /// session itself; this routes it and runs the camera.
 public class CallMediaModule: Module {
   private let camera = CallCamera()
+  private var routeObserver: NSObjectProtocol?
 
   public func definition() -> ModuleDefinition {
     Name("CallMedia")
+
+    // A headset connecting or going, or the route chosen: the stage's audio button follows.
+    Events("onAudioRoute")
+
+    OnStartObserving {
+      self.routeObserver = NotificationCenter.default.addObserver(
+        forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
+      ) { [weak self] _ in self?.sendEvent("onAudioRoute", [:]) }
+    }
+
+    OnStopObserving {
+      if let observer = self.routeObserver { NotificationCenter.default.removeObserver(observer) }
+      self.routeObserver = nil
+    }
 
     Function("prepare") { () -> Bool in
       true
@@ -35,8 +50,16 @@ public class CallMediaModule: Module {
       }
     }
 
-    Function("setSpeaker") { (on: Bool) in
-      try? AVAudioSession.sharedInstance().overrideOutputAudioPort(on ? .speaker : .none)
+    Function("audioRoutes") { () -> [[String: Any?]] in
+      CallAudioRoutes.available()
+    }
+
+    Function("audioRoute") { () -> String? in
+      CallAudioRoutes.current()
+    }
+
+    Function("setAudioRoute") { (id: String) in
+      CallAudioRoutes.choose(id)
     }
 
     View(CallVideoView.self) {

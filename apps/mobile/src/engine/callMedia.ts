@@ -4,7 +4,8 @@
 
 import { useSyncExternalStore } from 'react';
 
-import { CallMedia } from '../../modules/call-media';
+import type { EventSubscription } from 'expo';
+import { type AudioRoute, CallMedia } from '../../modules/call-media';
 import type { Store } from '../state/store';
 
 /** What the user allowed for a call. */
@@ -74,15 +75,51 @@ export function canShowVideo(): boolean {
 
 // ----- the audio route -----------------------------------------------------------------------
 
-let speaker = false;
+/** The routes there are and the one playing, as last read from the phone. */
+export interface AudioRoutes {
+  routes: AudioRoute[];
+  current: string | null;
+}
+
+let audio: AudioRoutes = { routes: [], current: null };
 
 const listeners = new Set<() => void>();
 
-/** Starts (or ends) the phone's call audio; a video call starts on the loudspeaker. */
+let watching: EventSubscription | null = null;
+
+/**
+ * The route a call starts on, or `null` to leave the system's: a headset when one is there, else
+ * the loudspeaker for video and the earpiece for voice.
+ */
+export function startRoute(routes: readonly AudioRoute[], video: boolean): string | null {
+  if (routes.some((route) => route.kind === 'headset')) return null;
+
+  return video ? 'speaker' : 'phone';
+}
+
+/** Reads the routes again and tells the stage's button. */
+function refreshRoutes(): void {
+  audio = { routes: CallMedia?.audioRoutes() ?? [], current: CallMedia?.audioRoute() ?? null };
+
+  for (const listener of listeners) listener();
+}
+
+/**
+ * Starts (or ends) the phone's call audio: on a headset when one is there, else the loudspeaker
+ * for a video call and the earpiece for a voice call.
+ */
 export function setCallAudio(active: boolean, video: boolean): void {
   CallMedia?.setAudioActive(active);
+  watching?.remove();
+  watching = null;
 
-  if (active) setSpeaker(video);
+  if (!active || !CallMedia) return;
+
+  watching = CallMedia.addListener('onAudioRoute', refreshRoutes);
+  const start = startRoute(CallMedia.audioRoutes(), video);
+
+  if (start !== null) CallMedia.setAudioRoute(start);
+  refreshRoutes();
 }
 
 /**
@@ -110,27 +147,27 @@ export function installCallAudio(
   return store.subscribe(follow);
 }
 
-/** Plays the call on the loudspeaker (`true`) or the earpiece. */
-export function setSpeaker(on: boolean): void {
-  speaker = on;
-  CallMedia?.setSpeaker(on);
-
-  for (const listener of listeners) listener();
+/** Plays the call on the route `id`. */
+export function setAudioRoute(id: string): void {
+  CallMedia?.setAudioRoute(id);
+  refreshRoutes();
 }
 
-/** Whether the call plays on the loudspeaker. */
-export function useSpeaker(): boolean {
+/** The routes there are and the one playing, kept current while a call runs. */
+export function useAudioRoutes(): AudioRoutes {
   return useSyncExternalStore(
     (listener) => {
       listeners.add(listener);
+      // Read now: the button can show before the call's audio starts (a screen opened early).
+      refreshRoutes();
 
       return () => listeners.delete(listener);
     },
-    () => speaker,
+    () => audio,
   );
 }
 
-/** Whether the phone can choose between earpiece and loudspeaker. */
+/** Whether the phone can choose where the call plays. */
 export function canRouteAudio(): boolean {
   return CallMedia !== null;
 }

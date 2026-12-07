@@ -2,7 +2,13 @@ import AVFoundation
 import ExpoModulesCore
 
 /// The phone's camera for calls: AVFoundation's frames (NV12) go to the engine over its C entry
-/// point, upright by the rotation the connection reports.
+/// point with the rotation that stands them upright for the portrait app. The connection is asked
+/// to rotate them itself; what it didn't (it may not, and then hands landscape frames) the engine
+/// rotates.
+/// The sensor's frames turned this far clockwise stand upright in portrait, the app's only
+/// orientation.
+private let portraitAngle: CGFloat = 90
+
 final class CallCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
   private let session = AVCaptureSession()
   private let queue = DispatchQueue(label: "call-camera")
@@ -42,7 +48,7 @@ final class CallCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     session.addOutput(output)
     if let connection = output.connection(with: .video), connection.isVideoRotationAngleSupported(90) {
       // Portrait frames: upright for a phone held normally.
-      connection.videoRotationAngle = 90
+      connection.videoRotationAngle = portraitAngle
     }
     session.commitConfiguration()
     observer = NotificationCenter.default.addObserver(
@@ -68,8 +74,10 @@ final class CallCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     CVPixelBufferLockBaseAddress(pixels, .readOnly)
     defer { CVPixelBufferUnlockBaseAddress(pixels, .readOnly) }
     guard let y = CVPixelBufferGetBaseAddressOfPlane(pixels, 0), let uv = CVPixelBufferGetBaseAddressOfPlane(pixels, 1) else { return }
+    // What the connection left to turn, clockwise.
+    let left = (Int((portraitAngle - connection.videoRotationAngle).rounded()) % 360 + 360) % 360
     _ = bm_camera_frame_nv12(
-      UInt32(CVPixelBufferGetWidth(pixels)), UInt32(CVPixelBufferGetHeight(pixels)), 0,
+      UInt32(CVPixelBufferGetWidth(pixels)), UInt32(CVPixelBufferGetHeight(pixels)), UInt32(left),
       y.assumingMemoryBound(to: UInt8.self), UInt32(CVPixelBufferGetBytesPerRowOfPlane(pixels, 0)),
       uv.assumingMemoryBound(to: UInt8.self), UInt32(CVPixelBufferGetBytesPerRowOfPlane(pixels, 1)))
   }

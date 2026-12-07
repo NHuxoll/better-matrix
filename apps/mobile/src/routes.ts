@@ -10,6 +10,8 @@ import type { WidgetTarget } from './state/widgets';
 export const routes = {
   /** The Home tab, under every other screen. */
   home: (): Href => '/',
+  dms: (): Href => '/dms',
+  rooms: (): Href => '/rooms',
   signIn: (resume?: AccountId): Href => ({
     pathname: '/sign-in',
     params: resume ? { resume } : {},

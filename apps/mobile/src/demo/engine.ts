@@ -98,6 +98,26 @@ export function answer(
       ];
     }
 
+    // A password sign-in succeeds, as the server's first sync would start: the account, no rooms.
+    case 'Login': {
+      const { username, homeserver } = command.data;
+      const id = username.startsWith('@') ? username : `@${username}:${new URL(homeserver).host}`;
+
+      return [
+        {
+          type: 'AccountAdded',
+          data: {
+            id,
+            display_name: username.replace(/^@/, '').split(':')[0] ?? username,
+            homeserver,
+            default_notifications: 'AllMessages',
+            avatar: null,
+            sign_in: 'Password',
+          },
+        },
+      ];
+    }
+
     case 'ListMembers':
       return [
         {

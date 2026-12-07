@@ -18,6 +18,7 @@ import type { CallLayout } from '../state/callLayout';
 import type { CallView } from '../state/callView';
 import { useAppStore, useStore } from '../state/react';
 import { room as roomOf } from '../state/selectors';
+import { useRoomName } from '../ui/displayNames';
 import { font } from '../theme/palette';
 import { CallControls } from '../ui/call/CallControls';
 import { CallTiles, Paging, useCallPlan } from '../ui/call/CallTiles';
@@ -45,7 +46,8 @@ function Stage({ info }: { info: CallInfo }) {
   const router = useRouter();
   const palette = usePalette();
   const view = useStore((s) => s.call.view);
-  const roomName = useStore((s) => roomOf(s, info.account, info.room_id)?.name ?? '');
+  // As the room's header names it: a direct chat has no name of its own.
+  const roomName = useRoomName(useStore((s) => roomOf(s, info.account, info.room_id)));
   const heard = useCallAudio();
   const { planned, size, onLayout, preview } = useCallPlan(info, view, heard.speaker, false);
   const status = stageStatus(info);

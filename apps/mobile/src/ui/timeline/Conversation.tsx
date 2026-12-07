@@ -9,8 +9,8 @@
 
 import type { ReactNode } from 'react';
 import { StyleSheet, View } from 'react-native';
-import { useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller';
-import Animated, { useAnimatedStyle } from 'react-native-reanimated';
+import { useKeyboardHandler } from 'react-native-keyboard-controller';
+import Animated, { useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { usePalette } from '../theme';
@@ -18,10 +18,29 @@ import { usePalette } from '../theme';
 export function Conversation({ children, composer }: { children: ReactNode; composer: ReactNode }) {
   const palette = usePalette();
   const { bottom } = useSafeAreaInsets();
-  // Negative while the keyboard is up: how far it reaches above the window's bottom.
-  const { height } = useReanimatedKeyboardAnimation();
+  // How far the keyboard reaches above the window's bottom, frame by frame as it moves (the
+  // library's shared height jumps to the end at once on iOS).
+  const keyboard = useSharedValue(0);
 
-  const under = useAnimatedStyle(() => ({ height: Math.max(-height.value, bottom) }), [bottom]);
+  useKeyboardHandler(
+    {
+      onMove: (e) => {
+        'worklet';
+        keyboard.value = e.height;
+      },
+      onInteractive: (e) => {
+        'worklet';
+        keyboard.value = e.height;
+      },
+      onEnd: (e) => {
+        'worklet';
+        keyboard.value = e.height;
+      },
+    },
+    [],
+  );
+
+  const under = useAnimatedStyle(() => ({ height: Math.max(keyboard.value, bottom) }), [bottom]);
 
   return (
     <View style={[styles.screen, { backgroundColor: palette.bg }]}>

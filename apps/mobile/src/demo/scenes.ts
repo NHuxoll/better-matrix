@@ -189,8 +189,8 @@ export const scenes = {
   'home-light': { about: 'Home in the light appearance', settings: { appearance: 'light' } },
   'home-dark': { about: 'Home in the dark appearance', settings: { appearance: 'dark' } },
   space: { about: 'A space in scope', setup: general },
-  dms: { about: 'The direct messages tab', routes: ['/dms'] },
-  rooms: { about: 'The rooms tab: every room the account is in', routes: ['/rooms'] },
+  dms: { about: 'The direct messages tab', routes: [routes.dms()] },
+  rooms: { about: 'The rooms tab: every room the account is in', routes: [routes.rooms()] },
   'account-menu': {
     about: 'The account menu, from the avatar in the header',
     routes: [routes.accountMenu()],

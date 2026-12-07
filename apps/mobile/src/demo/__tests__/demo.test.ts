@@ -147,6 +147,23 @@ describe('scenes', () => {
 });
 
 describe('the demo engine', () => {
+  it('should sign a password sign-in in, adding the account', () => {
+    const [event] = answer(
+      {
+        type: 'Login',
+        data: {
+          homeserver: 'https://matrix.example.org/',
+          username: 'ada',
+          password: 'x',
+          resume: null,
+        },
+      },
+      3,
+    );
+
+    expect(event?.type === 'AccountAdded' && event.data.id).toBe('@ada:matrix.example.org');
+  });
+
   it('should answer a discovery with a server offering both sign-ins', () => {
     const [event] = answer({ type: 'Discover', data: { server: 'example.org' } }, 4);
     expect(event).toMatchObject({

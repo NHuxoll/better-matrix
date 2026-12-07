@@ -47,7 +47,7 @@ export default function TabsLayout() {
         />
       </NativeTabs.Trigger>
       <NativeTabs.Trigger name="rooms">
-        <NativeTabs.Trigger.Label>{t('mobile.tabs.rooms')}</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Label>{t('sidebar.rooms')}</NativeTabs.Trigger.Label>
         <NativeTabs.Trigger.Icon sf="number" md="tag" />
       </NativeTabs.Trigger>
       <NativeTabs.Trigger
