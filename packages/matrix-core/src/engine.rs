@@ -1260,8 +1260,8 @@ pub enum Event {
         /// Every joined room and space.
         list: RoomList,
     },
-    /// The newest message of a room, from sync, for room lists and previews. What a room shows
-    /// comes from its timeline instead.
+    /// The newest message of a room, from sync or the latest event the store keeps, for room
+    /// lists and previews. What a room shows comes from its timeline instead.
     LatestMessage {
         /// Whose room.
         account: AccountId,
@@ -5373,11 +5373,20 @@ struct RoomFeed {
 
 impl RoomFeed {
     /// Re-reads the rooms in `changed` (all when `None`) and reports the list if it changed:
-    /// most syncs change no room's summary (receipts, presence).
+    /// most syncs change no room's summary (receipts, presence). Each of those rooms' latest
+    /// message the SDK keeps is reported once too: at the start, before any sync, and when the
+    /// SDK works out a newer one.
     async fn refresh(&self, changed: Option<&HashSet<String>>) {
         let mut cache = self.cache.lock().await;
         if let Some(list) = self.account.update_room_list(&mut cache, changed).await {
             self.sink.emit(Event::RoomsUpdated { account: self.account.id().clone(), list });
+        }
+        for (room_id, message) in self.account.new_latest_messages(&mut cache, changed).await {
+            self.sink.emit(Event::LatestMessage {
+                account: self.account.id().clone(),
+                room_id,
+                message: Box::new(message),
+            });
         }
     }
 }

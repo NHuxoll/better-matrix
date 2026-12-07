@@ -3,7 +3,8 @@
 // above it. Scrolling near the top loads the page before; reaching the newest marks it read;
 // scrolled up, a button jumps back down. A quoted message, or the `target` a link names,
 // scrolls into view and is highlighted; one not loaded yet is looked for a few pages back
-// (state/seek.ts).
+// (state/seek.ts). Read at the newest, it stays there as the last message grows (a receipt, a
+// reaction) or the footer (who is typing) shows; a tap on it puts the keyboard away.
 
 import type { AccountId, Message, TimelineKey } from '@better-matrix/matrix-native/types';
 import {
@@ -14,11 +15,21 @@ import {
 } from '@shopify/flash-list';
 import * as Haptics from 'expo-haptics';
 import { router, useFocusEffect } from 'expo-router';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  type ReactElement,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { useReducedMotion } from 'react-native-reanimated';
 import {
   ActivityIndicator,
   AppState,
+  type GestureResponderEvent,
+  Keyboard,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
   Pressable,
@@ -127,7 +138,12 @@ export interface TimelineProps {
    * history for a search hit in local history or a message the engine located here.
    */
   targetReach?: Reach;
+  /** What goes under the newest message, scrolling with it (who is typing). */
+  footer?: ReactElement;
 }
+
+/** How far a touch may move and still be a tap. */
+const TAP_SLOP = 10;
 
 /** Whether the app is in front and this screen is the one on top. */
 function useOnScreen(account: AccountId, timelineKey: TimelineKey): boolean {
@@ -161,6 +177,7 @@ export function Timeline({
   root = null,
   target = null,
   targetReach = 'near',
+  footer,
 }: TimelineProps) {
   const palette = usePalette();
   const store = useAppStore();
@@ -523,11 +540,40 @@ export function Timeline({
     [account, timelineKey, thread, unnamed, scrollTo, shown],
   );
 
+  // Whether the reader is at the newest, so what grows there stays in view; not while a link's
+  // message is looked for.
+  const atEnd = useRef(target === null);
+
   const onScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
     const fromEnd = contentSize.height - layoutMeasurement.height - contentOffset.y;
+    atEnd.current = fromEnd < AT_LATEST;
     setAtLatest(fromEnd < AT_LATEST);
     setFarFromLatest(fromEnd > layoutMeasurement.height);
+  }, []);
+
+  const onContentSizeChange = useCallback(() => {
+    if (atEnd.current) list.current?.scrollToEnd({ animated: false });
+  }, []);
+
+  // A tap in the timeline puts the keyboard away, as in other chat apps; a scroll leaves it to
+  // the interactive dismissal.
+  const touchStart = useRef<{ x: number; y: number } | null>(null);
+
+  const onTouchStart = useCallback((event: GestureResponderEvent) => {
+    touchStart.current = { x: event.nativeEvent.pageX, y: event.nativeEvent.pageY };
+  }, []);
+
+  const onTouchEnd = useCallback((event: GestureResponderEvent) => {
+    const start = touchStart.current;
+    touchStart.current = null;
+
+    if (
+      start &&
+      Math.abs(event.nativeEvent.pageX - start.x) < TAP_SLOP &&
+      Math.abs(event.nativeEvent.pageY - start.y) < TAP_SLOP
+    )
+      Keyboard.dismiss();
   }, []);
 
   const renderItem: ListRenderItem<Row> = useCallback(({ item, extraData }) => {
@@ -566,7 +612,7 @@ export function Timeline({
     <TimelineContext.Provider value={context}>
       <PinnedContext.Provider value={pinned}>
         <SpoilerContext.Provider value={spoilers}>
-          <View style={styles.frame}>
+          <View style={styles.frame} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
             <FlashList
               ref={list}
               data={rows}
@@ -575,6 +621,7 @@ export function Timeline({
               getItemType={typeOf}
               extraData={highlighted}
               onScroll={onScroll}
+              onContentSizeChange={onContentSizeChange}
               onViewableItemsChanged={onViewableItemsChanged}
               scrollEventThrottle={32}
               onStartReached={startReached}
@@ -587,6 +634,7 @@ export function Timeline({
               keyboardDismissMode="interactive"
               keyboardShouldPersistTaps="handled"
               contentContainerStyle={styles.content}
+              ListFooterComponent={footer}
               ListEmptyComponent={
                 empty ? (
                   <ActivityIndicator style={styles.spinner} color={palette.textMuted} />

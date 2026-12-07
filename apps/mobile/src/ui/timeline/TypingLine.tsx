@@ -1,5 +1,5 @@
-// Who is typing in the room, over the composer: their faces and "Ada is typing…". The line keeps
-// its height when nobody types, so the timeline doesn't jump.
+// Who is typing in the room, under its newest message: their faces and "Ada is typing…". Nothing
+// when nobody types, so no empty band sits over the composer.
 
 import type { AccountId, Person } from '@better-matrix/matrix-native/types';
 import { StyleSheet, Text, View } from 'react-native';
@@ -29,35 +29,29 @@ export function TypingLine({ account, roomId }: { account: AccountId; roomId: st
   const nameFormat = useStore((s) => s.settings.nameFormat);
   const sentence = typingText(people, nameFormat);
 
+  if (people.length === 0) return null;
+
   return (
-    <View
-      style={styles.line}
-      accessibilityLiveRegion="polite"
-      accessibilityLabel={sentence || undefined}
-    >
-      {people.length > 0 ? (
-        <>
-          <View style={styles.faces}>
-            {people.slice(0, FACES).map((person, index) => (
-              <View
-                key={person.id}
-                style={[styles.face, { marginLeft: index === 0 ? 0 : -5, borderColor: palette.bg }]}
-              >
-                <Avatar
-                  account={account}
-                  id={person.id}
-                  name={personName(person.name, nameFormat)}
-                  media={person.avatar}
-                  size={FACE}
-                />
-              </View>
-            ))}
+    <View style={styles.line} accessibilityLiveRegion="polite" accessibilityLabel={sentence}>
+      <View style={styles.faces}>
+        {people.slice(0, FACES).map((person, index) => (
+          <View
+            key={person.id}
+            style={[styles.face, { marginLeft: index === 0 ? 0 : -5, borderColor: palette.bg }]}
+          >
+            <Avatar
+              account={account}
+              id={person.id}
+              name={personName(person.name, nameFormat)}
+              media={person.avatar}
+              size={FACE}
+            />
           </View>
-          <Text style={[font.meta, styles.text, { color: palette.textMuted }]} numberOfLines={1}>
-            {sentence}
-          </Text>
-        </>
-      ) : null}
+        ))}
+      </View>
+      <Text style={[font.meta, styles.text, { color: palette.textMuted }]} numberOfLines={1}>
+        {sentence}
+      </Text>
     </View>
   );
 }
