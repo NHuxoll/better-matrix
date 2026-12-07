@@ -7,16 +7,20 @@ use rune::{Color, El, ScrollSpec, col, el, icon, row, text, text_input};
 use super::components::{ButtonKind, button, closable_dialog, field_input, icon_button, select_button, switch_row};
 use super::icons;
 use super::theme::{Palette, font};
-use crate::i18n::{t, tf};
+use crate::i18n::{t, tf, tp};
 use crate::state::{Appearance, EditMode, Popover, Role, SelectFor, State, ThemeEditor, ThemeField, ThemeId};
 
-/// How many cards share a row.
+/// The most cards that share a row.
 const COLUMNS: usize = 3;
+/// The narrowest a theme card gets: its two swatches with their rings, the gap between them,
+/// and its padding.
+const CARD_MIN: f32 = 2.0 * (SWATCH + 12.0) + 14.0 + 28.0;
+const GAP: f32 = 12.0;
 const PREVIEW_HEIGHT: f32 = 118.0;
 const SWATCH: f32 = 52.0;
 
 /// The colour mode: System, Light and Dark, each a little window in the colours it shows.
-pub fn color_mode(s: &State, p: &Palette) -> El {
+pub fn color_mode(s: &State, columns: usize, p: &Palette) -> El {
     let (light, dark) = (Palette::new(&s.mode_colors(false)), Palette::new(&s.mode_colors(true)));
     let cards = Appearance::ALL.map(|appearance| {
         let preview = match appearance {
@@ -49,7 +53,7 @@ pub fn color_mode(s: &State, p: &Palette) -> El {
             )
             .on_press(move |s: &mut State| s.set_appearance(appearance))
     });
-    section(t!("theme.color_mode"), None, grid(cards.into()), p)
+    section(t!("theme.color_mode"), None, grid(cards.into(), columns), p)
 }
 
 /// A little window drawn in `c`: a sidebar, a header, lines of text, a card and the composer.
@@ -117,12 +121,12 @@ fn split_preview(light: &Palette, dark: &Palette) -> El {
 
 /// The themes: each with a light and a dark swatch choosing it for that mode, then a card to make
 /// a new one; Import beside the heading.
-pub fn themes(s: &State, p: &Palette) -> El {
+pub fn themes(s: &State, columns: usize, p: &Palette) -> El {
     let mut cards: Vec<El> = s.themes().into_iter().map(|id| theme_card(s, id, p)).collect();
     cards.push(create_card(p));
     let import =
         button(t!("theme.import"), ButtonKind::Secondary, true, p).key("theme-import").on_press(State::import_theme);
-    section(t!("theme.themes"), Some(import), grid(cards), p)
+    section(t!("theme.themes"), Some(import), grid(cards, columns), p)
 }
 
 fn theme_card(s: &State, id: ThemeId, p: &Palette) -> El {
@@ -238,18 +242,24 @@ fn section(title: &str, end: Option<El>, content: El, p: &Palette) -> El {
         .child(content)
 }
 
-/// Cards in rows of [`COLUMNS`], all as wide.
-fn grid(cards: Vec<El>) -> El {
-    let mut rows = col().w_full().gap(12.0);
+/// How many cards fit side by side in `width`: up to [`COLUMNS`], at least one.
+pub fn columns(width: f32) -> usize {
+    let fit = ((width + GAP) / (CARD_MIN + GAP)).floor();
+    if fit.is_finite() { (fit as usize).clamp(1, COLUMNS) } else { 1 }
+}
+
+/// Cards in rows of `columns`, all as wide.
+fn grid(cards: Vec<El>, columns: usize) -> El {
+    let mut rows = col().w_full().gap(GAP);
     let mut cards = cards.into_iter().peekable();
     while cards.peek().is_some() {
-        let mut line = row().w_full().gap(12.0).items_stretch();
+        let mut line = row().w_full().gap(GAP).items_stretch();
         let mut placed = 0;
-        for card in cards.by_ref().take(COLUMNS) {
+        for card in cards.by_ref().take(columns) {
             line = line.child(card.grow(1.0).min_w(0.0));
             placed += 1;
         }
-        for _ in placed..COLUMNS {
+        for _ in placed..columns {
             line = line.child(el().grow(1.0).min_w(0.0));
         }
         rows = rows.child(line);
@@ -293,13 +303,17 @@ pub fn editor(s: &State, editor: &ThemeEditor, p: &Palette) -> El {
                 .child(advanced),
         )
         .child(colors)
+        .children(editor.unreadable().map(|mode| {
+            let mode = if mode.dark() { t!("appearance.dark") } else { t!("appearance.light") };
+            text(tf!("theme.unreadable", mode = mode)).key("theme-unreadable").font(font::META).color(p.danger).wrap()
+        }))
         .child(css(editor, p));
     let mut buttons = Vec::new();
-    if let Some(id) = editor.editing {
+    if editor.editing.is_some() {
         buttons.push(
             button(t!("theme.delete"), ButtonKind::Danger, true, p)
                 .key("theme-delete")
-                .on_press(move |s: &mut State| s.delete_theme(id)),
+                .on_press(State::ask_delete_theme),
         );
         buttons.push(el().grow(1.0));
     }
@@ -382,7 +396,8 @@ fn color_row(editor: &ThemeEditor, role: Role, p: &Palette) -> El {
         .w(170.0)
         .py(6.0)
         .border(1.0, if color.is_some() { p.divider } else { p.danger })
-        .on_edit(move |s: &mut State| s.theme_field(ThemeField::Color(role)));
+        .on_edit(move |s: &mut State| s.theme_field(ThemeField::Color(role)))
+        .on_input_change(move |s: &mut State, _| s.theme_color_typed(role));
     row()
         .w_full()
         .gap(12.0)
@@ -435,7 +450,7 @@ fn css(editor: &ThemeEditor, p: &Palette) -> El {
         .scroll(ScrollSpec { stick_bottom: false })
         .child(input);
     let result = editor.css_applied.map(|used| {
-        let said = if used == 0 { t!("theme.css_none").to_owned() } else { tf!("theme.css_applied", count = used) };
+        let said = if used == 0 { t!("theme.css_none").to_owned() } else { tp!("theme.css_applied", used) };
         text(said)
             .key("theme-css-result")
             .font(font::META)

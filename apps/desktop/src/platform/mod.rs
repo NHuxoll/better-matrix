@@ -221,10 +221,16 @@ impl Shell {
     }
 
     /// Reads the Omarchy theme again off the UI thread; it arrives through
-    /// [`State::omarchy_theme_read`].
+    /// [`State::omarchy_theme_read`]. Switching themes in Omarchy can hand focus back before its
+    /// files are all written, so a second read follows a few seconds later.
     pub fn read_omarchy_theme(&self) {
-        let Some(app) = self.app.clone() else { return };
+        /// Long enough for `omarchy-theme-set` to finish writing the theme it switched to.
+        const SETTLE: std::time::Duration = std::time::Duration::from_secs(3);
+        let Some(app) = self.app.clone().filter(|_| cfg!(target_os = "linux")) else { return };
         let spawned = std::thread::Builder::new().name("omarchy-theme".into()).spawn(move || {
+            let colors = read_omarchy_theme();
+            app.update(move |s: &mut State, _| s.omarchy_theme_read(colors));
+            std::thread::sleep(SETTLE);
             let colors = read_omarchy_theme();
             app.update(move |s: &mut State, _| s.omarchy_theme_read(colors));
         });

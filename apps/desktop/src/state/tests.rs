@@ -10777,6 +10777,33 @@ fn deleting_a_theme_in_use_should_put_its_modes_back_on_the_default_theme() {
 }
 
 #[test]
+fn deleting_a_theme_should_ask_first() {
+    let (mut s, _) = state();
+    s.create_theme();
+    s.save_theme();
+    let id = s.settings.themes.first().map_or(0, |theme| theme.id);
+    s.edit_theme(id);
+    s.ask_delete_theme();
+    assert!(matches!(s.modal, Some(Modal::Confirm(Confirm::DeleteTheme { .. }))) && s.settings.themes.len() == 1);
+    s.confirm();
+    assert!(s.settings.themes.is_empty());
+}
+
+#[test]
+fn not_deleting_a_theme_should_go_back_to_its_editor_as_left() {
+    let (mut s, _) = state();
+    s.create_theme();
+    s.save_theme();
+    let id = s.settings.themes.first().map_or(0, |theme| theme.id);
+    s.edit_theme(id);
+    *s.theme_field(ThemeField::Name) = TextEdit::new("Half renamed");
+    s.ask_delete_theme();
+    s.close_modal();
+    assert!(s.theme_editor().is_some_and(|editor| editor.name.text == "Half renamed"));
+    assert_eq!(s.settings.themes.len(), 1);
+}
+
+#[test]
 fn a_theme_with_a_field_holding_no_colour_should_not_save() {
     let (mut s, _) = state();
     s.create_theme();

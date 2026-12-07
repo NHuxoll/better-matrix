@@ -19,6 +19,9 @@ use crate::state::{
 use crate::third_party;
 use matrix_core::{ContactDetail, ContactKind, OfflineDevice, RecoveryStatus, Session, SignInMethod};
 
+/// The widest a section's page grows, padding included.
+const MAX_BODY: f32 = 840.0;
+
 /// How much of the whole window (rail and sidebar included) the modal takes, each way.
 const SHARE: f32 = 0.9;
 
@@ -48,7 +51,8 @@ pub fn settings(s: &State, section: SettingsSection, window: [f32; 2], p: &Palet
 
     let body = match section {
         SettingsSection::General => general(s, p),
-        SettingsSection::Appearance => appearance(s, p),
+        // The page's width inside its padding, for how many theme cards fit side by side.
+        SettingsSection::Appearance => appearance(s, content_width.min(MAX_BODY) - 2.0 * gutter, p),
         SettingsSection::MessagesMedia => messages_media(s, p),
         SettingsSection::Profile => profile(s, p),
         SettingsSection::Notifications => notifications(s, p),
@@ -83,7 +87,7 @@ pub fn settings(s: &State, section: SettingsSection, window: [f32; 2], p: &Palet
             .scroll(ScrollSpec { stick_bottom: false })
             // Scope descendant identities to the section, so Rune cannot tween an old
             // control's colours into an unrelated heading or avatar.
-            .child(body.key(format!("settings-section-{}", section.id())).max_w(840.0).padding(gutter)),
+            .child(body.key(format!("settings-section-{}", section.id())).max_w(MAX_BODY).padding(gutter)),
     );
 
     // The border sits on a frame around the clipped panes, so the sidebar's fill can't cover it.
@@ -384,7 +388,8 @@ fn giphy_key(s: &State, p: &Palette) -> El {
 }
 
 /// How the app looks: the colour mode and themes, message layout and interface size.
-fn appearance(s: &State, p: &Palette) -> El {
+fn appearance(s: &State, width: f32, p: &Palette) -> El {
+    let columns = super::themes::columns(width);
     let layouts = MessageLayout::ALL.into_iter().fold(col().w_full().gap(8.0), |list, layout| {
         list.child(
             choice_row(layout.label(), Some(layout.hint()), s.settings.message_layout == layout, p)
@@ -394,8 +399,8 @@ fn appearance(s: &State, p: &Palette) -> El {
     });
     cards()
         .gap(24.0)
-        .child(super::themes::color_mode(s, p))
-        .child(super::themes::themes(s, p))
+        .child(super::themes::color_mode(s, columns, p))
+        .child(super::themes::themes(s, columns, p))
         .child(setting_card(&icons::THREAD, t!("settings.messages"), t!("settings.messages_hint"), layouts, p))
         .child(setting_card(&icons::ZOOM, t!("settings.zoom"), t!("settings.zoom_hint"), zoom(s, p), p))
 }

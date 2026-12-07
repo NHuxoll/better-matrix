@@ -14,9 +14,21 @@ fn the_default_theme_should_keep_the_apps_own_colors() {
 
 #[test]
 fn every_preset_should_read_all_of_its_tokens() {
-    for preset in [Preset::Claude, Preset::T3Chat, Preset::Vercel] {
+    // Claude's light and T3 Chat's dark destructive leave out: the app's own danger reads better.
+    for (preset, counts) in [(Preset::Claude, (12, 13)), (Preset::T3Chat, (13, 12)), (Preset::Vercel, (13, 13))] {
         let tokens = read_tokens(preset.css().unwrap_or_default());
-        assert_eq!((tokens.light.len(), tokens.dark.len()), (13, 13), "{preset:?}");
+        assert_eq!((tokens.light.len(), tokens.dark.len()), counts, "{preset:?}");
+    }
+}
+
+#[test]
+fn every_presets_danger_should_stand_out_from_its_background() {
+    for preset in [Preset::Default, Preset::Claude, Preset::T3Chat, Preset::Vercel] {
+        for dark in [false, true] {
+            let colors = preset.colors(dark);
+            let gap = (colors[Role::Danger].to_oklab()[0] - colors[Role::Background].to_oklab()[0]).abs();
+            assert!(gap >= 0.2, "{preset:?} dark={dark}: {gap}");
+        }
     }
 }
 
@@ -215,4 +227,75 @@ fn applying_css_without_colors_should_say_so() {
     editor.css = rune::TextEdit::new(":root { --radius: 1rem; }");
     editor.apply_css(&default_colors(false), &default_colors(true));
     assert_eq!(editor.css_applied, Some(0));
+}
+
+#[test]
+fn hex_with_a_character_that_isnt_a_digit_should_not_read() {
+    assert_eq!(parse_color("#é"), None);
+    assert_eq!(parse_color("#aé"), None);
+    assert_eq!(parse_color("#ggg"), None);
+}
+
+#[test]
+fn a_components_block_under_dark_should_not_set_the_dark_theme() {
+    let tokens = read_tokens(".dark .button { --primary: #ff0000; }\n.dark-preview { --primary: #00ff00; }");
+    assert!(tokens.dark.is_empty() && tokens.light.is_empty());
+}
+
+#[test]
+fn a_dark_root_selector_should_set_the_dark_theme() {
+    assert_eq!(read_tokens(":root.dark { --primary: #ff0000; }").dark.len(), 1);
+}
+
+#[test]
+fn a_dark_media_query_should_set_the_dark_theme() {
+    let tokens = read_tokens("@media (prefers-color-scheme: dark) { :root { --primary: #ff0000; } }");
+    assert_eq!((tokens.light.len(), tokens.dark.len()), (0, 1));
+}
+
+#[test]
+fn the_sidebar_background_token_should_set_the_sidebar() {
+    assert_eq!(Role::from_token("sidebar-background"), Some(Role::Sidebar));
+}
+
+#[test]
+fn colors_made_from_main_ones_should_keep_the_main_ones() {
+    let (background, text, accent, sidebar) =
+        (hex_color("#101820"), hex_color("#e0e0d0"), hex_color("#ff7700"), hex_color("#0a1018"));
+    let colors = Colors::from_main(&default_colors(true), background, text, accent, sidebar);
+    assert_eq!(
+        (colors[Role::Background], colors[Role::Text], colors[Role::Accent], colors[Role::Sidebar]),
+        (background, text, accent, sidebar)
+    );
+    assert_ne!(colors[Role::Surface], default_colors(true)[Role::Surface]);
+}
+
+#[test]
+fn typing_a_main_color_should_make_the_others_again() {
+    let mut editor = ThemeEditor::new("Ember", ThemeId::default(), &default_colors(false), &default_colors(true));
+    let surface = editor.light[Role::Surface.index()].text.clone();
+    editor.light[Role::Background.index()] = rune::TextEdit::new("#202020");
+    editor.typed(Role::Background);
+    assert_ne!(editor.light[Role::Surface.index()].text, surface);
+}
+
+#[test]
+fn typing_a_main_color_should_leave_colors_set_by_hand() {
+    let mut editor = ThemeEditor::new("Ember", ThemeId::default(), &default_colors(false), &default_colors(true));
+    editor.light[Role::Surface.index()] = rune::TextEdit::new("#123456");
+    editor.typed(Role::Surface);
+    editor.light[Role::Background.index()] = rune::TextEdit::new("#202020");
+    editor.typed(Role::Background);
+    assert_eq!(editor.light[Role::Surface.index()].text, "#123456");
+}
+
+#[test]
+fn an_editor_with_an_unreadable_dark_color_should_name_dark_mode() {
+    let mut editor = ThemeEditor::new("Ember", ThemeId::default(), &default_colors(false), &default_colors(true));
+    editor.dark[Role::Accent.index()] = rune::TextEdit::new("blue-ish");
+    assert_eq!(editor.unreadable(), Some(EditMode::Dark));
+}
+
+fn hex_color(text: &str) -> Color {
+    parse_color(text).unwrap_or(Color::BLACK)
 }

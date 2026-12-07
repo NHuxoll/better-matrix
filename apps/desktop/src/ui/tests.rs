@@ -5745,3 +5745,24 @@ fn the_omarchy_theme_should_show_only_on_omarchy() {
     });
     assert!(rt.find("theme-omarchy").is_some());
 }
+
+#[test]
+fn tab_in_the_theme_editor_should_never_reach_the_settings_under_it() {
+    let mut rt = runtime(|s| {
+        appearance(s);
+        s.create_theme();
+    });
+    for _ in 0..40 {
+        rt.key(rune::KeyEvent { key: rune::Key::Tab, mods: rune::Mods::default() });
+        rt.frame(1.0 / 60.0);
+        let focused = rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
+        assert!(!focused.as_deref().is_some_and(|key| key.starts_with("settings-")), "{focused:?} took focus");
+    }
+}
+
+#[test]
+fn a_narrow_settings_page_should_fit_fewer_theme_cards_in_a_row() {
+    assert_eq!(super::themes::columns(800.0), 3);
+    assert_eq!(super::themes::columns(400.0), 2);
+    assert_eq!(super::themes::columns(120.0), 1);
+}

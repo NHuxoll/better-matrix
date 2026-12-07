@@ -111,7 +111,9 @@ impl Role {
         }
     }
 
+    /// The role a token names: its own, or shadcn's older `--sidebar-background`.
     pub fn from_token(token: &str) -> Option<Role> {
+        let token = if token == "sidebar-background" { "sidebar" } else { token };
         Self::ALL.into_iter().find(|role| role.token() == token)
     }
 
@@ -231,6 +233,32 @@ impl Colors {
         }
         (self, used)
     }
+
+    /// A whole theme from its main colours, the rest made from them as Omarchy's own apps make
+    /// them (the text over the background at a few strengths); status colours stay `base`'s.
+    pub fn from_main(base: &Colors, background: Color, text: Color, accent: Color, sidebar: Color) -> Colors {
+        let mut c = *base;
+        c[Role::Background] = background;
+        c[Role::Text] = text;
+        c[Role::Accent] = accent;
+        c[Role::Sidebar] = sidebar;
+        let dark = c.dark();
+        let over = |strength: f32| mix(background, text, strength);
+        c[Role::Surface] = over(0.04);
+        c[Role::Bubble] = over(0.08);
+        c[Role::Divider] = over(0.12);
+        c[Role::TextMuted] = over(0.6);
+        c[Role::OnAccent] = if accent.to_oklab()[0] > 0.65 { oklch(0.15, 0.0, 0.0) } else { oklch(1.0, 0.0, 0.0) };
+        c[Role::SidebarText] = text;
+        c[Role::SidebarSelected] = mix(sidebar, accent, if dark { 0.3 } else { 0.15 });
+        c[Role::SidebarSelectedText] = text;
+        for role in Role::ALL {
+            if let Some((_, derive)) = role.derived() {
+                c[role] = derive(&c, dark);
+            }
+        }
+        c
+    }
 }
 
 /// The app's own colours, the Default theme's: light or dark.
@@ -307,13 +335,13 @@ impl Preset {
         }
     }
 
-    /// Its name: the brands' own, untranslated, and Default in the user's language.
+    /// Its name: the brands' own as they spell them, and Default in the user's language.
     pub fn name(self) -> &'static str {
         match self {
             Self::Default => t!("theme.default"),
-            Self::Claude => "Claude",
-            Self::T3Chat => "T3 Chat",
-            Self::Vercel => "Vercel",
+            Self::Claude => t!("theme.claude"),
+            Self::T3Chat => t!("theme.t3_chat"),
+            Self::Vercel => t!("theme.vercel"),
         }
     }
 
@@ -349,7 +377,9 @@ impl Preset {
 }
 
 /// tweakcn's "Claude +" (tweakcn.com/themes/cmdght103000n04lh3e2ae93r). Its dark
-/// `--sidebar-border` is near white; the app's sidebar divider follows `--border` instead.
+/// `--sidebar-border` is near white; the app's sidebar divider follows `--border` instead. Its
+/// light `--destructive` is near black, a fill for white text; the app writes errors and mentions
+/// in that colour, so light mode keeps the Default theme's red.
 const CLAUDE_CSS: &str = "
 :root {
   --background: oklch(0.9818 0.0054 95.0986);
@@ -359,7 +389,6 @@ const CLAUDE_CSS: &str = "
   --primary-foreground: oklch(1.0000 0 0);
   --muted: oklch(0.9341 0.0153 90.2390);
   --muted-foreground: oklch(0.5341 0.0078 97.4503);
-  --destructive: oklch(0.1908 0.0020 106.5859);
   --border: oklch(0.8847 0.0069 97.3627);
   --sidebar: oklch(0.9663 0.0080 98.8792);
   --sidebar-foreground: oklch(0.3590 0.0051 106.6524);
@@ -382,7 +411,9 @@ const CLAUDE_CSS: &str = "
   --sidebar-accent-foreground: oklch(0.8074 0.0142 93.0137);
 }";
 
-/// tweakcn's T3 Chat (tweakcn.com/editor/theme?theme=t3-chat).
+/// tweakcn's T3 Chat (tweakcn.com/editor/theme?theme=t3-chat). Its dark `--destructive` is as
+/// dark as the background, a fill for light text; dark mode keeps the Default theme's red, which
+/// the app writes errors and mentions in.
 const T3_CHAT_CSS: &str = "
 :root {
   --background: oklch(0.9754 0.0084 325.6414);
@@ -407,7 +438,6 @@ const T3_CHAT_CSS: &str = "
   --primary-foreground: oklch(0.8560 0.0618 346.3684);
   --muted: oklch(0.2634 0.0219 309.4748);
   --muted-foreground: oklch(0.7940 0.0372 307.1032);
-  --destructive: oklch(0.2258 0.0524 12.6119);
   --border: oklch(0.3286 0.0154 343.4461);
   --sidebar: oklch(0.1893 0.0163 331.0475);
   --sidebar-foreground: oklch(0.8607 0.0293 343.6612);
@@ -557,8 +587,10 @@ pub fn parse_color(value: &str) -> Option<Color> {
         "transparent" => return Some(Color::TRANSPARENT),
         _ => {}
     }
-    if lower.starts_with('#') {
-        return rune::color::hex(&lower);
+    if let Some(digits) = lower.strip_prefix('#') {
+        // Rune's reader slices by byte: only hand it hex digits, so a typed `#é` can't split one.
+        let whole = matches!(digits.len(), 3 | 6 | 8) && digits.bytes().all(|b| b.is_ascii_hexdigit());
+        return whole.then(|| rune::color::hex(&lower)).flatten();
     }
     let (function, args) = match lower.split_once('(') {
         Some((function, rest)) => (function.trim(), rest.strip_suffix(')')?),
@@ -644,19 +676,19 @@ pub struct CssTokens {
 /// shadows, `var()` references, `@theme` blocks) is passed over.
 pub fn read_tokens(css: &str) -> CssTokens {
     let mut tokens = CssTokens::default();
-    // Which block each open brace started: Some(dark) for a theme's, None for another.
-    let mut blocks: Vec<Option<bool>> = Vec::new();
+    // What each open brace started: a theme's block (Some(dark)), a dark media query, or another.
+    let mut blocks: Vec<Block> = Vec::new();
     let mut piece = String::new();
     for c in without_comments(css).chars() {
         match c {
             '{' => {
                 let selector = piece.trim();
-                blocks.push(if selector.contains(".dark") {
-                    Some(true)
-                } else if selector.contains(":root") || selector.contains(".light") {
-                    Some(false)
+                let under_dark = blocks.contains(&Block::DarkMedia);
+                blocks.push(if selector.starts_with("@media") && selector.contains("dark") {
+                    Block::DarkMedia
                 } else {
-                    None
+                    // A light block inside `@media (prefers-color-scheme: dark)` is dark mode's.
+                    Block::Theme(theme_block(selector).map(|dark| dark || under_dark))
                 });
                 piece.clear();
             }
@@ -674,6 +706,29 @@ pub fn read_tokens(css: &str) -> CssTokens {
     tokens
 }
 
+/// What an open brace in a theme's CSS started.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Block {
+    /// A rule: a theme's (light or dark, `Some(true)`), or something else's (None).
+    Theme(Option<bool>),
+    /// `@media (prefers-color-scheme: dark)`: the theme blocks in it are dark mode's.
+    DarkMedia,
+}
+
+/// Whether a block's selector is a theme's, and which: `:root` (or `html`, `.light`) is light,
+/// `.dark` (`:root.dark`, `html.dark`) dark. A selector naming anything else (`.dark .button`,
+/// `.dark-preview`) is some component's, and None.
+fn theme_block(selector: &str) -> Option<bool> {
+    let mut parts = selector.split(',').map(str::trim);
+    let kind = |part: &str| match part {
+        ":root" | "html" | ".light" | ":root.light" | "html.light" => Some(false),
+        ".dark" | ":root.dark" | "html.dark" => Some(true),
+        _ => None,
+    };
+    let first = kind(parts.next()?)?;
+    parts.all(|part| kind(part).is_some()).then_some(first)
+}
+
 /// `css` without its `/* … */` comments.
 fn without_comments(css: &str) -> String {
     let mut out = String::with_capacity(css.len());
@@ -686,18 +741,18 @@ fn without_comments(css: &str) -> String {
     out
 }
 
-/// One `--token: value` into the block it sits in. `block` is None outside any brace,
-/// Some(None) inside a block that isn't a theme's, Some(Some(dark)) inside `:root` or `.dark`.
-fn declaration(text: &str, block: Option<Option<bool>>, tokens: &mut CssTokens) {
+/// One `--token: value` into the block it sits in: loose outside any brace, light or dark in a
+/// theme's block, nowhere in any other.
+fn declaration(text: &str, block: Option<Block>, tokens: &mut CssTokens) {
     let Some((name, value)) = text.trim().split_once(':') else { return };
     let Some(name) = name.trim().strip_prefix("--") else { return };
     let Some(color) = parse_color(value) else { return };
     let entry = (name.to_owned(), color);
     match block {
         None => tokens.loose.push(entry),
-        Some(Some(true)) => tokens.dark.push(entry),
-        Some(Some(false)) => tokens.light.push(entry),
-        Some(None) => {}
+        Some(Block::Theme(Some(true))) => tokens.dark.push(entry),
+        Some(Block::Theme(Some(false))) => tokens.light.push(entry),
+        Some(Block::Theme(None) | Block::DarkMedia) => {}
     }
 }
 
@@ -736,32 +791,26 @@ pub fn omarchy_colors(toml: &str) -> Option<Colors> {
         Some("dark") => true,
         _ => background.to_oklab()[0] < 0.6,
     };
-    let over = |strength: f32| mix(background, foreground, strength);
+    let base = default_colors(dark);
     let accent = color("accent").unwrap_or(foreground);
-    let on_accent = if accent.to_oklab()[0] > 0.65 { oklch(0.15, 0.0, 0.0) } else { oklch(1.0, 0.0, 0.0) };
     let sidebar = color("dark_background").unwrap_or(background);
-    let tokens = [
-        (Role::Background, background),
-        (Role::Text, foreground),
-        (Role::Accent, accent),
-        (Role::OnAccent, on_accent),
-        (Role::Surface, over(0.04)),
-        (Role::Bubble, over(0.08)),
-        (Role::Divider, over(0.12)),
-        (Role::TextMuted, over(0.6)),
-        (Role::Danger, color("red").unwrap_or_else(|| default_colors(dark)[Role::Danger])),
-        (Role::Sidebar, sidebar),
-        (Role::SidebarText, foreground),
-        (Role::SidebarSelected, color("selection").unwrap_or_else(|| over(0.18))),
-        (Role::SidebarSelectedText, foreground),
-        (Role::Success, color("green").unwrap_or_else(|| default_colors(dark)[Role::Success])),
-        (Role::Warning, color("yellow").unwrap_or_else(|| default_colors(dark)[Role::Warning])),
-    ]
-    .map(|(role, color)| (role.token().to_owned(), color));
-    Some(default_colors(dark).with_tokens(&tokens, dark).0)
+    let mut c = Colors::from_main(&base, background, foreground, accent, sidebar);
+    if let Some(selection) = color("selection") {
+        c[Role::SidebarSelected] = selection;
+    }
+    for (role, key) in [(Role::Danger, "red"), (Role::Success, "green"), (Role::Warning, "yellow")] {
+        if let Some(color) = color(key) {
+            c[role] = color;
+        }
+    }
+    c[Role::Mention] = c[Role::Danger];
+    Some(c)
 }
 
 // ----- the editor ------------------------------------------------------------------------------
+
+/// The colours the rest of a theme is made from ([`Colors::from_main`]).
+const MAIN: [Role; 4] = [Role::Background, Role::Text, Role::Accent, Role::Sidebar];
 
 /// The mode whose colours the editor shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -804,6 +853,9 @@ pub struct ThemeEditor {
     pub css: rune::TextEdit,
     /// How the last CSS applied went: how many colours it set, or that it had none.
     pub css_applied: Option<usize>,
+    /// The colours the user set themselves (typed, or from CSS), in each mode: a change to a
+    /// main colour leaves them, and makes the rest again from the main colours.
+    pub hand_set: Vec<(EditMode, Role)>,
 }
 
 impl ThemeEditor {
@@ -820,6 +872,7 @@ impl ThemeEditor {
             css_open: false,
             css: rune::TextEdit::default(),
             css_applied: None,
+            hand_set: Vec::new(),
         };
         editor.fill(base, light, dark);
         editor
@@ -828,6 +881,7 @@ impl ThemeEditor {
     /// Every colour field from `light` and `dark`, now based on `base`.
     pub fn fill(&mut self, base: ThemeId, light: &Colors, dark: &Colors) {
         self.base = base;
+        self.hand_set.clear();
         let fields = |c: &Colors| Role::ALL.map(|role| rune::TextEdit::new(format_color(c[role]))).to_vec();
         self.light = fields(light);
         self.dark = fields(dark);
@@ -866,6 +920,48 @@ impl ThemeEditor {
         Some(colors)
     }
 
+    /// The user typed into `role`'s field in the mode showing. A main colour (background, text,
+    /// accent, sidebar) that reads makes every colour the user hasn't set again from the main
+    /// ones, so a theme made from the five fields alone stays readable.
+    pub fn typed(&mut self, role: Role) {
+        let mode = self.mode;
+        self.set_by_hand(mode, role);
+        if !MAIN.contains(&role) {
+            return;
+        }
+        let [Some(background), Some(text), Some(accent), Some(sidebar)] = MAIN.map(|main| self.color(mode, main))
+        else {
+            return;
+        };
+        let mut base = default_colors(mode.dark());
+        for role in Role::ALL {
+            if let Some(color) = self.color(mode, role) {
+                base[role] = color;
+            }
+        }
+        let made = Colors::from_main(&base, background, text, accent, sidebar);
+        let fields = if mode.dark() { &mut self.dark } else { &mut self.light };
+        for role in Role::ALL {
+            if self.hand_set.contains(&(mode, role)) || MAIN.contains(&role) {
+                continue;
+            }
+            if let Some(field) = fields.get_mut(role.index()) {
+                field.replace_text(format_color(made[role]));
+            }
+        }
+    }
+
+    fn set_by_hand(&mut self, mode: EditMode, role: Role) {
+        if !self.hand_set.contains(&(mode, role)) {
+            self.hand_set.push((mode, role));
+        }
+    }
+
+    /// The first mode with a field that holds no colour, which keeps Save from saving.
+    pub fn unreadable(&self) -> Option<EditMode> {
+        [EditMode::Light, EditMode::Dark].into_iter().find(|mode| self.colors(*mode).is_none())
+    }
+
     /// Whether Save can keep what the fields hold: a name, and a colour in every field.
     pub fn valid(&self) -> bool {
         !self.name.text.trim().is_empty()
@@ -896,6 +992,9 @@ impl ThemeEditor {
             }
             let (colors, count) = start.with_tokens(&own, mode.dark());
             used += count;
+            for role in own.iter().filter_map(|(token, _)| Role::from_token(token)) {
+                self.set_by_hand(mode, role);
+            }
             let fields = if mode.dark() { &mut self.dark } else { &mut self.light };
             for role in Role::ALL {
                 if let Some(field) = fields.get_mut(role.index())
@@ -1018,6 +1117,20 @@ impl super::State {
         if let Some(editor) = self.theme_editor_mut() {
             editor.fill(base, &light, &dark);
         }
+    }
+
+    /// The user typed into a colour field of the editor.
+    pub fn theme_color_typed(&mut self, role: Role) {
+        if let Some(editor) = self.theme_editor_mut() {
+            editor.typed(role);
+        }
+    }
+
+    /// Asks before deleting the theme the editor changes; Cancel goes back to the editor.
+    pub fn ask_delete_theme(&mut self) {
+        let Some(super::Modal::Theme(editor)) = self.modal.take() else { return };
+        let name = editor.name.text.trim().to_owned();
+        self.modal = Some(super::Modal::Confirm(super::Confirm::DeleteTheme { name, editor }));
     }
 
     /// The editor shows light or dark mode's colours.

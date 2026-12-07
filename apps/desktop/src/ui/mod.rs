@@ -276,8 +276,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         // A dialog stays inside the window, its content scrolling when the window is short.
         let window = cx.layout_size("root").unwrap_or([1200.0, 760.0]);
         // The theme editor opens over the themes it is made among, dimmed under it.
+        // Inert: Tab and presses stay in the editor, so nothing under it can close it.
         let behind = matches!(s.modal, Some(Modal::Theme(_))).then(|| {
-            el().absolute(0.0, 0.0).w_full().h_full().center().child(settings::settings(
+            el().absolute(0.0, 0.0).w_full().h_full().center().inert().a11y_hidden().child(settings::settings(
                 s,
                 crate::state::SettingsSection::Appearance,
                 window,

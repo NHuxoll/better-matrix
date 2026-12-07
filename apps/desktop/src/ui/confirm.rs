@@ -50,6 +50,11 @@ fn wording(confirm: &Confirm) -> (String, String, &'static str) {
             t!("confirm.remove_widget_body").to_owned(),
             t!("widgets.remove"),
         ),
+        Confirm::DeleteTheme { name, .. } => (
+            tf!("confirm.delete_theme_title", name = name),
+            t!("confirm.delete_theme_body").to_owned(),
+            t!("theme.delete"),
+        ),
         Confirm::DiscardDraft { .. } => (
             t!("confirm.discard_draft_title").to_owned(),
             t!("confirm.discard_draft_body").to_owned(),

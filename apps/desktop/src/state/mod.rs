@@ -667,7 +667,7 @@ pub struct ReportForm {
 }
 
 /// An action that waits for the user's confirmation. New destructive actions are new variants.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Confirm {
     LeaveRoom {
         account: AccountId,
@@ -706,6 +706,11 @@ pub enum Confirm {
     DiscardDraft {
         account: AccountId,
         key: TimelineKey,
+    },
+    /// Delete a theme the user made, from its editor (which Cancel goes back to).
+    DeleteTheme {
+        name: String,
+        editor: Box<ThemeEditor>,
     },
     /// End a poll: nobody can vote after, and it can't be opened again.
     EndPoll {
@@ -2783,10 +2788,9 @@ impl State {
             // rather than showing as a link until its wait ends.
             self.gifs.try_shown_again();
             // Omarchy's theme may have changed while the window was behind (its menu, a
-            // terminal): it arrives through `omarchy_theme_read`.
-            if self.omarchy.is_some() {
-                self.shell.read_omarchy_theme();
-            }
+            // terminal), or not have been there to read at launch: it arrives through
+            // `omarchy_theme_read`.
+            self.shell.read_omarchy_theme();
         }
         // Linked GIFs play only while someone can see them.
         self.fetch_linked(std::time::Instant::now());
@@ -4835,6 +4839,12 @@ impl State {
                 self.discard_draft(account, &key);
                 return;
             }
+            Confirm::DeleteTheme { editor, .. } => {
+                if let Some(id) = editor.editing {
+                    self.delete_theme(id);
+                }
+                return;
+            }
             other => other,
         };
         let (command, purpose) = match confirm {
@@ -4861,7 +4871,10 @@ impl State {
                 self.change_safety(&account, matrix_core::SafetyChange::Ignore { user_id, ignored: true }, decline);
                 return;
             }
-            Confirm::Deactivate { .. } | Confirm::CopyToStickers { .. } | Confirm::DiscardDraft { .. } => return,
+            Confirm::Deactivate { .. }
+            | Confirm::CopyToStickers { .. }
+            | Confirm::DiscardDraft { .. }
+            | Confirm::DeleteTheme { .. } => return,
         };
         self.dispatch(command, purpose);
     }
@@ -5451,6 +5464,8 @@ impl State {
             Some(Modal::Packs) => self.pack_manager = None,
             // A theme left unsaved goes back to the themes it was made among.
             Some(Modal::Theme(_)) => self.modal = Some(Modal::Settings(SettingsSection::Appearance)),
+            // Not deleting goes back to the theme's editor as it was left.
+            Some(Modal::Confirm(Confirm::DeleteTheme { editor, .. })) => self.modal = Some(Modal::Theme(editor)),
             Some(Modal::Typst) => self.keep_typst_draft(),
             _ => {}
         }

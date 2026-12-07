@@ -392,25 +392,37 @@ Date: 2026-11-22
     the roles made from it (hover, rail, own bubble, unread tint) moves them too
     (`Colors::with_tokens`); tweakcn's `--sidebar-border` is not read, since themes set it
     carelessly (Claude's dark one is near white), and the sidebar's divider follows `--border`.
+    `--sidebar-background` reads as `--sidebar`. Blocks read by their selector alone (`:root`,
+    `html`, `.light` for light; `.dark`, `:root.dark` for dark; inside
+    `@media (prefers-color-scheme: dark)` for dark), so a component's `.dark .button` is passed
+    over.
   - Presets: Default (the app's own colours), and Claude, T3 Chat and Vercel, their tweakcn
     tokens written into the source as CSS and read once through the same path as pasted CSS.
-    Nothing is fetched.
+    Nothing is fetched. Claude's light and T3 Chat's dark `--destructive` are left out: they sit
+    too close to their background to read, and the app's own danger does; a test holds every
+    preset's danger apart from its background.
   - On Omarchy (Linux, with `$XDG_STATE_HOME/omarchy/current/theme/colors.toml`), an Omarchy
     theme follows the desktop's current theme: background, foreground, accent, selection, red,
-    green and yellow, with the rest made as Omarchy's own apps make them (the foreground over the
-    background at a few strengths). Its one set of colours serves either mode. It is read at
-    launch before the first frame, and again off the UI thread whenever the window comes to the
-    front, rather than watched: a theme switch happens from Omarchy's menu, away from the window.
+    green and yellow, with the rest made from them by `Colors::from_main`. Its one set of colours
+    serves either mode. It is read at launch before the first frame, and again off the UI thread
+    whenever the window comes to the front, and once more a few seconds after, rather than
+    watched: a theme switch happens from Omarchy's menu, away from the window, which can get focus
+    back before the switch has written the new colours. A failed read keeps the colours last read.
   - The user's themes (`CustomTheme`) are made in the theme editor (`Modal::Theme`), over the
     dimmed Appearance page it returns to: a name, the theme it starts from (choosing another
     refills every colour), Light or Dark to show that mode's fields, the five main colours or,
     under Advanced, every role, each a swatch and a field taking hex, `rgb()`, `hsl()` or
     `oklch()`. Custom CSS takes a theme's variables as tweakcn or shadcn export them (`:root` for
     light, `.dark` for dark, loose ones for the mode showing); Apply fills the fields from it
-    and says how many colours it set. Save waits for a name and a colour in every field. Create
+    and says how many colours it set. Typing a main colour (background, text, accent, sidebar)
+    makes every colour not set by hand again from the four (`Colors::from_main`: surfaces and
+    dividers as the text over the background at a few strengths), so five fields make a readable
+    theme. Save waits for a name and a colour in every field, and names the mode holding one
+    that doesn't read. Create
     theme starts from light mode's theme; a card's copy button starts from that theme; Import
     opens the editor with its CSS open. A new theme is chosen for both modes; Delete, in the
-    editor of a theme the user made, puts the modes using it back on Default.
+    editor of a theme the user made, asks first (`Confirm::DeleteTheme`, whose Cancel goes back
+    to the editor as left) and puts the modes using it back on Default.
   - Saved with the settings: each mode's choice by id, and the user's themes as every token
     with its colour in hex.
   - Whether a palette is dark goes by its background, not the mode, so code colours and the
