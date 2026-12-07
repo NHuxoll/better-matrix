@@ -97,14 +97,15 @@ Date: 2026-11-22
 - **Presence of others:** `Event::Presence` carries `PersonPresence` (presence and status
   message) for the people an account learns about: at start, from this device's store, for the
   people in the user's direct chats, before syncing starts; then whoever's presence a
-  sync brings (servers
-  send only changes after the first sync), and the user's after a status message is set. The
-  user's own is never taken from the store, a sync or a member list, which may predate a save
-  made meanwhile: one task per account, ending with it, reads it from the server at start and
-  again when a sync brings a change (changes brought while it reads make one more read), so
-  reads report in order and never hold up syncing. A read during which a message was saved is
-  dropped (checked and reported under the status's lock), as the save reported itself. It is read without the status's lock, which syncs wait for. A save
-  superseded by a later choice shows no failure notice.
+  sync brings (servers send only changes after the first sync), and the user's after a status
+  message is set. A per-account task publishes presence beside sync and ends with the account.
+  It holds others' offline reports for three seconds so a corrected report can reach the apps
+  without a flicker. A repeated offline report keeps the first deadline.
+  The task reads the user's own presence from the server at start and whenever a sync brings
+  a change. Several changes during a read ask for one more. Reads report in order and run
+  without the status lock so syncing can continue. The task drops a read if a status message
+  was saved meanwhile, checking and reporting under the lock. A save superseded by a later
+  choice shows no failure notice.
   Member lists carry the same from the store and fill in only people not reported yet, as a
   report is newer. The desktop keeps one map per account.
   - Shown as a dot on avatars: green online, amber away, a hollow ring offline (as the user's
@@ -115,7 +116,8 @@ Date: 2026-11-22
     starts with when the row shows no notification icon; the header says "Away · message";
     the timeline puts the dot on a run's avatar (hover says it in words) and the emoji after
     the name; the member list puts the message under the name.
-  - The phones ignore `Event::Presence` for now.
+  - On phones the member list and member sheet show the latest presence the engine reported.
+    A member list fills in new people once, keeping their presence visible across list reloads.
 - **Contact details** step through `ContactStep` per kind:
   1. `Entering` the address.
   2. `Requesting`: `RequestContactCode` sends a link or code; `Event::ContactCodeSent` carries

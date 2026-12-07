@@ -217,14 +217,16 @@ export function roomsInScope(
   return rooms;
 }
 
-/** Whether any room in the scope wants attention, for the dots in the space picker and account menu. */
+/** Whether the scope gets an unread dot. Direct chats contribute to Home only. */
 export function hasUnread(account: Pick<AccountData, 'rooms' | 'spaces'>, scope: Scope): boolean {
   const index = scopeIndex(account);
   const key = scopeKey(scope);
   let unread = index.unread.get(key);
 
   if (unread === undefined) {
-    unread = roomsInScope(account, scope).some(wantsAttention);
+    unread = roomsInScope(account, scope, scope === 'home' ? undefined : 'Group').some(
+      wantsAttention,
+    );
     index.unread.set(key, unread);
   }
 

@@ -1245,12 +1245,12 @@ impl AccountData {
             && !revealed.contains(&(self.summary.id.clone(), message.event_id.clone()))
     }
 
-    /// Whether any room in the scope has unread messages, for the rail's dots.
+    /// Whether the scope gets an unread dot. Direct chats contribute to Home only.
     pub fn has_unread(&self, scope: &Scope) -> bool {
-        (*scope == Scope::Home && self.shown_invitations().next().is_some())
-            || [RoomKind::Group, RoomKind::Direct]
-                .into_iter()
-                .any(|kind| self.rooms_in(scope, kind).any(wants_attention))
+        (*scope == Scope::Home
+            && (self.shown_invitations().next().is_some()
+                || self.rooms_in(scope, RoomKind::Direct).any(wants_attention)))
+            || self.rooms_in(scope, RoomKind::Group).any(wants_attention)
     }
 
     /// What this account adds to the taskbar badge: its rooms' [`attention_count`], and one for
@@ -2463,6 +2463,29 @@ mod tests {
 
     fn ids<'a>(rooms: impl Iterator<Item = &'a RoomSummary>) -> Vec<&'a str> {
         rooms.map(|r| r.room_id.as_str()).collect()
+    }
+
+    #[test]
+    fn an_unread_direct_chat_should_only_light_home() {
+        let mut account = nested();
+        account.rooms[3].unread = 1;
+        // Grace belongs to both spaces, and one space explicitly lists the chat.
+        account.spaces[1].members.push("@grace".into());
+        account.spaces[1].children.push("!dg".into());
+        assert!(account.has_unread(&Scope::Home));
+        for id in ["!s", "!t"] {
+            let scope = Scope::Space(id.into());
+            assert!(ids(account.rooms_in(&scope, RoomKind::Direct)).contains(&"!dg"));
+            assert!(!account.has_unread(&scope), "{id}");
+        }
+    }
+
+    #[test]
+    fn an_unread_group_room_should_light_its_space() {
+        let mut account = nested();
+        account.rooms[0].unread = 1;
+        assert!(account.has_unread(&Scope::Space("!s".into())));
+        assert!(!account.has_unread(&Scope::Home));
     }
 
     #[test]

@@ -99,6 +99,7 @@ function newAccount(summary: AccountSummary): AccountData {
     sessions: null,
     contacts: null,
     members: {},
+    presence: {},
     roomSettings: {},
     threads: {},
     files: {},
@@ -573,10 +574,30 @@ export function apply(state: State, event: EngineEvent, now: number = Date.now()
         contacts: event.data.contacts,
       }));
     case 'Members':
-      return updateAccount(state, event.data.account, (a) => ({
-        ...a,
-        members: { ...a.members, [event.data.room_id]: event.data.members },
-      }));
+      return updateAccount(state, event.data.account, (a) => {
+        const { members, room_id: roomId } = event.data;
+        let presence: AccountData['presence'] | undefined;
+
+        // A member list reads the SDK cache, which can include a report still settling in sync.
+        for (const { person, presence: shown } of members.people) {
+          if (
+            person.id === a.summary.id ||
+            shown === 'Unknown' ||
+            (presence ?? a.presence)[person.id] !== undefined
+          ) {
+            continue;
+          }
+
+          presence ??= { ...a.presence };
+          presence[person.id] = shown;
+        }
+
+        return {
+          ...a,
+          members: { ...a.members, [roomId]: members },
+          presence: presence ?? a.presence,
+        };
+      });
     case 'RoomSettings':
       return updateAccount(state, event.data.account, (a) => ({
         ...a,
@@ -652,17 +673,24 @@ export function apply(state: State, event: EngineEvent, now: number = Date.now()
         status: event.data.status,
         savedStatus: event.data.status,
       }));
-    case 'Presence': {
-      const own = event.data.people.find((person) => person.user_id === event.data.account);
+    case 'Presence':
+      return updateAccount(state, event.data.account, (a) => {
+        let presence: AccountData['presence'] | undefined;
+        let { statusMessage } = a;
 
-      return own
-        ? updateAccount(state, event.data.account, (a) =>
-            a.statusMessage === own.status_message
-              ? a
-              : { ...a, statusMessage: own.status_message },
-          )
-        : state;
-    }
+        for (const person of event.data.people) {
+          if (person.user_id === a.summary.id) statusMessage = person.status_message;
+
+          if ((presence ?? a.presence)[person.user_id] === person.presence) continue;
+
+          presence ??= { ...a.presence };
+          presence[person.user_id] = person.presence;
+        }
+
+        return presence === undefined && statusMessage === a.statusMessage
+          ? a
+          : { ...a, presence: presence ?? a.presence, statusMessage };
+      });
 
     case 'StatusMessageExpiry':
       return updateAccount(state, event.data.account, (a) => ({

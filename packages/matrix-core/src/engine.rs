@@ -4473,24 +4473,12 @@ impl State {
                         if !people.is_empty() {
                             sink.emit(Event::Presence { account: account.id().clone(), people });
                         }
-                        // The user's own presence, read from the server at start and again when a
-                        // sync asks; asks made meanwhile wait as one. It ends with the account.
-                        let own_refresh = Arc::new(tokio::sync::Notify::new());
-                        let own = async {
-                            let report =
-                                |me| sink.emit(Event::Presence { account: account.id().clone(), people: vec![me] });
-                            loop {
-                                account.report_own_presence(report).await;
-                                own_refresh.notified().await;
-                            }
-                        };
                         tokio::join!(
                             profile,
                             layout,
                             safety,
                             keywords,
                             status,
-                            own,
                             account.watch_status_message(
                                 |expiry| sink
                                     .emit(Event::StatusMessageExpiry { account: account.id().clone(), expiry }),
@@ -4499,14 +4487,7 @@ impl State {
                             calls,
                             meetings,
                             crate::security::watch(account.clone(), Arc::clone(&sink)),
-                            sync_loop(
-                                account.clone(),
-                                Arc::clone(&sink),
-                                feed,
-                                Arc::clone(&own_refresh),
-                                sliding_sync,
-                                watch_ready.clone()
-                            ),
+                            sync_loop(account.clone(), Arc::clone(&sink), feed, sliding_sync, watch_ready.clone()),
                         );
                     })
                 };
@@ -4629,7 +4610,6 @@ fn follow_widgets(account: Account, sink: Arc<dyn EventSink>) -> AbortHandle {
 
 /// Syncs one account until it fails or is aborted, reporting rooms, new messages and
 /// notifications. The first response only catches up, so it notifies about nothing.
-/// `own_refresh` asks for the user's own presence to be read again.
 ///
 /// Where the server offers sliding sync (MSC4186), rooms come through the SDK's
 /// `RoomListService`, a few at a time and newest first, so a big account shows its rooms at
@@ -4639,7 +4619,6 @@ async fn sync_loop(
     account: Account,
     sink: Arc<dyn EventSink>,
     feed: RoomFeed,
-    own_refresh: Arc<tokio::sync::Notify>,
     sliding_sync: bool,
     watch_ready: Option<Arc<WatchSync>>,
 ) {
@@ -4659,6 +4638,18 @@ async fn sync_loop(
     let _members = AbortOnDrop(members);
     let _unread = AbortOnDrop(follow_notable_updates(feed.clone(), updates));
     let _widgets = AbortOnDrop(follow_widgets(account.clone(), Arc::clone(&sink)));
+    let (presence, presence_updates) = mpsc::unbounded_channel();
+    let _presence = AbortOnDrop({
+        let (account, sink) = (account.clone(), Arc::clone(&sink));
+        tokio::spawn(async move {
+            account
+                .watch_presence(presence_updates, |people| {
+                    sink.emit(Event::Presence { account: account.id().clone(), people });
+                })
+                .await;
+        })
+        .abort_handle()
+    });
     // Until the first long-poll sync has caught up, the room list's sliding sync marks no one
     // present either (`status::sync_presence`).
     let _ = account.client().set_presence(PresenceState::Offline, None, false).await;
@@ -4686,7 +4677,7 @@ async fn sync_loop(
         let rooms_sliding = sliding_sync && !refused_sliding && supports_sliding_sync(account.client()).await;
         sliding.store(rooms_sliding, Ordering::Relaxed);
         let mut rooms = if rooms_sliding { SyncedRooms::None } else { full_rooms };
-        let long_poll = sync_until_error(&account, &sink, &feed, &progress, &own_refresh, &wanted_members, &mut rooms);
+        let long_poll = sync_until_error(&account, &sink, &feed, &progress, &presence, &wanted_members, &mut rooms);
         let result = if rooms_sliding {
             tokio::select! {
                 result = long_poll => result,
@@ -4902,7 +4893,7 @@ async fn sync_until_error(
     sink: &Arc<dyn EventSink>,
     feed: &RoomFeed,
     progress: &Arc<SyncProgress>,
-    own_refresh: &Arc<tokio::sync::Notify>,
+    presence: &mpsc::UnboundedSender<Vec<crate::PersonPresence>>,
     wanted_members: &WantedMembers,
     rooms: &mut SyncedRooms,
 ) -> Result<(), matrix_sdk::Error> {
@@ -4919,6 +4910,11 @@ async fn sync_until_error(
     let on_response = |response: matrix_sdk::sync::SyncResponse, sent: PresenceState| {
         let (account, sink, progress, feed) = (account.clone(), Arc::clone(sink), Arc::clone(progress), feed.clone());
         async move {
+            // A correction should reach the presence task before room and notification work.
+            let people = crate::people::synced_presence(&response.presence);
+            if !people.is_empty() {
+                let _ = presence.send(people);
+            }
             let changed = report_room_updates(&account, &sink, wanted_members, &response.rooms).await;
             let already_synced = progress.caught_up.swap(true, Ordering::Relaxed);
             if already_synced {
@@ -4957,19 +4953,6 @@ async fn sync_until_error(
                 && let Some(safety) = account.synced_safety().await
             {
                 sink.emit(Event::Safety { account: account.id().clone(), safety });
-            }
-            // The user's own, as the server says now: the sync may predate a status message saved
-            // meanwhile.
-            let me = account.client().user_id().map(ToString::to_string);
-            let (own, people): (Vec<_>, Vec<_>) = crate::people::synced_presence(&response.presence)
-                .into_iter()
-                .partition(|shown| me.as_deref() == Some(shown.user_id.as_str()));
-            if !people.is_empty() {
-                sink.emit(Event::Presence { account: account.id().clone(), people });
-            }
-            // Read aside, so the next sync doesn't wait for it.
-            if !own.is_empty() {
-                own_refresh.notify_one();
             }
             let report = |status| sink.emit(Event::Status { account: account.id().clone(), status });
             account.follow_status(&response.account_data, (!terminal).then_some(&sent), report).await;
@@ -6209,6 +6192,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_brief_offline_report_should_not_interrupt_a_presence_refresh() {
+        let server = crate::test_server::Server::new(|request| {
+            if !request.contains("/sync?") {
+                return serde_json::json!({});
+            }
+            let (next, presence) = if request.contains("since=online") {
+                ("offline", "offline")
+            } else if request.contains("since=offline") {
+                ("away", "unavailable")
+            } else if request.contains("since=away") {
+                return serde_json::json!({"next_batch": "away"});
+            } else {
+                ("online", "online")
+            };
+            serde_json::json!({
+                "next_batch": next,
+                "presence": {"events": [
+                    {"type": "m.presence", "sender": "@b:example.org", "content": {"presence": presence}},
+                    {"type": "m.presence", "sender": "@c:example.org", "content": {"presence": presence}},
+                ]}
+            })
+        });
+        let account = Account::for_test(&server.url()).await;
+        let (events, mut received) = mpsc::unbounded_channel();
+        let sink: Arc<dyn EventSink> = Arc::new(move |event| {
+            let _ = events.send(event);
+        });
+        let feed = RoomFeed { account: account.clone(), sink: Arc::clone(&sink), cache: Arc::default() };
+        let sync = tokio::spawn(sync_loop(account, sink, feed, false, None));
+        let _sync = AbortOnDrop(sync.abort_handle());
+        let seen = tokio::time::timeout(Duration::from_secs(10), async {
+            let mut seen = Vec::new();
+            for _ in 0..2 {
+                loop {
+                    if let Event::Presence { people, .. } = received.recv().await.expect("engine still syncing") {
+                        seen.push(people.iter().map(|person| person.presence).collect::<Vec<_>>());
+                        break;
+                    }
+                }
+            }
+            seen
+        })
+        .await
+        .expect("presence refresh completed");
+        assert_eq!(seen, [vec![crate::Presence::Online; 2], vec![crate::Presence::Away; 2]]);
+    }
+
+    #[tokio::test]
     async fn a_room_the_server_no_longer_lists_as_joined_should_be_left() {
         let server = crate::test_server::Server::new(|request| {
             if request.contains("/joined_rooms") {
@@ -6267,8 +6298,9 @@ mod tests {
         let sync = {
             let account = account.clone();
             tokio::spawn(async move {
-                let (caught_up, own) = (Arc::default(), Arc::default());
-                sync_until_error(&account, &sink, &feed, &caught_up, &own, &wanted, &mut SyncedRooms::None).await
+                let caught_up = Arc::default();
+                let (presence, _updates) = mpsc::unbounded_channel();
+                sync_until_error(&account, &sink, &feed, &caught_up, &presence, &wanted, &mut SyncedRooms::None).await
             })
         };
         let line = tokio::task::spawn_blocking(move || {

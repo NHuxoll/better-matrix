@@ -19,6 +19,7 @@ import type {
   Members,
   Message,
   Person,
+  Presence,
   MessagePreview,
   SavedMessage,
   RoomSettings,
@@ -101,6 +102,8 @@ export interface AccountData {
   sessions: Session[] | null;
   contacts: Contacts | null;
   members: Record<string, Members>;
+  /** Presence by user ID. Member lists fill in people who have no presence here yet. */
+  presence: Record<string, Presence>;
   /** Rooms' and spaces' settings, by room ID, once a settings screen loaded them. */
   roomSettings: Record<string, RoomSettings>;
   threads: Record<string, ThreadInfo[]>;
