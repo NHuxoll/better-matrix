@@ -32,6 +32,7 @@ import { conversationShared } from '../../../state/share';
 import { useAppStore, useStore } from '../../../state/react';
 import {
   account as accountOf,
+  avatarId,
   room as roomOf,
   roomWidgetCount,
   shownFiles,
@@ -219,13 +220,7 @@ export default function RoomInfoScreen() {
   const header = (
     <View>
       <View style={styles.head}>
-        <Avatar
-          account={account}
-          id={direct ? (room.dm_users[0] ?? room.room_id) : room.room_id}
-          name={name}
-          media={room.avatar}
-          size={84}
-        />
+        <Avatar account={account} id={avatarId(room)} name={name} media={room.avatar} size={84} />
         <Text style={[font.title, styles.center, { color: palette.text }]} selectable>
           {name}
         </Text>

@@ -171,11 +171,16 @@ Date: 2026-11-16
   German or French lacks a mobile key or a placeholder.
 - **The composer is one row:** + then the text field then the mic (send once there is something
   to send). The field grows with its text to about six lines, then scrolls, as the desktop's
-  does. + opens every other option in the keyboard's place (photos and videos, camera, files,
+  does; with the keyboard down it shows one line of a longer draft, and once empty (a message
+  sent) it is one line again (an iPhone kept the sent text's height). + opens every other option in the keyboard's place (photos and videos, camera, files,
   poll, location, stickers & GIFs, formatting, emoji), four to a row; formatting, once picked, puts the
   toolbar above the row until it is closed. A long press on Send schedules the message (below).
   The keyboard goes away as in other chat apps: dragged down with the timeline, or with a tap
   anywhere in the timeline (a tap on a message, a reaction or a link too; scrolling doesn't).
+  Read at the newest, the timeline keeps it in sight as the keyboard comes up or the field grows,
+  and a message the user sends takes the timeline down to it from wherever they were reading.
+  A direct chat's avatar (header, room list, start of the chat, room info) takes its colour from
+  the other person, as their messages do (`avatarId`).
 - **The composer writes formatting as markers.** The native text field holds plain text;
   `Format`s insert and remove markdown-style markers (`**bold**`, `_italic_`, `~~strike~~`,
   `` `code` ``, `[text](url)`, `- `/`1. ` lists, `> ` quotes, ``` fences), and lists and quotes

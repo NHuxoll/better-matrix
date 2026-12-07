@@ -4,6 +4,7 @@ import { apply, initialState } from '../reducer';
 import { shallow } from '../react';
 import {
   activeRoomList,
+  avatarId,
   identityOf,
   knownPerson,
   memberPresence,
@@ -126,6 +127,17 @@ describe('activeRoomList', () => {
     const after = changed(before, [{ type: 'PushBack', data: messageEntry('$new') }]);
     expect(shallow(activeRoomList(before), activeRoomList(after))).toBe(false);
     expect(activeRoomList(after)?.newest['!r:x']?.event_id).toBe('$new');
+  });
+});
+
+describe('avatarId', () => {
+  it('a room avatar should take its colour from the room', () => {
+    expect(avatarId(roomSummary('!r:x'))).toBe('!r:x');
+  });
+
+  it('a direct chat avatar should take its colour from the other person', () => {
+    const chat = { ...roomSummary('!d:x', 'Grace', 'Direct'), dm_users: ['@grace:x'] };
+    expect(avatarId(chat)).toBe('@grace:x');
   });
 });
 

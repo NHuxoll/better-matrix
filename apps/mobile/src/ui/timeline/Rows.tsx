@@ -14,7 +14,7 @@ import { routes } from '../../routes';
 import { retryHistory } from '../../state/actions/timeline';
 import { MARKER_FADE_MS, MARKER_FADE_REDUCED_MS } from '../../state/newMarker';
 import { shallow, useAppStore, useStore } from '../../state/react';
-import { room as roomOf } from '../../state/selectors';
+import { avatarId, room as roomOf } from '../../state/selectors';
 import {
   dateLabel,
   EVENT_PEOPLE,
@@ -170,7 +170,7 @@ export function StartBlock() {
 
   return (
     <View style={styles.start}>
-      <Avatar account={account} id={room.room_id} name={name} media={room.avatar} size={56} />
+      <Avatar account={account} id={avatarId(room)} name={name} media={room.avatar} size={56} />
       <Text style={[font.title, { color: palette.text }]}>
         {room.kind === 'Group' ? `# ${name}` : name}
       </Text>

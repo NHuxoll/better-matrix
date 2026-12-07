@@ -127,6 +127,7 @@ export function Composer({ account, timelineKey, roomName }: ComposerProps) {
   /** Where the caret goes once the field shows a text this view changed. */
   const pendingSelection = useRef<Selection | null>(null);
   const [tool, setTool] = useState<Tool>(NONE);
+  const [focused, setFocused] = useState(false);
   const typing = useRef(typingFor(state.draft));
 
   const notify = useCallback(
@@ -661,8 +662,11 @@ export function Composer({ account, timelineKey, roomName }: ComposerProps) {
               onChangeText={onChangeText}
               onSelectionChange={onSelectionChange}
               onFocus={() => {
+                setFocused(true);
+
                 if (tool.type === 'attach') setTool(NONE);
               }}
+              onBlur={() => setFocused(false)}
               placeholder={placeholder}
               placeholderTextColor={palette.textMuted}
               selectionColor={palette.accent}
@@ -670,7 +674,14 @@ export function Composer({ account, timelineKey, roomName }: ComposerProps) {
               multiline
               scrollEnabled
               textAlignVertical="top"
-              style={[font.body, styles.input, { color: palette.text }]}
+              // Empty, it is one line high (an iPhone kept a sent message's height); with the
+              // keyboard down, a long draft stays in it, one line showing.
+              style={[
+                font.body,
+                styles.input,
+                { color: palette.text, maxHeight: focused ? FIELD_MAX : FIELD_MIN },
+                text === '' ? { height: FIELD_MIN } : null,
+              ]}
             >
               {segments.map((part, index) =>
                 part.pill === 'spoiler' ? (
@@ -730,7 +741,10 @@ export function Composer({ account, timelineKey, roomName }: ComposerProps) {
   );
 }
 
-/** The field's height for one line, and the most it grows to before it scrolls (about six lines). */
+/**
+ * The field's height for one line, and the most it grows to while typing before it scrolls (about
+ * six lines).
+ */
 const FIELD_MIN = 36;
 
 const FIELD_MAX = 140;
@@ -747,7 +761,6 @@ const styles = StyleSheet.create({
   field: { flex: 1, minHeight: FIELD_MIN, borderRadius: FIELD_MIN / 2, justifyContent: 'center' },
   input: {
     minHeight: FIELD_MIN,
-    maxHeight: FIELD_MAX,
     paddingHorizontal: 14,
     paddingTop: 8,
     paddingBottom: 8,

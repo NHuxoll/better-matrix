@@ -237,7 +237,6 @@ export function roomSettings(state: State, id: AccountId, roomId: string) {
   return account(state, id)?.roomSettings[roomId];
 }
 
-/** A fetched media file's `file://` URI, once it's there. */
 const NO_ONE: string[] = [];
 
 /**
@@ -249,6 +248,15 @@ export function unnamedSenders(room: RoomSummary | undefined): string[] {
   return room?.kind === 'Direct' && room.member_count <= 2 ? room.dm_users : NO_ONE;
 }
 
+/**
+ * The ID a room's avatar takes its colour from: the other person of a direct chat, so the chat's
+ * avatar matches their messages, else the room.
+ */
+export function avatarId(room: { room_id: string; dm_users: string[] }): string {
+  return room.dm_users[0] ?? room.room_id;
+}
+
+/** A fetched media file's `file://` URI, once it's there. */
 export function mediaUri(state: State, media: MediaRef, size: MediaSize): string | undefined {
   const path = state.media[mediaKey(media, size)];
 
