@@ -331,11 +331,14 @@ impl State {
     }
 
     /// Shows `toast`, unless it announces a message in the room the user is looking at by now
-    /// (opened while it waited). A conversation's earlier notification goes first, so the new one
-    /// shows afresh (a banner, where a replaced one that had timed out wouldn't show again) with
-    /// actions only ever on the message it was posted for.
+    /// (opened while it waited). It takes the place of a conversation's earlier notification,
+    /// which goes first where the system allows ([`Shell::replace_notification`]), so the new
+    /// one shows afresh (a banner, where a replaced one that had timed out wouldn't show again)
+    /// with actions only ever on the message it was posted for.
+    ///
+    /// [`Shell::replace_notification`]: crate::platform::Shell::replace_notification
     fn show_toast(&mut self, toast: Toast) {
-        let toast = match toast.target.kind {
+        match toast.target.kind {
             ToastKind::Message { .. } => {
                 let account = AccountId::new(&toast.target.account);
                 let room_id = toast.target.room_id.clone();
@@ -344,14 +347,15 @@ impl State {
                 if self.looking_at(&account, &room_id) {
                     return;
                 }
+                let toast = Toast { picture: toast.picture, ..fresh };
                 if self.conversations.posting(&account, &room_id) {
-                    self.shell.withdraw_notification(&fresh.id);
+                    self.shell.replace_notification(&toast);
+                } else {
+                    self.shell.notify(&toast);
                 }
-                Toast { picture: toast.picture, ..fresh }
             }
-            ToastKind::Call { .. } => toast,
-        };
-        self.shell.notify(&toast);
+            ToastKind::Call { .. } => self.shell.notify(&toast),
+        }
     }
 
     /// Notifies of a ring.

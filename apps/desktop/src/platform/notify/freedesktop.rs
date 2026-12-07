@@ -8,7 +8,9 @@
 //! buttons that open the composer (GNOME, COSMIC, mako, swaync, which lists inline replies even
 //! with its reply box turned off, as it is by default); markup escaped where the body is
 //! read as markup. Every one carries the sender's picture when there is one: servers that show
-//! no images ignore it.
+//! no images ignore it. A conversation's next notification takes the earlier one away first,
+//! except on a server that leaves a card on screen when its app closes it (Quickshell, Omarchy's
+//! shell), where it updates that card instead of showing a second one beside it.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -34,6 +36,8 @@ pub(super) struct Freedesktop {
 pub(super) enum Request {
     Post(Box<Toast>),
     Withdraw(String),
+    /// Shows the toast in place of the one with its id ([`Notifier::replace`]).
+    Replace(Box<Toast>),
 }
 
 impl Notifier for Freedesktop {
@@ -43,6 +47,10 @@ impl Notifier for Freedesktop {
 
     fn withdraw(&self, id: &str) {
         let _ = self.requests.send(Request::Withdraw(id.to_owned()));
+    }
+
+    fn replace(&self, toast: &Toast) {
+        let _ = self.requests.send(Request::Replace(Box::new(toast.clone())));
     }
 
     fn shows_pictures(&self) -> bool {
@@ -59,11 +67,19 @@ pub(super) struct Capabilities {
     inline_reply: bool,
     /// Reads the body as markup.
     body_markup: bool,
+    /// Takes a notification off the screen when the app closes it (`CloseNotification`). One
+    /// that doesn't keeps it up until it times out, so a notification replacing it updates it
+    /// in place rather than closing it and showing another beside it.
+    closes_shown: bool,
 }
 
 /// The server (`GetServerInformation`'s name) that lists inline replies whether or not its
 /// reply box is on (off by default): its notifications keep Reply buttons.
 const LISTS_REPLIES_UNSHOWN: &str = "SwayNotificationCenter";
+
+/// The server (`GetServerInformation`'s name) whose cards stay on screen when the app closes
+/// them: Omarchy's shell keeps a visible card's words after its sender withdraws it.
+const KEEPS_CLOSED_SHOWN: &str = "quickshell";
 
 impl Capabilities {
     fn of(listed: &[String], server: &str) -> Self {
@@ -72,6 +88,7 @@ impl Capabilities {
             actions: has("actions"),
             inline_reply: has("inline-reply") && server != LISTS_REPLIES_UNSHOWN,
             body_markup: has("body-markup"),
+            closes_shown: server != KEEPS_CLOSED_SHOWN,
         }
     }
 }
@@ -190,41 +207,53 @@ pub(super) fn serve(
     for request in queue {
         drop_stale(&mut bus, &shown);
         match request {
-            Request::Post(toast) => {
-                let labels = Labels::now();
-                // Decoded here, off the UI thread.
-                let picture = toast.picture.as_deref().and_then(|bytes| round_picture(bytes, PICTURE_SIZE));
-                // A toast posted again (a call ringing anew) takes its old one's place.
-                let replaces = shown.lock().ok().and_then(|shown| shown.server_id(&toast.id)).unwrap_or(0);
-                let id = deliver(
-                    &mut bus,
-                    || connect(&shown, &act),
-                    |bus| block_on(show(bus, &toast, &labels, replaces, picture.as_ref())),
-                    // The server answering with an error (Plasma turning down a repeat of the
-                    // last notification) still serves the notifications it shows.
-                    |error| matches!(error, zbus::Error::MethodError(..)),
-                    // Closing ends the listener's stream, so its thread goes with the connection.
-                    |bus| drop(block_on(bus.connection.close())),
-                );
-                if let Some(id) = id
-                    && let Ok(mut shown) = shown.lock()
-                {
-                    shown.remember(id, toast.id, toast.target);
+            Request::Post(toast) => post(&mut bus, &shown, &act, *toast),
+            Request::Withdraw(key) => withdraw(bus.as_ref(), &shown, &key),
+            Request::Replace(toast) => {
+                // Where the old one would stay up, posting the toast with its id updates it.
+                if bus.as_ref().is_none_or(|bus| bus.capabilities.closes_shown) {
+                    withdraw(bus.as_ref(), &shown, &toast.id);
                 }
-            }
-            Request::Withdraw(key) => {
-                let id = shown.lock().ok().and_then(|mut shown| shown.forget(&key));
-                if let (Some(id), Some(bus)) = (id, &bus) {
-                    let _ = block_on(bus.connection.call_method(
-                        Some(SERVICE),
-                        PATH,
-                        Some(SERVICE),
-                        "CloseNotification",
-                        &(id,),
-                    ));
-                }
+                post(&mut bus, &shown, &act, *toast);
             }
         }
+    }
+}
+
+/// Shows `toast`, connecting first if needed; one whose id shows already takes its place.
+fn post(
+    bus: &mut Option<Bus>,
+    shown: &Arc<Mutex<Shown>>,
+    act: &Arc<impl Fn(ToastTarget, ToastAction, Option<String>) + Send + Sync + 'static>,
+    toast: Toast,
+) {
+    let labels = Labels::now();
+    // Decoded here, off the UI thread.
+    let picture = toast.picture.as_deref().and_then(|bytes| round_picture(bytes, PICTURE_SIZE));
+    // A toast posted again (a call ringing anew) takes its old one's place.
+    let replaces = shown.lock().ok().and_then(|shown| shown.server_id(&toast.id)).unwrap_or(0);
+    let id = deliver(
+        bus,
+        || connect(shown, act),
+        |bus| block_on(show(bus, &toast, &labels, replaces, picture.as_ref())),
+        // The server answering with an error (Plasma turning down a repeat of the
+        // last notification) still serves the notifications it shows.
+        |error| matches!(error, zbus::Error::MethodError(..)),
+        // Closing ends the listener's stream, so its thread goes with the connection.
+        |bus| drop(block_on(bus.connection.close())),
+    );
+    if let Some(id) = id
+        && let Ok(mut shown) = shown.lock()
+    {
+        shown.remember(id, toast.id, toast.target);
+    }
+}
+
+/// Closes the notification of the toast `key`, if it shows.
+fn withdraw(bus: Option<&Bus>, shown: &Mutex<Shown>, key: &str) {
+    let id = shown.lock().ok().and_then(|mut shown| shown.forget(key));
+    if let (Some(id), Some(bus)) = (id, bus) {
+        let _ = block_on(bus.connection.call_method(Some(SERVICE), PATH, Some(SERVICE), "CloseNotification", &(id,)));
     }
 }
 
@@ -519,8 +548,10 @@ mod tests {
         }
     }
 
-    const GNOME: Capabilities = Capabilities { actions: true, inline_reply: false, body_markup: true };
-    const PLASMA: Capabilities = Capabilities { actions: true, inline_reply: true, body_markup: true };
+    const GNOME: Capabilities =
+        Capabilities { actions: true, inline_reply: false, body_markup: true, closes_shown: true };
+    const PLASMA: Capabilities =
+        Capabilities { actions: true, inline_reply: true, body_markup: true, closes_shown: true };
 
     #[test]
     fn a_failed_show_should_let_go_of_the_connection() {
@@ -683,8 +714,15 @@ mod tests {
         let listed = ["actions", "body", "inline-reply"].map(String::from);
         assert_eq!(
             Capabilities::of(&listed, "Plasma"),
-            Capabilities { actions: true, inline_reply: true, body_markup: false }
+            Capabilities { actions: true, inline_reply: true, body_markup: false, closes_shown: true }
         );
+    }
+
+    #[test]
+    fn omarchys_shell_should_have_its_notifications_updated_in_place() {
+        let listed = ["actions", "body", "persistence"].map(String::from);
+        assert!(!Capabilities::of(&listed, "quickshell").closes_shown);
+        assert!(Capabilities::of(&listed, "gnome-shell").closes_shown);
     }
 
     #[test]

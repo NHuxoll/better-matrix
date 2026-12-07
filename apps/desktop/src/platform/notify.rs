@@ -106,6 +106,13 @@ pub trait Notifier: Send + Sync {
     fn post(&self, toast: &Toast);
     /// Takes the notification `id` back off the screen and out of the history, if it's there.
     fn withdraw(&self, id: &str);
+    /// Shows `toast` in place of the notification with its id: the old one taken away and the
+    /// new one posted, so it shows afresh, unless the system would leave the old one on screen
+    /// beside it, where the old one is updated instead.
+    fn replace(&self, toast: &Toast) {
+        self.withdraw(&toast.id);
+        self.post(toast);
+    }
     /// Whether a toast's picture shows: only then is it worth waiting for.
     fn shows_pictures(&self) -> bool {
         false
