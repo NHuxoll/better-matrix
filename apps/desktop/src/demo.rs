@@ -2313,7 +2313,7 @@ pub fn themes(s: &mut State) {
     s.settings.dark_theme = ThemeId::Preset(Preset::Default);
     s.settings.appearance = crate::state::Appearance::Light;
     let (light, dark) = (s.colors_of(ThemeId::Preset(Preset::Claude), false), s.colors_of(ThemeId::Omarchy, true));
-    s.settings.themes.push(CustomTheme { id: 1, name: "Ember".to_owned(), light, dark });
+    s.settings.themes.push(CustomTheme { id: 1, name: "Ember".to_owned(), light, dark, hand_set: Vec::new() });
 }
 
 /// An Omarchy theme's `colors.toml`, as Omarchy writes one.

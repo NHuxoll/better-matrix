@@ -10808,6 +10808,7 @@ fn reopening_a_theme_should_keep_the_colours_set_by_hand_when_a_main_one_changes
     let (mut s, _) = state();
     s.create_theme();
     *s.theme_field(ThemeField::Color(Role::OwnBubble)) = TextEdit::new("#ff00ff");
+    s.theme_color_typed(Role::OwnBubble);
     s.save_theme();
     let id = s.settings.themes.first().map_or(0, |theme| theme.id);
     s.edit_theme(id);
@@ -10818,6 +10819,22 @@ fn reopening_a_theme_should_keep_the_colours_set_by_hand_when_a_main_one_changes
         .and_then(|editor| editor.field(EditMode::Light, Role::OwnBubble))
         .map(|field| field.text.clone());
     assert_eq!(bubble.as_deref(), Some("#ff00ff"));
+}
+
+#[test]
+fn reopening_a_theme_saved_as_its_base_made_it_should_still_follow_its_main_colours() {
+    let (mut s, _) = state();
+    s.duplicate_theme(ThemeId::Preset(Preset::Claude));
+    s.save_theme();
+    let id = s.settings.themes.first().map_or(0, |theme| theme.id);
+    s.edit_theme(id);
+    let surface = |s: &State| {
+        s.theme_editor().and_then(|editor| editor.field(EditMode::Light, Role::Surface)).map(|field| field.text.clone())
+    };
+    let before = surface(&s);
+    *s.theme_field(ThemeField::Color(Role::Background)) = TextEdit::new("#101010");
+    s.theme_color_typed(Role::Background);
+    assert_ne!(surface(&s), before);
 }
 
 #[test]

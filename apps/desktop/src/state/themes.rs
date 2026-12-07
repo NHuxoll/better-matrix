@@ -550,21 +550,39 @@ pub struct CustomTheme {
     pub name: String,
     pub light: Colors,
     pub dark: Colors,
+    /// The colours the user set themselves ([`ThemeEditor::hand_set`]): they stay when the
+    /// theme is reopened and a main colour changes.
+    pub hand_set: Vec<(EditMode, Role)>,
 }
 
-/// A [`CustomTheme`] as it is saved: every colour by its token, as `#rrggbb[aa]`.
+/// A [`CustomTheme`] as it is saved: every colour by its token, as `#rrggbb[aa]`, and the
+/// tokens set by hand in each mode.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SavedTheme {
     pub id: u64,
     pub name: String,
     pub light: Vec<(String, String)>,
     pub dark: Vec<(String, String)>,
+    #[serde(default)]
+    pub light_by_hand: Vec<String>,
+    #[serde(default)]
+    pub dark_by_hand: Vec<String>,
 }
 
 impl CustomTheme {
     pub fn saved(&self) -> SavedTheme {
         let colors = |c: &Colors| Role::ALL.map(|role| (role.token().to_owned(), format_color(c[role]))).to_vec();
-        SavedTheme { id: self.id, name: self.name.clone(), light: colors(&self.light), dark: colors(&self.dark) }
+        let by_hand = |mode: EditMode| {
+            self.hand_set.iter().filter(|(m, _)| *m == mode).map(|(_, role)| role.token().to_owned()).collect()
+        };
+        SavedTheme {
+            id: self.id,
+            name: self.name.clone(),
+            light: colors(&self.light),
+            dark: colors(&self.dark),
+            light_by_hand: by_hand(EditMode::Light),
+            dark_by_hand: by_hand(EditMode::Dark),
+        }
     }
 
     /// A saved theme; a colour missing or unreadable is the Default theme's.
@@ -578,11 +596,16 @@ impl CustomTheme {
             }
             c
         };
+        let by_hand = |mode: EditMode, tokens: &[String]| {
+            tokens.iter().filter_map(|token| Role::from_token(token)).map(move |role| (mode, role)).collect::<Vec<_>>()
+        };
         Self {
             id: saved.id,
             name: saved.name.clone(),
             light: colors(&saved.light, false),
             dark: colors(&saved.dark, true),
+            hand_set: [by_hand(EditMode::Light, &saved.light_by_hand), by_hand(EditMode::Dark, &saved.dark_by_hand)]
+                .concat(),
         }
     }
 }
@@ -976,9 +999,14 @@ impl ThemeEditor {
     pub fn typed(&mut self, role: Role) {
         let mode = self.mode;
         self.set_by_hand(mode, role);
-        if !MAIN.contains(&role) {
-            return;
+        if MAIN.contains(&role) {
+            self.remake(mode);
         }
+    }
+
+    /// Every colour of `mode` the user hasn't set, made again from its main colours when they
+    /// all read.
+    fn remake(&mut self, mode: EditMode) {
         let [Some(background), Some(text), Some(accent), Some(sidebar)] = MAIN.map(|main| self.color(mode, main))
         else {
             return;
@@ -997,20 +1025,6 @@ impl ThemeEditor {
             }
             if let Some(field) = fields.get_mut(role.index()) {
                 field.replace_text(format_color(made[role]));
-            }
-        }
-    }
-
-    /// A saved theme's colours that its main ones wouldn't make were the user's choice: they
-    /// stay when a main colour changes.
-    fn keep_own_colors(&mut self, light: &Colors, dark: &Colors) {
-        for (mode, colors) in [(EditMode::Light, light), (EditMode::Dark, dark)] {
-            let [background, text, accent, sidebar] = MAIN.map(|role| colors[role]);
-            let made = Colors::from_main(colors, background, text, accent, sidebar);
-            for role in Role::ALL {
-                if format_color(made[role]) != format_color(colors[role]) {
-                    self.set_by_hand(mode, role);
-                }
             }
         }
     }
@@ -1035,7 +1049,8 @@ impl ThemeEditor {
 
     /// The CSS field's colours into the colour fields: `:root` into light, `.dark` into dark,
     /// tokens outside a block into the mode showing. Fields that don't hold a colour start from
-    /// the base's. Returns how many tokens were used.
+    /// the base's; colours set by hand that the CSS doesn't name stay; a main colour named
+    /// makes the rest as typing it would. Returns how many tokens were used.
     pub fn apply_css(&mut self, light_base: &Colors, dark_base: &Colors) -> usize {
         let tokens = read_tokens(&self.css.text);
         let mut used = 0;
@@ -1064,14 +1079,17 @@ impl ThemeEditor {
             let named = |role: Role| own.iter().any(|(token, _)| Role::from_token(token) == Some(role));
             let fields = if mode.dark() { &mut self.dark } else { &mut self.light };
             for role in Role::ALL {
-                if kept.contains(&role) && !named(role) {
+                let Some(field) = fields.get_mut(role.index()) else { continue };
+                let reads = parse_color(&field.text);
+                if kept.contains(&role) && !named(role) && reads.is_some() {
                     continue;
                 }
-                if let Some(field) = fields.get_mut(role.index())
-                    && parse_color(&field.text) != Some(colors[role])
-                {
+                if reads != Some(colors[role]) {
                     field.replace_text(format_color(colors[role]));
                 }
+            }
+            if MAIN.iter().any(|role| named(*role)) {
+                self.remake(mode);
             }
         }
         self.css_applied = Some(used);
@@ -1144,7 +1162,7 @@ impl super::State {
         let Some(theme) = self.settings.themes.iter().find(|theme| theme.id == id) else { return };
         let mut editor = ThemeEditor::new(&theme.name, ThemeId::Custom(id), &theme.light, &theme.dark);
         editor.editing = Some(id);
-        editor.keep_own_colors(&theme.light, &theme.dark);
+        editor.hand_set.clone_from(&theme.hand_set);
         self.popover = None;
         self.modal = Some(super::Modal::Theme(Box::new(editor)));
     }
@@ -1247,15 +1265,16 @@ impl super::State {
         if name.is_empty() {
             return;
         }
+        let hand_set = editor.hand_set.clone();
         match editor.editing {
             Some(id) => {
                 if let Some(theme) = self.settings.themes.iter_mut().find(|theme| theme.id == id) {
-                    *theme = CustomTheme { id, name, light, dark };
+                    *theme = CustomTheme { id, name, light, dark, hand_set };
                 }
             }
             None => {
                 let id = self.settings.themes.iter().map(|theme| theme.id).max().map_or(1, |id| id + 1);
-                self.settings.themes.push(CustomTheme { id, name, light, dark });
+                self.settings.themes.push(CustomTheme { id, name, light, dark, hand_set });
                 self.settings.light_theme = ThemeId::Custom(id);
                 self.settings.dark_theme = ThemeId::Custom(id);
             }

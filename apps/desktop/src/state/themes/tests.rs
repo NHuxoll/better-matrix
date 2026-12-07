@@ -183,7 +183,14 @@ fn a_theme_gone_should_paint_with_the_default_theme() {
 #[test]
 fn a_saved_theme_should_read_back_as_it_was_kept() {
     let theme = CustomTheme::from_saved(
-        &CustomTheme { id: 2, name: "Ember".into(), light: default_colors(false), dark: default_colors(true) }.saved(),
+        &CustomTheme {
+            id: 2,
+            name: "Ember".into(),
+            light: default_colors(false),
+            dark: default_colors(true),
+            hand_set: vec![(EditMode::Light, Role::Surface)],
+        }
+        .saved(),
     );
     assert_eq!(CustomTheme::from_saved(&theme.saved()), theme);
 }
@@ -359,4 +366,23 @@ fn muted_sidebar_text_should_read_on_a_sidebar_far_from_the_background() {
     );
     let gap = (colors[Role::SidebarTextMuted].to_oklab()[0] - colors[Role::Sidebar].to_oklab()[0]).abs();
     assert!(gap >= 0.25, "{gap}");
+}
+
+#[test]
+fn applying_css_naming_a_main_color_should_make_the_rest() {
+    let mut editor = ThemeEditor::new("Ember", ThemeId::default(), &default_colors(false), &default_colors(true));
+    let surface = editor.light[Role::Surface.index()].text.clone();
+    editor.css = rune::TextEdit::new(":root { --background: #101010; --foreground: #eeeeee; }");
+    editor.apply_css(&default_colors(false), &default_colors(true));
+    assert_ne!(editor.light[Role::Surface.index()].text, surface);
+}
+
+#[test]
+fn applying_css_should_refill_a_field_set_by_hand_that_doesnt_read() {
+    let mut editor = ThemeEditor::new("Ember", ThemeId::default(), &default_colors(false), &default_colors(true));
+    editor.light[Role::Surface.index()] = rune::TextEdit::new("#12");
+    editor.typed(Role::Surface);
+    editor.css = rune::TextEdit::new("--primary: #00aa00;");
+    editor.apply_css(&default_colors(false), &default_colors(true));
+    assert!(editor.colors(EditMode::Light).is_some());
 }

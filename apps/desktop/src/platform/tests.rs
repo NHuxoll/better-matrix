@@ -198,7 +198,13 @@ fn a_tray_lost_while_the_window_is_closed_should_quit() {
 #[test]
 fn themes_and_their_choices_should_survive_saving_and_loading_settings() {
     let colors = |dark| crate::state::default_colors(dark);
-    let theme = CustomTheme { id: 4, name: "Ember".into(), light: colors(false), dark: colors(true) };
+    let theme = CustomTheme {
+        id: 4,
+        name: "Ember".into(),
+        light: colors(false),
+        dark: colors(true),
+        hand_set: vec![(crate::state::EditMode::Dark, crate::state::Role::OwnBubble)],
+    };
     // Saved colours are hex: a theme read back from hex reads back the same again.
     let theme = CustomTheme::from_saved(&theme.saved());
     let settings = Settings {

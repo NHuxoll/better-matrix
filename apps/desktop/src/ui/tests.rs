@@ -5804,6 +5804,19 @@ fn apply_without_css_should_do_nothing() {
 }
 
 #[test]
+fn a_chosen_theme_thats_gone_should_ring_the_default_it_paints_with() {
+    let rt = runtime(|s| {
+        appearance(s);
+        s.settings.light_theme = crate::state::ThemeId::Omarchy;
+        s.omarchy = None;
+    });
+    let ring = |rt: &Runtime<State>, key: &str| {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).and_then(|e| e.border_color).map(|c| c.a)
+    };
+    assert!(ring(&rt, "theme-default-light").is_some_and(|alpha| alpha > 0.0));
+}
+
+#[test]
 fn a_narrow_settings_page_should_fit_fewer_theme_cards_in_a_row() {
     assert_eq!(super::themes::columns(800.0), 3);
     assert_eq!(super::themes::columns(400.0), 2);

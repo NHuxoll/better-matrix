@@ -169,7 +169,10 @@ fn theme_card(s: &State, id: ThemeId, p: &Palette) -> El {
 /// for that mode, it has a ring and the mode's sun or moon.
 fn swatch(s: &State, id: ThemeId, dark: bool, name: &str, p: &Palette) -> El {
     let c = Palette::new(&s.colors_of(id, dark));
-    let chosen = if dark { s.settings.dark_theme } else { s.settings.light_theme } == id;
+    // A theme chosen but gone (Omarchy not read, settings from another machine) paints as
+    // Default, so Default wears its ring.
+    let theme = if dark { s.settings.dark_theme } else { s.settings.light_theme };
+    let chosen = theme == id || (id == ThemeId::default() && !s.themes().contains(&theme));
     let orb = el()
         .size(SWATCH, SWATCH)
         .radius(SWATCH / 2.0)
