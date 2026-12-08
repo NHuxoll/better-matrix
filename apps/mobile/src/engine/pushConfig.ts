@@ -7,6 +7,7 @@ import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 
 import { type PushConfig, type PushUnavailable, unavailable } from './pushRules';
+import { unifiedPushReady } from './unifiedPush';
 
 export function pushConfig(): PushConfig {
   const parsed = z
@@ -21,5 +22,7 @@ export function pushConfig(): PushConfig {
 
 /** Why push is off in this build, or null when it can run: the settings screen says so. */
 export function pushUnavailable(): PushUnavailable | null {
+  if (unifiedPushReady()) return null;
+
   return Platform.OS === 'web' ? 'no-gateway' : unavailable(pushConfig());
 }

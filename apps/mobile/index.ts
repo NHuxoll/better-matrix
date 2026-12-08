@@ -6,4 +6,6 @@
 import './src/engine/pushTask';
 import './src/engine/notificationActionTask';
 import './src/engine/locationTask';
+import './src/engine/unifiedPushTask';
+import './src/engine/backgroundSync';
 import 'expo-router/entry';

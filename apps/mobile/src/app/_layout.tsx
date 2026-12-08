@@ -30,6 +30,8 @@ import { VerificationPrompt } from '../ui/accounts/VerificationPrompt';
 import { Rings } from '../ui/call/Rings';
 import { LinkOpener } from '../ui/links/LinkOpener';
 import { Notices } from '../ui/Notices';
+import { BackgroundSyncStarter } from '../ui/settings/delivery';
+import { UpdatePrompt } from '../ui/settings/updates';
 import { ScannerPlaceholder } from '../ui/qr/QrScanner';
 import { headerTint, PaletteProvider, usePalette } from '../ui/theme';
 
@@ -166,6 +168,8 @@ function Routes({ scene }: { scene: SceneName | null }) {
       <VerificationPrompt />
       <Notices />
       <LinkOpener />
+      {scene ? null : <UpdatePrompt />}
+      {scene ? null : <BackgroundSyncStarter />}
       {scene ? <DemoNavigation scene={scene} /> : null}
     </ThemeProvider>
   );

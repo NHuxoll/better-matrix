@@ -24,6 +24,33 @@ in development, and Settings → Notifications says it isn't set up); notificati
 the running engine. Android builds without `google-services.json`; iOS builds need the App Group
 and keychain group on the Apple team (below), or the plugin's `notificationServiceExtension: false`.
 
+## Android without Google: UnifiedPush and background sync
+
+Nothing to set up in the build or on a server of ours. With a UnifiedPush distributor installed
+(ntfy from F-Droid, NextPush, Sunup…), Android push goes through it instead of Expo and FCM:
+
+```
+homeserver ──(event_id_only)──▶ distributor server's Matrix gateway ──▶ distributor app ──▶ push task
+                                (ntfy: <server>/_matrix/push/v1/notify,
+                                 else matrix.gateway.unifiedpush.org)
+```
+
+The endpoint the distributor gives is the pusher's push key; the homeserver's notify body reaches
+the app as it was sent, so the same push task reads it (ADR 0010, Push). Without a distributor,
+Android keeps notifying through background sync, a foreground service with an ongoing
+notification (Settings → Notifications → Without Google).
+
+Test it:
+
+1. Install ntfy, open it once and let it ignore battery optimisation; start Better Matrix and
+   sign in. With several distributors Android asks which one to use.
+2. Settings → Notifications → Without Google says "Connected through io.heckel.ntfy", and
+   background sync is off. `GET /_matrix/client/v3/pushers` lists the ntfy endpoint as
+   `pushkey` and the gateway as `data.url`.
+3. Swipe the app away and send a message from another account: it notifies, decrypted.
+4. Uninstall ntfy, open the app: background sync turns on and its notification appears; after a
+   reboot it comes back by itself.
+
 ## What goes where
 
 | What                                  | Where                                                                                                                                                | Notes                                                                                                                                                                                                                                                                                                                                                        |

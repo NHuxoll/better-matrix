@@ -7,8 +7,9 @@
 # and can simply be started again. Then: tests (unless the commit already passed CI on main, a
 # version-only change counting as the same commit), builds for macOS (arm64), Windows (x86_64:
 # an installer, and the ZIP the self-update downloads) and Linux (x86_64, aarch64: .deb, .rpm,
-# .pkg.tar.xz with a PKGBUILD, AppImage, standalone CLI archive), and publishes them with notes
-# from the merged pull requests' labels (.github/release.yml).
+# .pkg.tar.xz with a PKGBUILD, AppImage, standalone CLI archive), and Android (an arm64 APK,
+# when its signing key is set up), and publishes them with notes from the merged pull requests'
+# labels (.github/release.yml).
 #
 # Signing (ADR 0001) uses whatever the repository has set up, and builds as before without it:
 # - macOS: the secrets MACOS_CERTIFICATE (base64 .p12 with a Developer ID Application certificate)
@@ -22,6 +23,10 @@
 # - Windows, with signtool, when SignPath isn't set up: the secrets WINDOWS_CERTIFICATE (base64
 #   .pfx) and WINDOWS_CERTIFICATE_PASSWORD; optional variable WINDOWS_TIMESTAMP_URL.
 #   Otherwise: unsigned.
+# - Android: the secrets ANDROID_KEYSTORE (base64 keystore), ANDROID_KEYSTORE_PASSWORD and
+#   ANDROID_KEY_ALIAS (ANDROID_KEY_PASSWORD when the key's password differs) sign the APK the
+#   app's self-update installs. Every release must use the same key: Android refuses an update
+#   signed with another. Without them no APK is built.
 name: Release
 
 on:
@@ -275,10 +280,94 @@ jobs:
           # Every file is compressed already.
           compression-level: 0
 
+  android:
+    name: Build android-arm64
+    needs: [verify, test]
+    if: >-
+      ${{ !cancelled() && needs.verify.result == 'success' && (needs.test.result == 'success'
+      || (needs.test.result == 'skipped' && needs.verify.outputs.tested == 'true')) }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      SIGNED: ${{ secrets.ANDROID_KEYSTORE != '' }}
+      NDK_VERSION: 27.1.12297006
+    steps:
+      - name: No signing key
+        if: env.SIGNED != 'true'
+        run: 'echo "::notice::No ANDROID_KEYSTORE secret, so this release has no Android build."'
+      - uses: actions/checkout@v7
+        if: env.SIGNED == 'true'
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+      - uses: oven-sh/setup-bun@v2
+        if: env.SIGNED == 'true'
+        with:
+          bun-version-file: package.json
+      - uses: actions/setup-node@v6
+        if: env.SIGNED == 'true'
+        with:
+          node-version: 26
+      - uses: actions/setup-java@v5
+        if: env.SIGNED == 'true'
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Android SDK, NDK and Rust targets
+        if: env.SIGNED == 'true'
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" "cmake;3.22.1" >/dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-linux-android
+      - uses: taiki-e/install-action@v2
+        if: env.SIGNED == 'true'
+        with:
+          tool: cargo-ndk
+      - run: bun install --frozen-lockfile
+        if: env.SIGNED == 'true'
+      # The engine for phones (ADR 0010): arm64 only, which every current Android phone runs.
+      - name: Engine
+        if: env.SIGNED == 'true'
+        working-directory: packages/matrix-native
+        run: |
+          bunx ubrn build android --config ubrn.config.yaml --and-generate --release --targets arm64-v8a
+          bun scripts/webrtc-jar.ts
+      - name: APK
+        if: env.SIGNED == 'true'
+        working-directory: apps/mobile
+        env:
+          BM_VERSION: ${{ needs.verify.outputs.version }}
+          BM_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE }}
+          BM_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          BM_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          BM_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          NODE_ENV: production
+        run: |
+          export BM_KEYSTORE="$RUNNER_TEMP/release.jks"
+          echo "$BM_KEYSTORE_BASE64" | base64 -d > "$BM_KEYSTORE"
+          bunx expo prebuild --platform android --clean --no-install
+          (cd android && ./gradlew --no-daemon :app:assembleRelease -PreactNativeArchitectures=arm64-v8a)
+          rm -f "$BM_KEYSTORE"
+          mkdir -p ../../dist/out
+          cp android/app/build/outputs/apk/release/app-release.apk ../../dist/out/better-matrix-android-arm64.apk
+      - uses: actions/upload-artifact@v7
+        if: env.SIGNED == 'true'
+        with:
+          name: release-android
+          path: dist/out/*
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
   publish:
     name: Publish
-    needs: [verify, build]
-    if: ${{ !cancelled() && needs.verify.result == 'success' && needs.build.result == 'success' }}
+    needs: [verify, build, android]
+    if: >-
+      ${{ !cancelled() && needs.verify.result == 'success' && needs.build.result == 'success'
+      && needs.android.result == 'success' }}
     runs-on: ubuntu-26.04
     permissions:
       contents: write

@@ -1,0 +1,16 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application>
+    <!-- Where the distributor delivers endpoints and pushes (UnifiedPush connector 3). -->
+    <service
+      android:name="chat.bettermatrix.unifiedpush.MatrixPushService"
+      android:exported="false">
+      <intent-filter>
+        <action android:name="org.unifiedpush.android.connector.PUSH_EVENT" />
+      </intent-filter>
+    </service>
+    <!-- Runs a push's JavaScript (`BetterMatrixUnifiedPush`), starting React when the app isn't running. -->
+    <service
+      android:name="chat.bettermatrix.unifiedpush.UnifiedPushTaskService"
+      android:exported="false" />
+  </application>
+</manifest>

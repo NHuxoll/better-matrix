@@ -1,0 +1,21 @@
+{
+  "mobile.update.title": "Updates",
+  "mobile.update.check": "Check for updates",
+  "mobile.update.checking": "Checking…",
+  "mobile.update.source": "Update source",
+  "mobile.update.source_hint": "Better Matrix looks for new releases of this GitHub repository every few hours and installs the APK attached to a release. Android only installs builds signed with the same key as this one.",
+  "mobile.update.source_placeholder": "owner/repository",
+  "mobile.update.save": "Save",
+  "mobile.update.invalid_repo": "Enter a GitHub repository as owner/repository.",
+  "mobile.update.current": "Better Matrix {{version}} is up to date.",
+  "mobile.update.available_title": "Update available",
+  "mobile.update.available": "Better Matrix {{version}} is out (you have {{installed}}).",
+  "mobile.update.no_apk": "Better Matrix {{version}} is out, but its release has no Android build yet.",
+  "mobile.update.install": "Install",
+  "mobile.update.later": "Later",
+  "mobile.update.skip": "Skip this version",
+  "mobile.update.open_release": "Open release",
+  "mobile.update.downloading": "Downloading… {{percent}}%",
+  "mobile.update.allow_install": "Allow Better Matrix to install apps, then tap Install again.",
+  "mobile.update.failed": "Couldn't update: {{error}}"
+}

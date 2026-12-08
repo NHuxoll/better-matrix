@@ -1,0 +1,6 @@
+{
+  "platforms": ["android"],
+  "android": {
+    "modules": ["chat.bettermatrix.unifiedpush.UnifiedPushModule"]
+  }
+}

@@ -43,6 +43,12 @@ import widgetsFr from './mobile/widgets.fr.json';
 import stickersEn from './mobile/stickers.en.json';
 import stickersDe from './mobile/stickers.de.json';
 import stickersFr from './mobile/stickers.fr.json';
+import updateEn from './mobile/update.en.json';
+import updateDe from './mobile/update.de.json';
+import updateFr from './mobile/update.fr.json';
+import deliveryEn from './mobile/delivery.en.json';
+import deliveryDe from './mobile/delivery.de.json';
+import deliveryFr from './mobile/delivery.fr.json';
 
 export type Locale = 'en' | 'de' | 'fr';
 
@@ -73,6 +79,8 @@ const mobileEn = {
   ...adminEn,
   ...widgetsEn,
   ...stickersEn,
+  ...updateEn,
+  ...deliveryEn,
 };
 
 const mobileDe = {
@@ -88,6 +96,8 @@ const mobileDe = {
   ...adminDe,
   ...widgetsDe,
   ...stickersDe,
+  ...updateDe,
+  ...deliveryDe,
 };
 
 const mobileFr = {
@@ -103,6 +113,8 @@ const mobileFr = {
   ...adminFr,
   ...widgetsFr,
   ...stickersFr,
+  ...updateFr,
+  ...deliveryFr,
 };
 
 export const catalogs: Record<Locale, Catalog> = {

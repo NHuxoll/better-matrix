@@ -1,0 +1,15 @@
+{
+  "mobile.delivery.title": "Without Google",
+  "mobile.delivery.unified_push": "UnifiedPush",
+  "mobile.delivery.no_distributor": "No distributor installed. Tap to get ntfy.",
+  "mobile.delivery.connected": "Connected through {{distributor}}",
+  "mobile.delivery.connecting": "Waiting for the distributor…",
+  "mobile.delivery.push_hint": "Your homeservers push through your UnifiedPush distributor. Only room and event IDs leave the server; the phone fetches and decrypts the message itself.",
+  "mobile.delivery.sync": "Background sync",
+  "mobile.delivery.sync_subtitle": "Keeps Better Matrix connected, with an ongoing notification",
+  "mobile.delivery.sync_hint": "Without a UnifiedPush distributor (such as ntfy), background sync keeps the app connected so messages still notify. It uses more battery than push.",
+  "mobile.delivery.sync_running": "Receiving messages",
+  "mobile.delivery.sync_channel": "Background sync",
+  "mobile.delivery.battery": "Allow unrestricted battery use",
+  "mobile.delivery.battery_hint": "Otherwise Android may stop background sync"
+}

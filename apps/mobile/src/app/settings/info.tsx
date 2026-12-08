@@ -10,6 +10,7 @@ import { Logo } from '../../ui/accounts/Logo';
 import { Divider, ListRow, ListSection } from '../../ui/components';
 import { SettingsPage } from '../../ui/settings/common';
 import { THIRD_PARTY } from '../../ui/settings/thirdParty';
+import { UpdatesSection } from '../../ui/settings/updates';
 import { usePalette } from '../../ui/theme';
 
 export default function InfoScreen() {
@@ -29,6 +30,7 @@ export default function InfoScreen() {
           {t('mobile.accounts.license')}
         </Text>
       </View>
+      <UpdatesSection />
       <ListSection title={t('info.third_party')} footer={t('mobile.accounts.third_party_hint')}>
         <ListRow
           testID="third-party-toggle"

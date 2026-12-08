@@ -75,7 +75,9 @@ rather than marking existing ones.
 **Self-update**
 : A newer desktop release offered by an icon above the rail's account avatar. The app checks
 at startup and hourly; only clicking the icon downloads, replaces the install and restarts it.
-Available for installed macOS and Windows release builds.
+Available for installed macOS and Windows release builds. On Android: the APK of a newer
+GitHub release, offered at launch at most every six hours and from Settings → Info, and
+installed through the system's installer (`engine/selfUpdate.ts`; [ADR 0010](adr/0010-mobile.md)).
 
 **Close to tray**
 : Closing the desktop window while Better Matrix keeps running. The system tray icon (menu bar on
@@ -724,11 +726,22 @@ device's push token, and what each push carries (`Pusher`, `Command::RegisterPus
 
 **Push gateway**
 : The service a homeserver sends pushes to, which hands them to the phones: ours translates the
-Matrix push gateway API into Expo's push service (`packages/push-gateway`).
+Matrix push gateway API into Expo's push service (`packages/push-gateway`); with UnifiedPush,
+the distributor server's own Matrix gateway.
 
 **Push token**
-: The device's address for pushes: an Expo push token (`ExponentPushToken[…]`), one per device,
-shared by every account on it.
+: The device's address for pushes: an Expo push token (`ExponentPushToken[…]`), or with
+UnifiedPush the distributor's endpoint (a URL); one per device, shared by every account on it.
+
+**Distributor**
+: An Android app that delivers UnifiedPush pushes to other apps without Google (ntfy,
+NextPush, Sunup…). It gives the device an endpoint, which becomes the push token, and hands each
+push to the app's push task (`engine/unifiedPush.ts`).
+
+**Background sync**
+: Android's way to notify without push: a foreground service (`modules/background-sync`) under
+a quiet ongoing notification keeps the engine syncing with no screen up. On by default while no
+distributor is installed; Settings → Notifications switches it.
 
 **Notification Service Extension**
 : The small iOS process that gets each push before it shows and replaces its generic text with

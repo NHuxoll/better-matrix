@@ -1,0 +1,15 @@
+{
+  "mobile.delivery.title": "Ohne Google",
+  "mobile.delivery.unified_push": "UnifiedPush",
+  "mobile.delivery.no_distributor": "Kein Distributor installiert. Tippen, um ntfy zu holen.",
+  "mobile.delivery.connected": "Verbunden über {{distributor}}",
+  "mobile.delivery.connecting": "Warte auf den Distributor…",
+  "mobile.delivery.push_hint": "Deine Homeserver senden Pushes über deinen UnifiedPush-Distributor. Nur Raum- und Event-IDs verlassen den Server; das Handy lädt und entschlüsselt die Nachricht selbst.",
+  "mobile.delivery.sync": "Hintergrund-Synchronisierung",
+  "mobile.delivery.sync_subtitle": "Hält Better Matrix verbunden, mit dauerhafter Benachrichtigung",
+  "mobile.delivery.sync_hint": "Ohne UnifiedPush-Distributor (etwa ntfy) hält die Hintergrund-Synchronisierung die App verbunden, damit Nachrichten trotzdem benachrichtigen. Sie braucht mehr Akku als Push.",
+  "mobile.delivery.sync_running": "Empfängt Nachrichten",
+  "mobile.delivery.sync_channel": "Hintergrund-Synchronisierung",
+  "mobile.delivery.battery": "Uneingeschränkte Akkunutzung erlauben",
+  "mobile.delivery.battery_hint": "Sonst kann Android die Synchronisierung beenden"
+}

@@ -1,0 +1,21 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'chat.bettermatrix'
+version = '0.0.1'
+
+android {
+  namespace "chat.bettermatrix.unifiedpush"
+  defaultConfig {
+    versionCode 1
+    versionName '0.0.1'
+  }
+}
+
+dependencies {
+  // UnifiedPush: push through a distributor app the user picks (ntfy, NextPush, Sunup…), no Google.
+  implementation 'org.unifiedpush.android:connector:3.3.6'
+  implementation 'com.facebook.react:react-android'
+}

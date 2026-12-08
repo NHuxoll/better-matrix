@@ -84,7 +84,8 @@ Date: 2026-11-14
     (the mobile app's and matrix-native's tests, under `jest-expo`) run on Node 26 in CI.
   - CI (`ci.yml`) lints and tests in one Linux job on every pull request and every commit to
     `main`, the mobile app's TypeScript (typecheck and Jest, [0010](0010-mobile.md)) included;
-    releases build the desktop app and the Linux CLI, until the phones ship. A newer push cancels a pull request's older run. Only `main` writes the Rust cache;
+    releases build the desktop app, the Linux CLI and the Android APK (iOS ships through the
+    App Store, ADR 0010). A newer push cancels a pull request's older run. Only `main` writes the Rust cache;
     pull requests read it. Linux builds use clang 21 from LLVM's packages (libwebrtc's libc++
     needs it), passed to Cargo through Turbo (`CC`, `CXX`, `CARGO_*` in `turbo.json`). The shared
     Linux dependency action explicitly requests GStreamer's `libunwind-dev`, letting apt replace
@@ -124,7 +125,8 @@ Date: 2026-11-14
     and it serves as the portable build.
     CI installs, self-updates and uninstalls the installer with a stand-in executable.
   - **Signing follows what the repository has set up**, and a release without any of it builds as
-    before (macOS ad hoc, Windows unsigned). The secrets and variables are listed at the top of
+    before (macOS ad hoc, Windows unsigned, no Android APK: one signed with a changing debug key
+    could never update itself). The secrets and variables are listed at the top of
     `release.yml`; each package step gets only its own platform's secrets.
   - macOS, with a Developer ID Application certificate (`.p12` secret): `package.sh` imports it
     into a keychain of its own (removed again, with the search list restored, when it exits),
@@ -157,6 +159,12 @@ Date: 2026-11-14
     command to ISCC, which signs the installer and its uninstaller. Public CAs no longer issue
     exportable keys, so this suits a certificate that has one; SignPath is the route for a free,
     trusted one.
+  - Android: the release's Android job builds the arm64 APK on Ubuntu (the engine with
+    `ubrn build android --release`, then Expo prebuild and Gradle on JDK 17) and signs it with the
+    keystore in the `ANDROID_KEYSTORE` secret, which `apps/mobile/plugins/withReleaseSigning.js`
+    gives Gradle's release build. The key must stay the same for every release: Android installs
+    an update only over an app signed with the same key, so a lost key means users reinstall. The
+    APK is `better-matrix-android-arm64.apk`, which the app's self-update looks for (ADR 0010).
   - CI checks both certificate routes with a self-signed certificate: on Windows the executable,
     installer and installed uninstaller carry its timestamped signature; on macOS the app has
     the hardened runtime, its entitlements and a timestamp, the disk image is signed, and the

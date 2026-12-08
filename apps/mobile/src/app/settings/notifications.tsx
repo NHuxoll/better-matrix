@@ -17,6 +17,7 @@ import { Avatar } from '../../ui/Avatar';
 import { Divider, ListRow, ListSection } from '../../ui/components';
 import { NOTIFICATION_MODES } from '../../ui/settings/choices';
 import { KeywordSection } from '../../ui/settings/KeywordSection';
+import { DeliverySection } from '../../ui/settings/delivery';
 import { SettingsPage } from '../../ui/settings/common';
 
 /** Whether the system lets the app notify; null until known. */
@@ -76,6 +77,7 @@ export default function NotificationsScreen() {
           }
         />
       </ListSection>
+      <DeliverySection />
       <ListSection
         title={t('settings.ring')}
         footer={ringSound ? t('settings.ring_on_hint') : ringOffHint}

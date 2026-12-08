@@ -849,6 +849,21 @@ Date: 2026-11-16
     `fetch_push` (UniFFI, a thread of its own, the app's secret store). In front it does
     nothing: the running engine notifies. Each event shows once per JavaScript context
     (`Seen`), whichever of sync and push comes first.
+  - _Android without Google (UnifiedPush):_ when a distributor app is installed (ntfy,
+    NextPush, Sunup…), push goes through it instead of Expo and FCM, and needs neither a gateway
+    URL nor an EAS project. A local module (`modules/unified-push`, the UnifiedPush connector 3)
+    registers with the distributor in use or the user's default one (Android asks when there are
+    several); its endpoint becomes the push token, so pushers, `pushers.json`, retries and removal
+    work as for Expo's token (`engine/unifiedPush.ts`). The pusher's gateway is the distributor
+    server's own Matrix gateway when a GET on `/_matrix/push/v1/notify` at the endpoint's host
+    answers `{"unifiedpush":{"gateway":"matrix"}}`, else UnifiedPush's public one
+    (`matrix.gateway.unifiedpush.org`), as the UnifiedPush spec describes (`unifiedPushRules.ts`).
+    Each push is the homeserver's notify body (`event_id_only`), handed to
+    `UNIFIED_PUSH_TASK` (a `HeadlessJsTaskService`, started while the distributor has raised the
+    app to the foreground) and read into the push task's data (`pushDataOf`), so it is handled
+    exactly as an FCM push (`handlePush`). Registering again answers the same endpoint, so only a
+    different one asks for a new pusher. A distributor installed while the app runs is found the
+    next time the app comes to front. Pushes aren't Web Push encrypted: they carry only IDs.
   - _iOS:_ a Notification Service Extension (`BetterMatrixPush`, Swift, added with its
     entitlements by `plugins/withPush.js`) links the engine's static library and calls
     `bm_push_fetch` (C, `matrix-ffi/src/push.rs`) with the payload, the data directory and its
@@ -891,8 +906,40 @@ Date: 2026-11-16
     replacing it until it goes; meanwhile Android drops pushes for accounts push is off for
     (`pushAllowed`). The gateway answers 502 when Expo asks to slow down
     (`MessageRateExceeded`), so the homeserver sends again. Without a gateway URL
-    (`EXPO_PUBLIC_PUSH_GATEWAY`) or an EAS project, push is off and nothing else changes. The
+    (`EXPO_PUBLIC_PUSH_GATEWAY`) or an EAS project, push is off and nothing else changes, unless
+    Android has a UnifiedPush distributor. The
     app icon's badge counts the conversations wanting attention while the app runs.
+
+- **Background sync on Android** notifies without push: a foreground service of type
+  `remoteMessaging` (`modules/background-sync`; no daily limit, allowed to start after a boot)
+  keeps the app's process and the engine's sync alive under a quiet ongoing notification, whose
+  tap opens the app. It runs the JavaScript task `BACKGROUND_SYNC_TASK` for as long as it runs:
+  the task boots the engine when nothing did (after a reboot, an update, or Android ending the
+  process; `runningStore() ?? boot()`, as a screen connecting later finds), and an active headless
+  task keeps React Native's timers running in the background. The service starts the task only
+  once `hasActiveReactInstance` (React Native hands out a task ID before, and then never runs it),
+  looking every 500 ms for a minute. It holds no wake lock: the sync's long poll wakes the phone
+  when the server answers. The choice is `on`, `off` or auto (on while no distributor is
+  installed), kept in the secure store, applied when the accounts change and each time the app
+  comes to front; a receiver starts the service again after a boot or an update when it ran.
+  Settings → Notifications ("Without Google") shows UnifiedPush's state, switches background
+  sync, and asks to leave battery optimisation once it runs.
+- **Self-update on Android** (glossary: Self-update): release APKs are built and signed by the
+  release workflow (ADR 0001) and attached as `better-matrix-android-arm64.apk`. At launch, at
+  most every six hours, and from Settings → Info, the app reads the latest (non-pre-)release of
+  `extra.updateRepo` (`m43i/better-matrix`; the user can point Info at another repository) and
+  offers a newer tag than its own version. Install downloads the APK into the cache, checks it
+  against the SHA-256 GitHub reports for the asset, and opens the system's installer through a
+  FileProvider (`modules/self-update`, `REQUEST_INSTALL_PACKAGES`); the user allows "Install
+  unknown apps" once. Android itself accepts only an APK signed with the installed app's key and
+  a versionCode not lower, which `app.config.js` derives from the version
+  (`major·10⁶ + minor·10⁴ + patch·100 + rebuild`). A release without an APK is announced with
+  a link to its page; a skipped version isn't offered again.
+- **Release builds are minified** (R8, `android.enableMinifyInReleaseBuilds`): classes found by
+  name from native code are kept by consumer rules: all of libwebrtc's Java half
+  (`livekit.org.**`, `jni_zero` included, whose generated `JniZeroJni` the prebuilt jar leaves
+  out and nothing here calls) in `call-media`, and matrix-native's bridge in its
+  `proguard-rules.pro`.
 
 ## Consequences
 
@@ -937,5 +984,10 @@ Date: 2026-11-16
   need their media handle written by the app (`mxcMedia`), which ties it to the engine's
   `MediaRef` encoding until the engine hands handles for them; reactions don't offer custom
   emoji; formulas are only sent inline (`$$…$$`), never as blocks.
+- Android without Google, still open: UnifiedPush and background sync were checked on one phone
+  (Pixel 7a, Android 17: registration with ntfy, the endpoint, the settings' state) but not yet
+  end to end with a homeserver's pushes. Background sync costs battery, and a phone maker's own
+  battery rules may still stop it. The self-update needs the release's signing key set up
+  (ADR 0001); builds signed with another key (EAS, a developer's own) can't update to it.
 - Watch: a new boundary type needs the `ffi` derives (the build fails without them); a new event
   needs a case in the reducer (the type check fails without it).

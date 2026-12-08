@@ -46,6 +46,7 @@ import {
   wantedAccounts,
 } from './pushRules';
 import { secureStore } from './secrets';
+import { onEndpointChange, unifiedPushEndpoint, unifiedPushReady } from './unifiedPush';
 
 /** The store of the running app in this JavaScript context, once it booted. */
 let running: Store | null = null;
@@ -124,20 +125,38 @@ export function installPush(store: Store, data: Directory): void {
   running = store;
   store.update((s) => ({ ...s, pushers: readRegistrations(data) }));
   installBadge(store);
+  startPush(store, data);
+}
+
+/**
+ * Starts pushers and the token. Without a way to push yet, starts once a UnifiedPush distributor
+ * (ntfy, say) is installed: looked for each time the app comes back to front.
+ */
+function startPush(store: Store, data: Directory): void {
   const config = pushConfig();
-  const off = unavailable(config);
+  // With a UnifiedPush distributor installed, pushes go through it: no gateway or EAS project needed.
+  const unified = unifiedPushReady();
+  const off = unified ? null : unavailable(config);
 
   if (off) {
     if (__DEV__) console.warn(`push is off in this build (${off}): see docs/push.md`);
 
+    if (Platform.OS === 'android') {
+      const subscription = AppState.addEventListener('change', (state) => {
+        if (state !== 'active' || !unifiedPushReady()) return;
+        subscription.remove();
+        startPush(store, data);
+      });
+    }
+
     return;
   }
 
-  const gateway = notifyUrl(config.gateway) ?? '';
+  let gateway = notifyUrl(config.gateway) ?? '';
   const projectId = config.projectId ?? '';
 
   if (Platform.OS === 'android') {
-    Notifications.registerTaskAsync(PUSH_TASK).catch(() => undefined);
+    if (!unified) Notifications.registerTaskAsync(PUSH_TASK).catch(() => undefined);
   } else {
     installForegroundMarker(data);
   }
@@ -164,14 +183,21 @@ export function installPush(store: Store, data: Directory): void {
   };
 
   const fetchToken = tokenFetcher({
-    get: () =>
-      Notifications.getExpoPushTokenAsync({ projectId }).then(
-        (expo) => expo.data,
-        (cause: unknown) => {
-          if (__DEV__) console.warn('no push token:', cause);
-          throw cause;
-        },
-      ),
+    get: unified
+      ? () =>
+          unifiedPushEndpoint().then((found) => {
+            gateway = found.gateway;
+
+            return found.endpoint;
+          })
+      : () =>
+          Notifications.getExpoPushTokenAsync({ projectId }).then(
+            (expo) => expo.data,
+            (cause: unknown) => {
+              if (__DEV__) console.warn('no push token:', cause);
+              throw cause;
+            },
+          ),
     got: (fresh) => {
       if (fresh === token) return;
       token = fresh;
@@ -182,7 +208,9 @@ export function installPush(store: Store, data: Directory): void {
   });
 
   // The device's FCM or APNs token changed: Expo's token for it may have too.
-  Notifications.addPushTokenListener(() => fetchToken());
+  // Registering again answers the same endpoint: only a different one (or none) asks anew.
+  if (unified) onEndpointChange((endpoint) => endpoint !== token && fetchToken());
+  else Notifications.addPushTokenListener(() => fetchToken());
 
   let watched = { accounts: '', enabled: true, off: '', language: '' };
   store.subscribe(() => {

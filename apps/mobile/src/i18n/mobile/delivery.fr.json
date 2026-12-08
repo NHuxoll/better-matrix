@@ -1,0 +1,15 @@
+{
+  "mobile.delivery.title": "Sans Google",
+  "mobile.delivery.unified_push": "UnifiedPush",
+  "mobile.delivery.no_distributor": "Aucun distributeur installé. Touchez pour obtenir ntfy.",
+  "mobile.delivery.connected": "Connecté via {{distributor}}",
+  "mobile.delivery.connecting": "En attente du distributeur…",
+  "mobile.delivery.push_hint": "Vos serveurs envoient les notifications via votre distributeur UnifiedPush. Seuls les identifiants du salon et de l’événement quittent le serveur ; le téléphone récupère et déchiffre le message lui-même.",
+  "mobile.delivery.sync": "Synchronisation en arrière-plan",
+  "mobile.delivery.sync_subtitle": "Garde Better Matrix connecté, avec une notification permanente",
+  "mobile.delivery.sync_hint": "Sans distributeur UnifiedPush (comme ntfy), la synchronisation en arrière-plan garde l’appli connectée pour que les messages notifient quand même. Elle consomme plus de batterie que les notifications push.",
+  "mobile.delivery.sync_running": "Réception des messages",
+  "mobile.delivery.sync_channel": "Synchronisation en arrière-plan",
+  "mobile.delivery.battery": "Autoriser l’utilisation illimitée de la batterie",
+  "mobile.delivery.battery_hint": "Sinon Android peut arrêter la synchronisation"
+}

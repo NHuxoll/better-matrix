@@ -1,7 +1,7 @@
 // The main open-source software the mobile app is built from, with its license: the engine's
 // Matrix and call stack (as the desktop's apps/desktop/assets/third-party.tsv lists them) and the
-// React Native and Expo libraries the app runs on. Keep the versions in step with package.json
-// and Cargo.lock when bumping.
+// React Native and Expo libraries the app runs on, and Android's own (modules/*/android). Keep the
+// versions in step with package.json, Cargo.lock and the modules' build.gradle when bumping.
 
 export interface Component {
   name: string;
@@ -33,4 +33,5 @@ export const THIRD_PARTY: readonly Component[] = [
   { name: 'FlashList', version: '2.3.2', license: 'MIT' },
   { name: 'htmlparser2', version: '12.0.0', license: 'MIT' },
   { name: 'Emojibase', version: '18.0.0', license: 'MIT' },
+  { name: 'UnifiedPush connector', version: '3.3.6', license: 'Apache-2.0' },
 ];
