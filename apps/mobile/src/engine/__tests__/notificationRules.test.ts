@@ -18,6 +18,7 @@ import {
   replyTargetOf,
   ringingOfPush,
   shouldPresent,
+  SyncAlerts,
   tapRoute,
   targetOf,
   THREAD_ACTION,
@@ -54,6 +55,51 @@ describe('shouldPresent', () => {
 
   it('a notification should show while the app is in the background', () => {
     expect(shouldPresent(false, true)).toBe(true);
+  });
+});
+
+describe('SyncAlerts', () => {
+  it('opening the phone should alert only for live messages when sync catches up', () => {
+    const alerts = new SyncAlerts(false, 1_000);
+    alerts.appStateChanged('background', 2_000);
+    alerts.appStateChanged('inactive', 5_000);
+    alerts.appStateChanged('active', 5_100);
+
+    expect([2_500, 4_999, 5_000].filter((sent) => alerts.shouldPost(sent, false))).toEqual([5_000]);
+  });
+
+  it('a first foreground after a screenless launch should skip the intervening messages', () => {
+    const alerts = new SyncAlerts(true, 1_000);
+    alerts.appStateChanged('active', 5_000);
+    expect(alerts.shouldPost(4_999, false)).toBe(false);
+  });
+
+  it('an old message should still fill in a provisional push silently', () => {
+    const alerts = new SyncAlerts(false, 1_000);
+    expect(alerts.shouldPost(999, true)).toBe(true);
+  });
+
+  it('a message with no known timestamp should still notify', () => {
+    const alerts = new SyncAlerts(false, 1_000);
+    expect(alerts.shouldPost(0, false)).toBe(true);
+  });
+
+  it('a cold launch should leave older messages quiet', () => {
+    const alerts = new SyncAlerts(false, 1_000);
+    expect(alerts.shouldPost(999, false)).toBe(false);
+  });
+
+  it('a live message should notify while the phone still runs in the background', () => {
+    const alerts = new SyncAlerts(false, 1_000);
+    alerts.appStateChanged('background', 2_000);
+    expect(alerts.shouldPost(2_100, false)).toBe(true);
+  });
+
+  it('a brief interruption in the foreground should keep a live message eligible', () => {
+    const alerts = new SyncAlerts(false, 1_000);
+    alerts.appStateChanged('inactive', 2_000);
+    alerts.appStateChanged('active', 3_000);
+    expect(alerts.shouldPost(2_500, false)).toBe(true);
   });
 });
 

@@ -457,6 +457,13 @@ Date: 2026-11-16
     (`runningStore`). A cold launch's link then reaches `Linking`'s events, not
     `getInitialURL`. In front, the app's chime stays quiet while CallKit still rings for the
     same calls, and a VoIP push arriving in front is ended at once (the app's card rings).
+  - _Messages after launch or resume:_ when deciding whether to post a new alert, the phone
+    compares the sending homeserver's timestamp with the phone's clock at launch or last return
+    from the background. Older messages stay quiet. A clock running ahead can briefly silence
+    live messages too. A missing timestamp leaves the message eligible. The engine already
+    filters history when sliding sync starts (ADR 0002). The phone checks again at presentation
+    because it can resume the same engine, and an older message can still fill in a provisional
+    push silently. Live messages still notify while the app runs in the background.
   - _Android messages_ show as conversations (`MessagingStyle`, `showMessage`): one notification
     per room, messages stacking, the sender as a `Person` with their picture, the room's name in
     a group, RemoteInput boxes for Reply and Reply in thread; the conversation is posted again

@@ -54,6 +54,7 @@ import {
   ringingOf,
   ringingOfPush,
   shouldPresent,
+  SyncAlerts,
   type NotificationTarget,
   tapRoute,
   targetOf,
@@ -379,33 +380,29 @@ async function makeRoom(
  * Shows a message the running engine notified about, unless a push showed it first: asked in
  * its conversation's turn, so whichever of the two came first posts it, in its place.
  */
-async function present(store: Store, n: Notification): Promise<void> {
-  // Asked again once its turn comes: the room may have been opened (and read) meanwhile.
-  const first = () =>
-    shouldPresent(AppState.currentState === 'active', roomOnScreen(n.account, n.room_id)) &&
-    notified.mark(n.account, n.event_id);
+async function present(store: Store, n: Notification, alerts: SyncAlerts): Promise<void> {
+  const show = async (picture: string | null) => {
+    if (!shouldPresent(AppState.currentState === 'active', roomOnScreen(n.account, n.room_id)))
+      return;
 
-  if (conversations && native) {
-    const calls = native;
+    if (!notified.mark(n.account, n.event_id)) return;
+    const room = await makeRoom(n.account, n.room_id, n.event_id);
+
+    // Check after any picture or system lookup: the app may have resumed while it waited.
+    if (!room || !alerts.shouldPost(n.sent_ms, room.quiet)) return;
+
+    if (conversations && native)
+      native.showMessage({ ...messageNotificationOf(n, picture, nameFormat()), ...room });
+    else await presentContent(contentOf(n, nameFormat()), room.quiet);
+  };
+
+  if (conversations)
     await posting(
       conversationOf(n.account, n.room_id),
       pictureOf(store, n.account, n.sender_avatar),
-      async (picture) => {
-        if (!first()) return;
-        const room = await makeRoom(n.account, n.room_id, n.event_id);
-
-        if (room)
-          calls.showMessage({ ...messageNotificationOf(n, picture, nameFormat()), ...room });
-      },
+      show,
     );
-
-    return;
-  }
-
-  if (!first()) return;
-  const room = await makeRoom(n.account, n.room_id, n.event_id);
-
-  if (room) await presentContent(contentOf(n, nameFormat()), room.quiet);
+  else await show(null);
 }
 
 /**
@@ -585,6 +582,8 @@ export function installNotifications(store: Store): void {
     language = now;
     setUpActions().catch(() => undefined);
   });
+  const syncAlerts = new SyncAlerts(AppState.currentState !== 'active');
+  AppState.addEventListener('change', (state) => syncAlerts.appStateChanged(state));
   store.addEffect((event) => {
     if (event.type === 'AccountAdded') {
       askPermission().catch(() => undefined);
@@ -597,7 +596,7 @@ export function installNotifications(store: Store): void {
 
       if (leftToPush(Platform.OS === 'ios', AppState.currentState === 'active', pushed)) return;
 
-      present(store, n).catch(() => undefined);
+      present(store, n, syncAlerts).catch(() => undefined);
     }
   });
   installRings(store);

@@ -1,6 +1,7 @@
-// What a system notification for `Event::Notification` says and when it shows: pure, so it is
-// tested without the native module (notifications.ts presents what this decides).
+// What a system notification for `Event::Notification` says and when it shows. These rules
+// run without the native module (notifications.ts presents what they decide).
 
+import type { AppStateStatus } from 'react-native';
 import { z } from 'zod';
 import type {
   AccountId,
@@ -23,6 +24,27 @@ import type { AccountData, State } from '../state/types';
 /** Whether to show a notification: not while its room is on screen in the foreground. */
 export function shouldPresent(foreground: boolean, roomOnScreen: boolean): boolean {
   return !(foreground && roomOnScreen);
+}
+
+/** The engine survives suspension. Only messages sent since launch or resume can raise an alert. */
+export class SyncAlerts {
+  constructor(
+    private awaitingForeground: boolean,
+    private liveSince = Date.now(),
+  ) {}
+
+  appStateChanged(state: AppStateStatus, now = Date.now()): void {
+    if (state === 'background') this.awaitingForeground = true;
+    else if (this.awaitingForeground && (state === 'active' || state === 'inactive')) {
+      this.liveSince = now;
+      this.awaitingForeground = false;
+    }
+  }
+
+  /** A generic push already alerted. Its silent replacement is useful even for an old message. */
+  shouldPost(sentMs: number, quiet: boolean): boolean {
+    return quiet || !(sentMs > 0 && sentMs < this.liveSince);
+  }
 }
 
 /** Where a tapped notification leads, kept in its data. */
