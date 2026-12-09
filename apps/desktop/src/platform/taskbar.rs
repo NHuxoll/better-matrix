@@ -1,8 +1,14 @@
-//! The app's taskbar button (Windows) or Dock icon (macOS): its badge counts what wants the
-//! user's attention, a notification flashes it (Windows), and the Dock icon's menu offers the
-//! rooms opened most (macOS). Rune does all three ([`rune::WindowHandle::set_taskbar`],
-//! [`rune::WindowHandle::flash`], [`rune::set_jump_list`]); elsewhere they show nothing. Called on
-//! the UI thread, as Rune asks.
+//! The app's taskbar button (Windows), Dock icon (macOS) or launcher icon (Linux): its badge
+//! counts what wants the user's attention, a notification or a ringing call flashes it, and the
+//! Dock icon's menu offers the rooms opened most (macOS). Rune does all three
+//! ([`rune::WindowHandle::set_taskbar`], [`rune::WindowHandle::flash`], [`rune::set_jump_list`]).
+//! Called on the UI thread, as Rune asks.
+//!
+//! Linux shows the badge through Unity's `LauncherEntry` (GNOME's Dash to Dock and Ubuntu Dock,
+//! Plasma's task manager, Cinnamon, Plank), on the desktop entry named by the app id
+//! (`chat.bettermatrix.desktop.desktop`): the AppImage installs none, so it shows none. A flash
+//! asks for attention there (X11 urgency, Wayland `xdg_activation_v1`); on macOS it bounces the
+//! Dock icon once.
 //!
 //! Windows gets no jump list: the app has an explicit AppUserModelID (`rune-notify`), and Rune's
 //! jump list doesn't name it (`ICustomDestinationList::SetAppID`), which Windows requires then.
@@ -22,6 +28,8 @@ struct Shown {
     count: u32,
     /// None until the first is offered, which replaces whatever an earlier run left.
     jump_list: Option<rune::JumpList>,
+    /// A call rings: the button flashes until it stops.
+    ringing: bool,
 }
 
 impl Taskbar {
@@ -30,6 +38,9 @@ impl Taskbar {
         let Ok(mut shown) = self.0.lock() else { return };
         shown.window = Some(window.clone());
         badge(window, shown.count);
+        if shown.ringing {
+            window.flash(true);
+        }
     }
 
     /// Shows `count` on the badge (0 hides it); the window is told only when it changes.
@@ -52,6 +63,25 @@ impl Taskbar {
         {
             window.flash(true);
         }
+    }
+
+    /// Flashes the button while a call rings (`ringing`), and stops once none does (answered,
+    /// declined or gone): a flash left on would outlast what it called for.
+    pub fn ring(&self, ringing: bool) {
+        let Ok(mut shown) = self.0.lock() else { return };
+        if shown.ringing == ringing {
+            return;
+        }
+        shown.ringing = ringing;
+        if let Some(window) = &shown.window {
+            window.flash(ringing);
+        }
+    }
+
+    /// Whether the button flashes for a ringing call.
+    #[cfg(test)]
+    pub fn ringing(&self) -> bool {
+        self.0.lock().is_ok_and(|shown| shown.ringing)
     }
 
     /// Offers `list` as the jump list when it changed, to the system only when `native`.

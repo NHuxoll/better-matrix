@@ -1550,6 +1550,69 @@ export function callShares(): CallInfo {
   return { ...info, participants };
 }
 
+/** A phone filming upright, a webcam, a shared desktop: the shapes call videos come in. */
+const UPRIGHT_FEED = [720, 1280] as const;
+
+const WEBCAM_FEED = [1280, 720] as const;
+
+const DESKTOP_FEED = [1920, 1080] as const;
+
+/** The bridge's report of a video's frame size, as a phone's video view gets its first frame. */
+function frameSize(video: number, [width, height]: readonly [number, number]): EngineEvent {
+  return { type: 'VideoSize', data: { video, width, height } };
+}
+
+/**
+ * A one-to-one video call with Grace in her direct chat, both filming upright on phones: her
+ * video fills the stage, the user's floats over it.
+ */
+export function callOneToOne(): EngineEvent[] {
+  const info = callInfo(true);
+  const grace = { ...info.participants[0], key: GRACE, person: person(GRACE, 'Grace Hopper') };
+
+  return [
+    {
+      type: 'CallUpdated',
+      data: {
+        ...info,
+        room_id: DM_GRACE,
+        participants: [{ ...grace, muted: false, camera: 1, screen: null }],
+      },
+    },
+    frameSize(1, UPRIGHT_FEED),
+    frameSize(4, UPRIGHT_FEED),
+  ];
+}
+
+/**
+ * A video call of four in #general: Grace on her phone (upright), Alan on a webcam (lying down),
+ * Kai with the camera off, and the user, so the stage shows its two-by-two grid.
+ */
+export function callGroup(): EngineEvent[] {
+  const info = callInfo(true);
+
+  return [
+    {
+      type: 'CallUpdated',
+      data: { ...info, participants: info.participants.map((p) => ({ ...p, screen: null })) },
+    },
+    frameSize(1, UPRIGHT_FEED),
+    frameSize(3, WEBCAM_FEED),
+    frameSize(4, UPRIGHT_FEED),
+  ];
+}
+
+/** Grace shares her desktop in #general's call: it takes the stage, everyone's camera below. */
+export function callScreenShare(): EngineEvent[] {
+  return [
+    { type: 'CallUpdated', data: callInfo(true) },
+    frameSize(1, UPRIGHT_FEED),
+    frameSize(2, DESKTOP_FEED),
+    frameSize(3, WEBCAM_FEED),
+    frameSize(4, UPRIGHT_FEED),
+  ];
+}
+
 /** A video call ringing from Grace. */
 export function ring(): IncomingCall {
   return {

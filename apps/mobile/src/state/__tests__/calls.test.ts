@@ -7,11 +7,13 @@ import {
   callEffect,
   declineCall,
   hangUp,
+  moveSelfView,
   pinCallTile,
   setCallLayout,
   setCallStrip,
   showCallChat,
   startCall,
+  toggleCallFit,
   toggleCallSelf,
   toggleCamera,
   toggleMicrophone,
@@ -317,5 +319,19 @@ describe('the call view', () => {
     engine.emit({ type: 'CallUpdated', data: call({ participants: [grace] }) });
     setCallStrip(store, 0.9);
     expect(store.getState().call.view.strip).toBe(0.4);
+  });
+
+  it('dropping the self-view should move it to that corner for the call', () => {
+    const { store, engine } = setup();
+    engine.emit({ type: 'CallUpdated', data: call({ participants: [grace] }) });
+    moveSelfView(store, 'topLeft');
+    expect(store.getState().call.view.selfCorner).toBe('topLeft');
+  });
+
+  it('a camera on a phone’s stage should switch from filling its tile to its full image', () => {
+    const { store, engine } = setup();
+    engine.emit({ type: 'CallUpdated', data: call({ video: true, participants: [grace] }) });
+    toggleCallFit(store, camera('grace'), true);
+    expect(store.getState().call.view.fullVideo).toEqual({ 'camera:grace': true });
   });
 });

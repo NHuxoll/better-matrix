@@ -80,10 +80,8 @@ pub struct Context<'a> {
     /// Classic rows or chat bubbles.
     pub layout: MessageLayout,
     pub settings: &'a crate::state::Settings,
-    /// Which message's hover toolbar the pointer is with.
-    pub hover: &'a crate::state::MessageHover,
-    /// Something floats over the timelines (`State::timeline_covered`): its rows don't hover.
-    pub covered: bool,
+    /// The code block whose copy button says it copied.
+    pub copied_code: Option<&'a str>,
 }
 
 impl<'a> Context<'a> {
@@ -115,8 +113,7 @@ impl<'a> Context<'a> {
             show_room_changes: s.settings.show_room_changes,
             layout: s.settings.message_layout,
             settings: &s.settings,
-            hover: &s.message_hover,
-            covered: false,
+            copied_code: s.copied_code(),
         }
     }
 
@@ -129,6 +126,7 @@ impl<'a> Context<'a> {
             media: self.media,
             pictures: !self.hides(message),
             names: &self.settings.name_format,
+            copied_code: self.copied_code,
         }
     }
 
@@ -150,11 +148,6 @@ impl<'a> Context<'a> {
     /// Whether `message` sits at the timeline's right: the user's own, in chat bubbles.
     fn on_right(&self, message: &Message) -> bool {
         self.layout == MessageLayout::Bubbles && message.sender_id == self.account.as_str()
-    }
-
-    /// `message` in this timeline, as the hover toolbar's state names it.
-    fn at(&self, message: &Message) -> crate::state::MessageAt {
-        (self.key.clone(), message.event_id.clone())
     }
 
     /// A key unique to this timeline, so the room and a thread can show the same message.
@@ -320,7 +313,11 @@ enum Row {
     /// Where the room's visible history begins.
     Start,
     HistoryFailed(String),
-    Loading,
+    /// A page of history on its way: the `first`, while the timeline holds no message yet, or
+    /// an older one.
+    Loading {
+        first: bool,
+    },
     /// A message, continuing the one before (same sender, close in time) or not. `latest_call`:
     /// the newest call card, the one that shows whether the room's call is under way.
     Message {
@@ -348,46 +345,52 @@ impl Row {
         match *self {
             Row::Message { entry, .. } | Row::Divider(entry) | Row::Hidden(entry) => Some(entry..entry + 1),
             Row::Events { start, end } => Some(start..end),
-            Row::Start | Row::HistoryFailed(_) | Row::Loading | Row::ReadMarker(_) => None,
+            Row::Start | Row::HistoryFailed(_) | Row::Loading { .. } | Row::ReadMarker(_) => None,
         }
     }
 }
 
 type Plan = Rc<Vec<(String, Row)>>;
-/// Where a plan has "New" dividers: a fading one and the current, at most.
+/// Where a plan has "New" dividers (a fading one and the current, at most), or date dividers.
 type Markers = Rc<[usize]>;
-/// A view's cached plan: the timeline and revision it is of, the rows and their "New" dividers.
-type CachedPlan = (AccountId, TimelineKey, u64, Plan, Markers);
+/// A view's cached plan: the timeline and revision it is of, the rows, their "New" dividers and
+/// their date dividers.
+type CachedPlan = (AccountId, TimelineKey, u64, Plan, Markers, Markers);
 
 thread_local! {
     /// Each timeline view's last plan, by view key, with the timeline and revision it is of and
-    /// where its "New" dividers are.
+    /// where its "New" and date dividers are.
     static PLANS: std::cell::RefCell<HashMap<String, CachedPlan>> =
         std::cell::RefCell::new(HashMap::new());
 }
 
 /// The plan of a timeline, made again only when it changed since the view last planned it.
-fn cached_plan(view_key: &str, cx: &Context<'_>, timeline: Option<&RoomTimeline>, revision: u64) -> (Plan, Markers) {
+fn cached_plan(
+    view_key: &str,
+    cx: &Context<'_>,
+    timeline: Option<&RoomTimeline>,
+    revision: u64,
+) -> (Plan, Markers, Markers) {
     PLANS.with(|plans| {
         let mut plans = plans.borrow_mut();
         if revision != 0
-            && let Some((account, key, planned, plan, markers)) = plans.get(view_key)
+            && let Some((account, key, planned, plan, markers, days)) = plans.get(view_key)
             && account == cx.account
             && key == cx.key
             && *planned == revision
         {
-            return (Rc::clone(plan), Rc::clone(markers));
+            return (Rc::clone(plan), Rc::clone(markers), Rc::clone(days));
         }
         let plan = Rc::new(plan(cx, timeline));
-        let markers: Markers = plan
-            .iter()
-            .enumerate()
-            .filter(|(_, (_, row))| matches!(row, Row::ReadMarker(_)))
-            .map(|(at, _)| at)
-            .collect();
-        let entry = (cx.account.clone(), cx.key.clone(), revision, Rc::clone(&plan), Rc::clone(&markers));
+        let rows_where = |kind: fn(&Row) -> bool| -> Markers {
+            plan.iter().enumerate().filter(|(_, (_, row))| kind(row)).map(|(at, _)| at).collect()
+        };
+        let markers = rows_where(|row| matches!(row, Row::ReadMarker(_)));
+        let days = rows_where(|row| matches!(row, Row::Divider(_)));
+        let entry =
+            (cx.account.clone(), cx.key.clone(), revision, Rc::clone(&plan), Rc::clone(&markers), Rc::clone(&days));
         plans.insert(view_key.to_owned(), entry);
-        (plan, markers)
+        (plan, markers, days)
     })
 }
 
@@ -417,7 +420,8 @@ fn plan(cx: &Context<'_>, timeline: Option<&RoomTimeline>) -> Vec<(String, Row)>
     if let Some(error) = timeline.and_then(|t| t.history_error.clone()) {
         rows.push((cx.key("timeline-history-failed"), Row::HistoryFailed(error)));
     } else if timeline.is_some_and(|t| t.loading && !t.reached_start) {
-        rows.push((cx.key("timeline-loading"), Row::Loading));
+        let first = !entries.iter().any(|e| matches!(e.kind, EntryView::Message(_)));
+        rows.push((cx.key("timeline-loading"), Row::Loading { first }));
     }
     let mut previous: Option<&Message> = None;
     let fading = timeline.and_then(RoomTimeline::fading_read_marker);
@@ -544,7 +548,8 @@ fn build_row(cx: &Context<'_>, timeline: &RoomTimeline, key: &str, row: &Row, p:
                         .on_press(move |s: &mut State| s.retry_history(&timeline_key)),
                 )
         }
-        Row::Loading => row_el()
+        Row::Loading { first: true } => first_page(key, p),
+        Row::Loading { first: false } => row_el()
             .key(key.to_owned())
             .w_full()
             .h(40.0)
@@ -563,8 +568,12 @@ fn build_row(cx: &Context<'_>, timeline: &RoomTimeline, key: &str, row: &Row, p:
             _ => el().key(key.to_owned()),
         },
         Row::Divider(entry) => match entries.get(*entry).map(|e| &e.kind) {
+            // The day scrolled into stays at the top, over the messages under it, until the next
+            // day's pushes it out (the list's `virtual_sticky_headers`).
             Some(EntryView::DateDivider(at)) => {
                 rule_with_label(key, &date_label(local_ms(*at), local_ms(now_ms())), p.text_muted, p)
+                    .fill(p.bg)
+                    .sticky_top(0.0)
             }
             _ => el().key(key.to_owned()),
         },
@@ -597,7 +606,14 @@ pub fn timeline(
     // The plan leaves out people the user ignores: it is made again when that list changes too.
     // Everyone left out as ignored (shown, saved or being saved): the rows change with them.
     let version = plan_version(revision, cx.data.ignores_fingerprint());
-    let (plan, markers) = cached_plan(view_key, cx, timeline, version);
+    let (plan, markers, days) = cached_plan(view_key, cx, timeline, version);
+    // The "New" divider that stays, if any: following new messages stops before it scrolls away.
+    let unread = timeline.and_then(|timeline| {
+        markers.iter().find_map(|&at| match plan.get(at) {
+            Some((key, Row::ReadMarker(id))) if !timeline.read_marker_leaving(id) => Some(key.clone()),
+            _ => None,
+        })
+    });
     let (keys, shown) = (Rc::clone(&plan), Rc::clone(&plan));
     let (account, key, palette) = (cx.account.clone(), cx.key.clone(), *p);
     // The room's timeline (the one that reports reaching its bottom) drives the jump to
@@ -622,6 +638,8 @@ pub fn timeline(
         .py(16.0)
         .growth(rune::GrowthSpec::default())
         .selection_group(true)
+        // Words as written: mentions and hashtags without their chips' padding.
+        .selection_copy(super::message_text::copied)
         .virtual_rows(
             plan.len(),
             ESTIMATED_ROW,
@@ -697,6 +715,10 @@ pub fn timeline(
     if revision != 0 {
         list = list.virtual_rows_version(version);
     }
+    // Each day's divider stays at the top while its messages scroll under it.
+    if !days.is_empty() {
+        list = list.virtual_sticky_headers(days.iter().copied());
+    }
 
     let flag = Arc::clone(near_top);
     let bottom = at_bottom.map(Arc::clone);
@@ -708,6 +730,8 @@ pub fn timeline(
         .shrink()
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: true })
+        // A message scrolled into view stays clear of the day's divider stuck at the top.
+        .scroll_margin(RULE_HEIGHT)
         // Hold the reading position when older messages arrive above it.
         .scroll_anchor()
         // Within a screen of the oldest loaded message: ask for the page before it.
@@ -720,6 +744,11 @@ pub fn timeline(
             }
         })
         .child(list);
+    // Following new messages at the bottom stops once the first unread one would scroll off
+    // the top: the "New" divider stays where the jump to newest button lands it.
+    if watch && let Some(unread) = unread {
+        viewport = viewport.stick_bottom_stop_at(unread, crate::state::UNREAD_TOP);
+    }
     // More than a screen above the bottom, the jump to newest button shows. Only a change to
     // the button runs the view.
     if watch {
@@ -731,12 +760,47 @@ pub fn timeline(
     if timeline.is_some_and(|t| t.landing != crate::state::Landing::Idle) {
         viewport = viewport.instant_changes();
     }
-    let frame = col().key(format!("{view_key}-frame")).w_full().grow(1.0).min_h(0.0).justify_end().child(viewport);
-    // Rune hovers by rectangle, not by the topmost hit: under a popover (the emoji picker, a
-    // menu, search) or a composer's suggestions the rows would light up and show their toolbars
-    // as the pointer crossed it. Inert, they don't, and the rest of the window keeps its focus
-    // and input.
-    if cx.covered { frame.inert() } else { frame }
+    col().key(format!("{view_key}-frame")).w_full().grow(1.0).min_h(0.0).justify_end().child(viewport)
+}
+
+/// How tall a divider is (a day's, or "New"): the day's stuck at a timeline's top takes as much
+/// of it.
+pub const RULE_HEIGHT: f32 = 36.0;
+
+/// How many messages stand in for the first page while it loads.
+const FIRST_PAGE_ROWS: usize = 4;
+
+/// The first page on its way: messages drawn as pulsing placeholders (rune-kit's `Skeleton`), a
+/// picture and a name above lines of words, where the page's messages will land.
+fn first_page(key: &str, p: &Palette) -> El {
+    use rune_kit::{Kit, Skeleton};
+    thread_local! {
+        // Only its radius is read: the colours are the palette's.
+        static KIT: Kit = Kit::neutral(true);
+    }
+    KIT.with(|kit| {
+        let fill = p.hover.alpha((p.hover.a * 2.0).min(1.0));
+        let message = |i: usize| {
+            let words = Skeleton::new().lines(1 + i % 3).height(12.0).color(fill).build(kit);
+            let name = Skeleton::new().width(96.0 + 40.0 * (i % 2) as f32).height(12.0).color(fill).build(kit);
+            row()
+                .key(format!("{key}-{i}"))
+                .w_full()
+                .px(MESSAGE_PAD_X)
+                .pt(10.0)
+                .pb(2.0)
+                .gap(MESSAGE_GAP)
+                .items_start()
+                .child(Skeleton::new().circle(AVATAR).color(fill).build(kit))
+                .child(col().grow(1.0).min_w(0.0).max_w(480.0).gap(8.0).pt(2.0).child(name).child(words))
+        };
+        col()
+            .key(key.to_owned())
+            .w_full()
+            .gap(8.0)
+            .label(t!("timeline.loading"))
+            .children((0..FIRST_PAGE_ROWS).map(message))
+    })
 }
 
 /// Where the room's visible history begins: its true start, or as far back as its history
@@ -781,8 +845,8 @@ fn rule_with_label(key: &str, label: &str, color: rune::Color, p: &Palette) -> E
     row()
         .key(key.to_owned())
         .w_full()
+        .h(RULE_HEIGHT)
         .px(20.0)
-        .py(10.0)
         .gap(12.0)
         .center_y()
         .child(line())
@@ -1112,7 +1176,7 @@ fn classic_row(
     let actions = interactive && !message.pending;
     // At the content's top right on every row, so it keeps its place from one row to the next.
     let content = if actions {
-        content.child(toolbar(cx, key, message, ToolbarAt::TopEnd { said: cx.content_width }, p))
+        content.child(toolbar(cx, message, ToolbarAt::TopEnd { said: cx.content_width }, p))
     } else {
         content
     };
@@ -1137,8 +1201,7 @@ fn classic_row(
     } else if message.highlighted && message.sender_id != cx.account.as_str() {
         row = row.fill(p.warning.alpha(0.10)).border_sides([0.0, 0.0, 0.0, 3.0], p.warning);
     }
-    // Under another message's toolbar, which holds the pointer, the row shows no hover.
-    if interactive && !under_held_toolbar(cx, key, message) {
+    if interactive {
         row = row.hover(p.hover);
     }
     if actions { message_actions(row, cx, message) } else { row }
@@ -1254,7 +1317,7 @@ fn bubble_row(cx: &Context<'_>, key: &str, item: &TimelineItem, continues: bool,
         } else {
             ToolbarAt::TopEnd { said: said_width }
         };
-        said.child(toolbar(cx, key, message, at, p))
+        said.child(toolbar(cx, message, at, p))
     } else {
         said
     };
@@ -1369,7 +1432,7 @@ pub(super) fn editable(message: &Message, own: &str) -> bool {
 /// the message is hovered (or its reaction picker or menu is open), placed `at` what the message
 /// says. A timeline too narrow for the whole toolbar keeps only More, whose menu offers the
 /// rest.
-fn toolbar(cx: &Context<'_>, key: &str, message: &Message, at: ToolbarAt, p: &Palette) -> El {
+fn toolbar(cx: &Context<'_>, message: &Message, at: ToolbarAt, p: &Palette) -> El {
     let event_id = message.event_id.clone();
     // A call's card keeps no reactions, and a thread has no threads.
     let (react, thread) = (!matches!(message.content, MessageContent::Call(_)), !cx.in_thread());
@@ -1385,9 +1448,6 @@ fn toolbar(cx: &Context<'_>, key: &str, message: &Message, at: ToolbarAt, p: &Pa
     let width = toolbar_width(buttons);
     let (left, top, right) = toolbar_pins(cx, message, at, width);
     let open = cx.picking == Some(event_id.as_str());
-    // The pointer on this toolbar, above its row, keeps it shown; on another's, hides it.
-    let at = cx.at(message);
-    let (held, covered) = (cx.hover.holds(&at), under_held_toolbar(cx, key, message) && !open);
     let target = if cx.in_thread() { ComposerTarget::Thread } else { ComposerTarget::Room };
     let button = |glyph: &'static rune::Icon, label: &str, name: &str| {
         el().key(cx.key(&format!("{name}-{event_id}")))
@@ -1403,7 +1463,7 @@ fn toolbar(cx: &Context<'_>, key: &str, message: &Message, at: ToolbarAt, p: &Pa
             .child(icon(glyph, 18.0).color(p.text_muted))
     };
     let (key, quoted) = (cx.key.clone(), message.clone());
-    let bar = row()
+    let mut bar = row()
         .key(cx.key(&format!("actions-{event_id}")))
         .w(width)
         .h(TOOLBAR_HEIGHT)
@@ -1414,17 +1474,14 @@ fn toolbar(cx: &Context<'_>, key: &str, message: &Message, at: ToolbarAt, p: &Pa
         .fill(p.surface)
         .border(1.0, p.divider)
         .shadow(2.0, 10.0, Color::BLACK.alpha(0.16))
-        .group_opacity(if open || held { 1.0 } else { 0.0 }, if covered { 0.0 } else { 1.0 })
-        // Held or let go, it shows or hides with the pointer, not on a fade of its own.
+        .group_opacity(if open { 1.0 } else { 0.0 }, 1.0)
+        // It shows or hides with the pointer, not on a fade of its own.
         .instant_changes()
-        // Rune hit-tests only what draws: a hidden toolbar never hears the pointer, so it
-        // holds nothing and takes no press, and one shown under the pointer hears it arrive. A
-        // press between its buttons is its own, not the message's under it, and shows no hand.
-        .on_hover_change(move |s: &mut State, inside, _| s.message_hover.toolbar(&at, inside))
+        // Rune hit-tests only what draws: a hidden toolbar takes no press, and the pointer on
+        // a shown one, above its row, keeps its row hovered and the row under it not. A press
+        // between its buttons is its own, not the message's under it, and shows no hand.
         .on_press(|_: &mut State| {})
         .cursor(rune::Cursor::Default);
-    // Under another message's toolbar, its own is out of reach: Tab doesn't stop in it unseen.
-    let mut bar = if covered { bar.inert() } else { bar };
     if react {
         bar = bar.child(button(&icons::SMILE, t!("actions.react"), "react").on_press(move |s: &mut State| {
             s.toggle_popover(Popover::Emoji(EmojiFor::Reaction {
@@ -1437,7 +1494,7 @@ fn toolbar(cx: &Context<'_>, key: &str, message: &Message, at: ToolbarAt, p: &Pa
         let reply = message.clone();
         bar = bar.child(
             button(&icons::REPLY, t!("actions.reply"), "reply")
-                .on_press_tx(move |s: &mut State, tx| s.start_reply(target, &reply, tx)),
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| s.start_reply(target, &reply, tx)),
         );
     }
     if thread {
@@ -1465,7 +1522,7 @@ fn toolbar(cx: &Context<'_>, key: &str, message: &Message, at: ToolbarAt, p: &Pa
         let edited = message.clone();
         bar = bar.child(
             button(&icons::PENCIL, t!("actions.edit"), "edit")
-                .on_press_tx(move |s: &mut State, tx| s.start_edit(target, &edited, tx)),
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| s.start_edit(target, &edited, tx)),
         );
     }
     if buttons > 1 {
@@ -1477,16 +1534,6 @@ fn toolbar(cx: &Context<'_>, key: &str, message: &Message, at: ToolbarAt, p: &Pa
         s.toggle_popover(Popover::MessageMenu { key: key.clone(), event_id: id.clone(), at: None });
     }));
     el().pin(left, Some(top), right, None).child(bar)
-}
-
-/// Whether the row `key` of `message` lies under another message's toolbar that holds the
-/// pointer, as laid out last frame: the row shows no hover, and its own toolbar hides, out of
-/// reach. Rows elsewhere keep theirs, keyboard focus in them included.
-fn under_held_toolbar(cx: &Context<'_>, key: &str, message: &Message) -> bool {
-    let Some(held) = cx.hover.other_held(&cx.at(message)) else { return false };
-    let bar = rune::memo::layout(&cx.key(&format!("actions-{held}")));
-    let (Some(bar), Some(row)) = (bar, rune::memo::layout(key)) else { return false };
-    bar[0] < row[0] + row[2] && row[0] < bar[0] + bar[2] && bar[1] < row[1] + row[3] && row[1] < bar[1] + bar[3]
 }
 
 /// The message a reply answers: who wrote it and an excerpt, behind a bar. Pressing it goes to
@@ -1964,7 +2011,7 @@ fn link_card(
         .child(el().w(3.0).h_full().min_h(THUMB.min(40.0)).radius(1.5).fill(p.accent))
         .child(words)
         .children(beside);
-    entry.on_press_tx(move |s: &mut State, tx| s.open_link(&opened, tx))
+    entry.on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_link(&opened, tx))
 }
 
 /// An image or a video's poster, scaled to fit [`PREVIEW_BOX`] and the message's width by the
@@ -2017,6 +2064,7 @@ fn image_preview(event_id: &str, attachment: &Attachment, cx: &Context<'_>, held
         return hidden_media(cx, event_id, (w, h), p).mt(4.0);
     }
     let (opened, key, id) = (attachment.clone(), cx.key.clone(), event_id.to_owned());
+    let (dragged, account) = (attachment.clone(), cx.account.clone());
     let frame = el()
         .key(format!("image-{}", attachment.name))
         .size(w, h)
@@ -2025,7 +2073,9 @@ fn image_preview(event_id: &str, attachment: &Attachment, cx: &Context<'_>, held
         .role("img")
         .label(attachment.name.clone())
         .cursor(rune::Cursor::Pointer)
-        .on_press_tx(move |s: &mut State, tx| s.open_attachment(&key, &id, &opened, tx));
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_attachment(&key, &id, &opened, tx))
+        // Dragged out, the file goes to another app; a press without moving still opens it.
+        .drag_out(move |s: &State| s.drag_attachment(&account, &dragged));
     let video = attachment.kind == AttachmentKind::Video;
     let frame = match image {
         Some(image) => frame.pixels_fit(image.pixels(), SurfaceFit::Fit).center(),
@@ -2131,9 +2181,11 @@ fn attachment_card(event_id: &str, attachment: &Attachment, cx: &Context<'_>, he
         )
         .child(titles);
     if !held {
+        let (dragged, account) = (attachment.clone(), cx.account.clone());
         return card
             .cursor(rune::Cursor::Pointer)
-            .on_press_tx(move |s: &mut State, tx| s.open_attachment(&key, &id, &opened, tx));
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_attachment(&key, &id, &opened, tx))
+            .drag_out(move |s: &State| s.drag_attachment(&account, &dragged));
     }
     let account = cx.account.clone();
     card.child(el().grow(1.0)).child(
@@ -2240,7 +2292,8 @@ fn audio_card(message: &Message, attachment: &Attachment, cx: &Context<'_>, p: &
     let card = audio_player(event_id, attachment, &clips, cx.content_width, p);
     // A voice card keeps to its message's side: the right for the user's own bubbles.
     let card = if cx.on_right(message) { card.self_end() } else { card };
-    card.cursor(rune::Cursor::Pointer).on_press_tx(move |s: &mut State, tx| s.open_attachment(&key, &id, &opened, tx))
+    card.cursor(rune::Cursor::Pointer)
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_attachment(&key, &id, &opened, tx))
 }
 
 /// What an audio card needs to know of the clips playing and played.

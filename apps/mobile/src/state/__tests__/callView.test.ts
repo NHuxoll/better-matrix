@@ -12,6 +12,7 @@ import {
   hearCall,
   initialCallAudio,
   initialCallView,
+  keptAspects,
   paged,
   planCall,
   plannedVideos,
@@ -277,5 +278,59 @@ describe('paging and watching', () => {
     const view = withLayout(initialCallView(), { type: 'Grid' });
     const planned = planCall(call, view, SIZE, null, false);
     expect(paged(view, planned, true).page).toBe(0);
+  });
+});
+
+describe('a phone’s full stage', () => {
+  const PHONE: [number, number] = [400, 800];
+  const reserve = { top: 0, bottom: 0, paging: false };
+
+  it('a one-to-one video call should fill the stage with the other person', () => {
+    const call = info([person('grace', 1)], { camera: 4 });
+    const planned = planCall(call, initialCallView(), PHONE, null, false, {}, reserve);
+    expect(planned.tiles[0]?.rect).toEqual([0, 0, 400, 800]);
+  });
+
+  it('the user’s camera should float in the shape it was measured in', () => {
+    const call = info([person('grace', 1)], { camera: 4 });
+    const planned = planCall(call, initialCallView(), PHONE, null, false, { 4: 4 / 3 }, reserve);
+    const [, , w, h] = planned.tiles[1]?.rect ?? [0, 0, 0, 1];
+    expect(w / h).toBeCloseTo(4 / 3);
+  });
+
+  it('a voice call should keep its faces', () => {
+    const call = info([person('grace', null)], { video: false });
+    const planned = planCall(call, initialCallView(), PHONE, null, false, {}, reserve);
+    expect(planned.tiles[0]?.rect).not.toEqual([0, 0, 400, 800]);
+  });
+
+  it('the compact stage should keep showing one surface at a time', () => {
+    const call = info([person('grace', 1), person('alan', 3)], { camera: 4 });
+    const planned = planCall(call, initialCallView(), [400, 200], null, true, {}, reserve);
+    expect(planned.tiles).toHaveLength(1);
+  });
+
+  it('a camera should fill its tile there, even an upright one', () => {
+    const call = info([person('grace', 1)]);
+    expect(showsFullVideo(call, initialCallView(), camera('grace'), { 1: 9 / 16 }, true)).toBe(
+      false,
+    );
+  });
+
+  it('a shared screen should show its whole image there', () => {
+    const call = info([person('grace', 1, 2)]);
+    expect(showsFullVideo(call, initialCallView(), screen('grace'), {}, true)).toBe(true);
+  });
+});
+
+describe('video shapes', () => {
+  it('should be forgotten for videos that left the call', () => {
+    const call = info([person('grace', 1)]);
+    expect(keptAspects({ 1: 0.5, 7: 2 }, call)).toEqual({ 1: 0.5 });
+  });
+
+  it('should stay the same object while every video stays', () => {
+    const aspects = { 1: 0.5 };
+    expect(keptAspects(aspects, info([person('grace', 1)]))).toBe(aspects);
   });
 });

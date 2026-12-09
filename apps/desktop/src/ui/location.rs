@@ -85,7 +85,7 @@ pub fn dialog_for(s: &State, p: &Palette) -> El {
     content = content.child(
         button(t!("location.use_device"), ButtonKind::Secondary, !s.requesting_position(), p)
             .key("location-device")
-            .on_press_tx(State::request_device_position),
+            .on_press(State::request_device_position),
     );
     if let (Some(account), Some(key)) = (&s.nav.account, form.target.and_then(|target| s.composer_key(target)))
         && key.thread.is_none()
@@ -134,7 +134,7 @@ pub fn dialog_for(s: &State, p: &Palette) -> El {
                 .on_press(State::close_modal),
             button(t!("location.send"), ButtonKind::Primary, form.chosen.is_some(), p)
                 .key("location-send")
-                .on_press_tx(State::send_location),
+                .on_press(State::send_location),
         ],
         p,
     )
@@ -245,7 +245,7 @@ pub fn viewer(s: &State, viewer: &MapViewer, window: [f32; 2], p: &Palette) -> E
         .children(link.map(|link| {
             super::components::icon_button(&icons::EXTERNAL, t!("location.open"), false, p.text_muted, p)
                 .key("map-external")
-                .on_press_tx(move |s: &mut State, tx| s.open_link(&link, tx))
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_link(&link, tx))
         }))
         .child(
             super::components::icon_button(&icons::CLOSE, t!("common.close"), false, p.text_muted, p)

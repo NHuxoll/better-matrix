@@ -14,6 +14,8 @@ use crate::state::{AccountData, Call, CallLayout, CallTile, Corner, Popover, Sel
 const FACE: f32 = 96.0;
 /// The size of the self-view's corner that resizes it.
 const RESIZE_CORNER: f32 = 20.0;
+/// The narrowest video tile with room for its person's name.
+const NAMED_TILE: f32 = 120.0;
 /// The size of a round control button.
 const CONTROL: f32 = 48.0;
 
@@ -110,7 +112,7 @@ pub fn video_options_menu(s: &State, p: &Palette) -> El {
                 .on_press(move |s: &mut State| s.choose_video_option(&option)),
         );
     }
-    col().child(panel).anchored(VIDEO_OPTIONS, rune::Side::Bottom, rune::Align::End, 6.0)
+    super::components::popover(panel, VIDEO_OPTIONS, rune::Side::Bottom, rune::Align::End, 6.0)
 }
 
 /// A rounded button with an icon and a label, filled with `color`.
@@ -357,7 +359,7 @@ pub fn layout_menu(call: &Call, p: &Palette) -> El {
                 .on_press(move |s: &mut State| s.set_call_layout(layout.clone())),
         );
     }
-    col().child(panel).anchored("call-layout", rune::Side::Bottom, rune::Align::End, 6.0)
+    super::components::popover(panel, "call-layout", rune::Side::Bottom, rune::Align::End, 6.0)
 }
 
 /// The sidebar toggle belongs next to the room name, where the sidebar ends.
@@ -452,7 +454,8 @@ fn self_view(tile: El, call: &Call, p: &Palette) -> El {
         .child(grip)
 }
 
-/// One surface: shared content is always fitted, while cameras offer a full-frame view.
+/// One surface in its feed's shape: shared content is always fitted, while a camera too oddly
+/// shaped for its tile offers full video or a filled tile.
 fn video_tile(
     s: &State,
     account: &AccountData,
@@ -474,13 +477,13 @@ fn video_tile(
         .label(tf!("call.focus_on", name = name))
         .cursor(rune::Cursor::Pointer)
         .on_press(move |s: &mut State| s.set_call_layout(CallLayout::Focus(Some(focus.clone()))));
-    let pixels = call.video_id(key).and_then(|id| call.videos.get(&id));
-    let full = key.screen() || call.full_video.get(key).copied().unwrap_or_else(|| call.aspect(key) < 1.0);
+    let pixels = call.video_id(key).and_then(|id| call.videos.get(&id)).filter(|pixels| pixels.size() != (0, 0));
+    let full = call.full_video(key);
     cell = match pixels {
-        Some(pixels) if pixels.size() != (0, 0) => {
+        Some(pixels) => {
             cell.child(el().w_full().h_full().pixels_fit(pixels, if full { SurfaceFit::Fit } else { SurfaceFit::Fill }))
         }
-        _ => cell.child(col().w_full().h_full().center().child(tile_avatar(
+        None => cell.child(col().w_full().h_full().center().child(tile_avatar(
             s,
             account,
             call,
@@ -488,8 +491,11 @@ fn video_tile(
             (size[1] * 0.45).clamp(24.0, 72.0),
         ))),
     };
-    // The self-view fills its own camera's shape: nothing to fit.
-    if !key.screen() && pixels.is_some() && !matches!(layer, Layer::SelfView) {
+    // A tile takes its feed's shape, so only a feed too oddly shaped for the layout leaves
+    // anything to fit or crop. The self-view fills its own camera's shape.
+    let shape = size[0] / size[1].max(1.0);
+    let cropped = (shape / call.aspect(key) - 1.0).abs() > 0.01;
+    if !key.screen() && pixels.is_some() && cropped && !matches!(layer, Layer::SelfView) {
         let fit = key.clone();
         // Clear of the self-view floating over this tile's top right.
         let pin = if matches!(layer, Layer::Under(Corner::TopRight)) {
@@ -518,20 +524,31 @@ fn video_tile(
     } else {
         (Some(10.0), None, None, Some(10.0))
     };
-    let mut label = row()
-        .pin(label_at.0, label_at.1, label_at.2, label_at.3)
-        .h(26.0)
-        .px(10.0)
-        .gap(6.0)
-        .center_y()
-        .radius(13.0)
-        .fill(Color::BLACK.alpha(0.5))
-        .max_w((size[0] - 20.0).max(0.0))
-        .child(text(name).font(font::META).color(Color::WHITE).truncate());
-    if !key.screen() && muted(call, key) {
-        label = label.child(icon(&icons::MIC_OFF, 12.0).color(Color::WHITE));
+    // A tile too narrow for a name (a portrait feed in a small strip) names its person on
+    // hover instead, and keeps only the muted badge.
+    let named = size[0] >= NAMED_TILE;
+    let muted = !key.screen() && muted(call, key);
+    if !named {
+        cell = cell.help(name.clone());
     }
-    cell = cell.child(label);
+    if named || muted {
+        let mut label = row()
+            .pin(label_at.0, label_at.1, label_at.2, label_at.3)
+            .h(26.0)
+            .px(if named { 10.0 } else { 7.0 })
+            .gap(6.0)
+            .center_y()
+            .radius(13.0)
+            .fill(Color::BLACK.alpha(0.5))
+            .max_w((size[0] - 20.0).max(0.0));
+        if named {
+            label = label.child(text(name).font(font::META).color(Color::WHITE).truncate());
+        }
+        if muted {
+            label = label.child(icon(&icons::MIC_OFF, 12.0).color(Color::WHITE));
+        }
+        cell = cell.child(label);
+    }
     // Whoever speaks: a ring just inside the tile, drawn over the video.
     if !key.screen() && call.speaking.contains(key.participant()) {
         cell = cell.child(
@@ -672,7 +689,7 @@ pub fn device_menu(s: &State, kind: DeviceKind, p: &Palette) -> El {
             );
         }
     }
-    col().child(panel).anchored(devices_key(kind), rune::Side::Top, rune::Align::Center, 8.0)
+    super::components::popover(panel, devices_key(kind), rune::Side::Top, rune::Align::Center, 8.0)
 }
 
 fn control(glyph: &'static rune::Icon, label: &str, fill: Color, color: Color, p: &Palette) -> El {
@@ -712,7 +729,7 @@ pub fn call_bar(s: &State, p: &Palette) -> Option<El> {
             .role("button")
             .cursor(rune::Cursor::Pointer)
             .label(t!("call.return").to_owned())
-            .on_press_tx(crate::state::navigate(State::open_call))
+            .on_press(crate::state::navigate(State::open_call))
             .child(el().size(8.0, 8.0).radius(4.0).fill(p.success))
             .child(
                 col()
@@ -764,7 +781,7 @@ fn ring_card(s: &State, ring: &IncomingCall, p: &Palette) -> El {
         let (account, room_id) = (account.clone(), room_id.clone());
         control(&icons::CALL, t!("call.answer"), p.success, Color::WHITE, p)
             .key(format!("ring-answer-{}-{}", ring.account, ring.room_id))
-            .on_press_tx(crate::state::navigate(move |s| s.answer_call(&account, &room_id, false)))
+            .on_press(crate::state::navigate(move |s| s.answer_call(&account, &room_id, false)))
     };
     let decline = {
         let (account, room_id) = (account.clone(), room_id.clone());
@@ -778,7 +795,7 @@ fn ring_card(s: &State, ring: &IncomingCall, p: &Palette) -> El {
         buttons = buttons.child(
             control(&icons::VIDEO, t!("call.answer_video"), p.success, Color::WHITE, p)
                 .key(format!("ring-answer-video-{}-{}", ring.account, ring.room_id))
-                .on_press_tx(crate::state::navigate(move |s| s.answer_call(&account, &room_id, true))),
+                .on_press(crate::state::navigate(move |s| s.answer_call(&account, &room_id, true))),
         );
     }
     buttons = buttons.child(answer);

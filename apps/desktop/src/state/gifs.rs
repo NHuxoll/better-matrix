@@ -1,26 +1,26 @@
-//! GIFs linked from messages: fetched once per link, decoded and played on a worker that streams
-//! frames into a [`Pixels`], so animation redraws only the picture and never rebuilds the view.
-//! The GIF picker's previews have a cache of their own ([`PICKER_PLAYERS`]), apart from the
-//! timelines', and are still: each holds its first frame and plays only while the pointer is
-//! over it.
-//! Bounded: a GIF whose frames would exceed [`MAX_FRAME_BYTES`] keeps every other frame (each
-//! shown twice as long) until they fit, at most [`MAX_PLAYERS`] play at once, and past [`MAX_TOTAL_BYTES`] of frames across them the GIFs
-//! shown longest ago that are off screen are let go.
+//! GIFs linked from messages: fetched once per link and played by Rune's image cache, each
+//! through an [`AnimationControl`] of its own, so animation redraws only the picture and never
+//! rebuilds the view. The GIF picker's previews have a cache of their own ([`PICKER_PLAYERS`]),
+//! apart from the timelines', and are still: each holds its first frame and plays only while the
+//! pointer is over it.
+//! Bounded: a GIF whose frames would exceed [`MAX_FRAME_BYTES`] streams (Rune keeps its first
+//! frame and at most two more decoded), at most [`MAX_PLAYERS`] play at once, and past
+//! [`MAX_TOTAL_BYTES`] of frames across them the GIFs shown longest ago that are off screen are
+//! let go. The window pauses every animated image while it isn't focused ([`super::State::animate`]).
 //! The downloaded files outlive their players, up to [`MAX_FILE_BYTES`], so a GIF shown again (a
 //! chat opened again) plays at once instead of downloading anew.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use image::AnimationDecoder;
-use rune::Pixels;
+use rune::{AnimationControl, Image, ImageCache, ImageLimits, Pixels};
 
 use super::retry::Retries;
 
-/// Decoded frames one GIF may hold.
-const MAX_FRAME_BYTES: usize = 48 << 20;
+/// Decoded frames one GIF may hold before it streams: past this Rune keeps its first frame and
+/// decodes the others as they show, at most two at a time.
+const MAX_FRAME_BYTES: u64 = 48 << 20;
 /// GIFs a timeline's players keep; the oldest stop beyond this.
 const MAX_PLAYERS: usize = 16;
 /// GIFs the GIF picker's players keep: two pages of previews, which hold still.
@@ -44,57 +44,50 @@ enum Entry {
     Broken,
 }
 
-/// One playing GIF. Dropping it stops its worker; pausing holds its frame, the worker parked
-/// until resumed.
+/// One playing GIF: Rune decodes it on its own workers, and its control holds or plays it.
+/// Dropping it lets go of the frames once nothing draws them.
 #[derive(Debug)]
 pub struct Player {
+    image: Image,
+    control: AnimationControl,
+    /// What the view draws: the image under this player's control.
     pixels: Pixels,
     /// Its width and height in pixels, as its header gives them: known from the start, so the
     /// view sizes it before its first frame is decoded.
     size: Option<(u32, u32)>,
-    /// Bytes of decoded frames its worker holds.
-    held: Arc<AtomicUsize>,
-    stop: Arc<AtomicBool>,
-    paused: Arc<AtomicBool>,
-    worker: Option<std::thread::Thread>,
-}
-
-impl Drop for Player {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        self.wake();
-    }
+    /// Whether its control holds it: told again only on a change, as playing again would start
+    /// a GIF over that played its loops out.
+    paused: bool,
 }
 
 impl Player {
-    /// Plays `bytes` on a worker (held on its first frame when `paused`), counting its decoded
-    /// frames in `decoded` as well as its own.
-    fn start(bytes: Arc<[u8]>, decoded: &Arc<AtomicUsize>, paused: bool) -> Self {
+    /// Hands `bytes` to Rune under `limits`, held on its first frame when `paused`.
+    fn start(decoder: &ImageCache, bytes: Arc<[u8]>, limits: ImageLimits, paused: bool) -> Self {
         let size = header_size(&bytes);
-        let pixels = Pixels::new();
-        let (stop, paused) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(paused)));
-        let held = Arc::new(AtomicUsize::new(0));
-        let (out, halt, hold) = (pixels.clone(), Arc::clone(&stop), Arc::clone(&paused));
-        let counted = Held { own: Arc::clone(&held), all: Arc::clone(decoded) };
-        let worker = std::thread::Builder::new()
-            .name("gif".into())
-            .spawn(move || play(bytes, &out, &halt, &hold, &counted))
-            .ok()
-            .map(|handle| handle.thread().clone());
-        Self { pixels, size, held, stop, paused, worker }
+        let image = decoder.load_with_limits(bytes, limits);
+        let control = AnimationControl::new();
+        if paused {
+            control.pause();
+        }
+        let pixels = image.controlled(&control);
+        Self { image, control, pixels, size, paused }
     }
 
     /// Holds or resumes the animation.
-    fn set_paused(&self, paused: bool) {
-        if self.paused.swap(paused, Ordering::Relaxed) && !paused {
-            self.wake();
+    fn set_paused(&mut self, paused: bool) {
+        if std::mem::replace(&mut self.paused, paused) == paused {
+            return;
+        }
+        if paused {
+            self.control.pause();
+        } else {
+            self.control.play();
         }
     }
 
-    fn wake(&self) {
-        if let Some(worker) = &self.worker {
-            worker.unpark();
-        }
+    /// The bytes of decoded frames Rune holds for it.
+    fn held(&self) -> usize {
+        self.image.decoded_bytes()
     }
 
     pub fn pixels(&self) -> &Pixels {
@@ -114,144 +107,17 @@ fn header_size(bytes: &[u8]) -> Option<(u32, u32)> {
     Some((side(6)?, side(8)?)).filter(|(w, h)| *w > 0 && *h > 0)
 }
 
-/// The decoded bytes a worker holds, counted for its player and for all of them; given back
-/// when the worker ends and its frames go.
-struct Held {
-    own: Arc<AtomicUsize>,
-    all: Arc<AtomicUsize>,
-}
-
-impl Held {
-    fn add(&self, bytes: usize) {
-        self.own.fetch_add(bytes, Ordering::Relaxed);
-        self.all.fetch_add(bytes, Ordering::Relaxed);
-    }
-
-    fn give_back(&self, bytes: usize) {
-        self.own.fetch_sub(bytes, Ordering::Relaxed);
-        self.all.fetch_sub(bytes, Ordering::Relaxed);
-    }
-}
-
-/// A decoded frame: width, height, RGBA pixels, and how long it shows.
-type Frame = (u32, u32, Vec<u8>, Duration);
-
-/// Keeps every other frame, each shown as long as the pair it stands for; the bytes let go.
-fn thin(frames: &mut Vec<Frame>) -> usize {
-    let mut freed = 0;
-    let mut kept: Vec<Frame> = Vec::with_capacity(frames.len().div_ceil(2));
-    for (index, frame) in frames.drain(..).enumerate() {
-        match kept.last_mut() {
-            Some(last) if index % 2 == 1 => {
-                last.3 += frame.3;
-                freed += frame.2.len();
-            }
-            _ => kept.push(frame),
-        }
-    }
-    *frames = kept;
-    freed
-}
-
-impl Drop for Held {
-    fn drop(&mut self) {
-        self.all.fetch_sub(self.own.swap(0, Ordering::Relaxed), Ordering::Relaxed);
-    }
-}
-
-/// Decodes the frames, lets go of the file, then loops them at their own delays until stopped,
-/// holding the frame shown while paused.
-fn play(bytes: Arc<[u8]>, out: &Pixels, stop: &AtomicBool, paused: &AtomicBool, held: &Held) {
-    let Ok(decoder) = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(&bytes[..])) else { return };
-    let mut frames: Vec<Frame> = Vec::new();
-    let mut total = 0usize;
-    // One frame in `stride` is kept: more once the frames outgrow the budget.
-    let mut stride = 1usize;
-    for (index, frame) in decoder.into_frames().enumerate() {
-        let Ok(frame) = frame else { break };
-        // Stopped: let go now, rather than decode frames that are only left out.
-        if stop.load(Ordering::Relaxed) {
-            return;
-        }
-        let (numerator, denominator) = frame.delay().numer_denom_ms();
-        let delay = Duration::from_millis(u64::from(numerator / denominator.max(1)).max(20));
-        if index % stride != 0 {
-            // Left out to fit: the frame kept before it shows for its time too.
-            if let Some(last) = frames.last_mut() {
-                last.3 += delay;
-            }
-            continue;
-        }
-        let image = frame.into_buffer();
-        total += image.as_raw().len();
-        held.add(image.as_raw().len());
-        let first = frames.is_empty();
-        frames.push((image.width(), image.height(), image.into_raw(), delay));
-        if first {
-            let (w, h, rgba, _) = &frames[0];
-            out.set(*w, *h, rgba.clone());
-            // Held from the start (a still picker preview, a GIF off screen): only its first
-            // frame is decoded until it plays, so a grid of still GIFs holds one frame each.
-            while paused.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed) {
-                std::thread::park_timeout(Duration::from_secs(5));
-            }
-        }
-        if stop.load(Ordering::Relaxed) {
-            frames.truncate(1);
-            break;
-        }
-        while total > MAX_FRAME_BYTES && frames.len() > 1 {
-            let freed = thin(&mut frames);
-            total -= freed;
-            held.give_back(freed);
-            stride *= 2;
-        }
-        // One frame alone is too big to animate: it shows still.
-        if total > MAX_FRAME_BYTES {
-            break;
-        }
-    }
-    drop(bytes);
-    if frames.len() < 2 {
-        return;
-    }
-    for (w, h, rgba, delay) in frames.iter().cycle() {
-        // Off screen or in a window in the background: hold until woken. The timeout only
-        // guards against a missed wake.
-        while paused.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed) {
-            std::thread::park_timeout(Duration::from_secs(5));
-        }
-        if stop.load(Ordering::Relaxed) {
-            return;
-        }
-        out.set(*w, *h, rgba.clone());
-        wait_frame(*delay, stop, paused);
-    }
-}
-
-/// Waits out a frame's delay (a GIF may ask for minutes), returning early once stopped or
-/// paused: `Player` unparks the worker for both, so a dropped player lets go of its frames at
-/// once rather than when the delay ends.
-fn wait_frame(delay: Duration, stop: &AtomicBool, paused: &AtomicBool) {
-    let deadline = Instant::now() + delay;
-    while !stop.load(Ordering::Relaxed) && !paused.load(Ordering::Relaxed) {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return;
-        }
-        std::thread::park_timeout(left);
-    }
-}
-
-#[derive(Debug)]
 pub struct GifCache {
+    /// Decodes and plays the GIFs. Its pixels wake the windows drawing them, so it needs no
+    /// waker of its own.
+    decoder: ImageCache,
+    /// How Rune decodes them: past a GIF's budget its frames stream.
+    limits: ImageLimits,
     /// GIFs kept playing; the oldest stop beyond this.
     max_players: usize,
     entries: HashMap<String, Entry>,
     /// The GIFs playing, those shown longest ago first.
     playing: VecDeque<String>,
-    /// Bytes of decoded frames all players hold.
-    decoded: Arc<AtomicUsize>,
     retries: Retries<String>,
     /// The GIFs on screen, as last shown.
     on_screen: std::collections::HashSet<String>,
@@ -259,8 +125,6 @@ pub struct GifCache {
     still: std::collections::HashSet<String>,
     /// The GIF under the pointer.
     hovered: Option<String>,
-    /// Whether the window is focused, as last shown.
-    focused: bool,
     /// Downloaded GIF files, the one started longest ago first: what a GIF shown again plays
     /// from, without a download.
     files: VecDeque<(String, Arc<[u8]>)>,
@@ -269,6 +133,12 @@ pub struct GifCache {
     /// How many bytes of files it may keep: none for the GIF picker's previews, which GIPHY's
     /// terms let an app show but not keep.
     file_budget: usize,
+}
+
+impl std::fmt::Debug for GifCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GifCache").field("entries", &self.entries.len()).field("files", &self.file_bytes).finish()
+    }
 }
 
 impl Default for GifCache {
@@ -281,24 +151,27 @@ impl GifCache {
     /// A cache keeping at most `max_players` GIFs (the GIF picker's has its own).
     pub fn with_players(max_players: usize) -> Self {
         Self {
+            decoder: ImageCache::new(Arc::new(|| {})),
+            limits: ImageLimits::new().with_stream_animations_over(MAX_FRAME_BYTES),
             max_players,
             entries: HashMap::new(),
             playing: VecDeque::new(),
-            decoded: Arc::default(),
             retries: Retries::default(),
             on_screen: std::collections::HashSet::new(),
             still: std::collections::HashSet::new(),
             hovered: None,
-            focused: false,
             files: VecDeque::new(),
             file_bytes: 0,
             file_budget: MAX_FILE_BYTES,
         }
     }
 
-    /// A cache keeping no files once its players go: the GIF picker's.
-    pub fn keeping_no_files(mut self) -> Self {
+    /// A cache keeping no files once its players go, whose GIFs all stream, so a still one
+    /// holds only its first frame decoded: the GIF picker's, a grid of previews that GIPHY's
+    /// terms let an app show but not keep.
+    pub fn for_previews(mut self) -> Self {
         self.file_budget = 0;
+        self.limits = ImageLimits::new().with_stream_animations_over(0);
         self
     }
 
@@ -426,7 +299,8 @@ impl GifCache {
         }
         self.keep_file(&url, &bytes);
         let paused = !self.plays(&url);
-        self.entries.insert(url.clone(), Entry::Playing(Player::start(bytes, &self.decoded, paused)));
+        let player = Player::start(&self.decoder, bytes, self.limits, paused);
+        self.entries.insert(url.clone(), Entry::Playing(player));
         self.playing.push_back(url);
         // Making room: the oldest off screen is forgotten, and fetched again if it comes back;
         // only when every one shows does the oldest stop, holding its place.
@@ -454,16 +328,15 @@ impl GifCache {
         self.retries.retain(|url| shown.contains(url));
     }
 
-    /// Takes the GIFs on screen (`shown`): they play while the window is focused (a still one
-    /// only under the pointer), and every other holds its frame. Past [`MAX_TOTAL_BYTES`] of frames, those off screen
-    /// are forgotten, the one shown longest ago first, and fetched again if they come back.
-    pub fn show(&mut self, shown: std::collections::HashSet<String>, focused: bool) {
+    /// Takes the GIFs on screen (`shown`): they play (a still one only under the pointer), and
+    /// every other holds its frame. Past [`MAX_TOTAL_BYTES`] of frames, those off screen are
+    /// forgotten, the one shown longest ago first, and fetched again if they come back.
+    pub fn show(&mut self, shown: std::collections::HashSet<String>) {
         // Those on screen move behind the rest, keeping their order.
         let (on_screen, off_screen): (VecDeque<String>, VecDeque<String>) =
             self.playing.drain(..).partition(|url| shown.contains(url));
         self.playing = off_screen;
         self.playing.extend(on_screen);
-        self.focused = focused;
         self.on_screen = shown;
         self.hold_all_but_hovered();
         self.trim(MAX_TOTAL_BYTES);
@@ -486,17 +359,17 @@ impl GifCache {
         self.hovered.as_deref()
     }
 
-    /// Whether `url` plays now: on screen in a focused window, and if still, under the pointer.
+    /// Whether `url` plays now: on screen, and if still, under the pointer. The window holds
+    /// them all while it isn't focused.
     fn plays(&self, url: &str) -> bool {
-        self.focused
-            && self.on_screen.contains(url)
-            && (!self.still.contains(url) || self.hovered.as_deref() == Some(url))
+        plays(&self.on_screen, &self.still, self.hovered.as_deref(), url)
     }
 
-    fn hold_all_but_hovered(&self) {
-        for (url, entry) in &self.entries {
+    fn hold_all_but_hovered(&mut self) {
+        let (on_screen, still, hovered) = (&self.on_screen, &self.still, self.hovered.as_deref());
+        for (url, entry) in &mut self.entries {
             if let Entry::Playing(player) = entry {
-                player.set_paused(!self.plays(url));
+                player.set_paused(!plays(on_screen, still, hovered, url));
             }
         }
     }
@@ -504,14 +377,27 @@ impl GifCache {
     /// Forgets GIFs off screen, the one shown longest ago first, until their frames come to
     /// `budget` or only those on screen are left.
     fn trim(&mut self, budget: usize) {
-        let mut total = self.decoded.load(Ordering::Relaxed);
+        let mut total: usize = self.players().map(Player::held).sum();
         while total > budget {
             let Some(index) = self.playing.iter().position(|url| !self.on_screen.contains(url)) else { return };
             let Some(gone) = self.playing.remove(index) else { return };
             if let Some(Entry::Playing(player)) = self.entries.remove(&gone) {
-                // Its worker gives the bytes back as it ends.
-                total = total.saturating_sub(player.held.load(Ordering::Relaxed));
+                total = total.saturating_sub(player.held());
             }
+        }
+    }
+
+    fn players(&self) -> impl Iterator<Item = &Player> {
+        self.entries.values().filter_map(|entry| match entry {
+            Entry::Playing(player) => Some(player),
+            _ => None,
+        })
+    }
+
+    /// Blocks until Rune has decoded every player: for headless scenes, which draw once.
+    pub fn wait(&self) {
+        for player in self.players() {
+            let _ = player.image.wait();
         }
     }
 
@@ -533,23 +419,25 @@ impl GifCache {
     }
 }
 
+/// Whether `url` plays: on screen, and if `still`, under the pointer.
+fn plays(
+    on_screen: &std::collections::HashSet<String>,
+    still: &std::collections::HashSet<String>,
+    hovered: Option<&str>,
+    url: &str,
+) -> bool {
+    on_screen.contains(url) && (!still.contains(url) || hovered == Some(url))
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
+    use std::time::Duration;
 
     use super::*;
 
     fn shown(urls: &[String]) -> HashSet<String> {
         urls.iter().cloned().collect()
-    }
-
-    #[test]
-    fn thinning_frames_should_keep_every_other_one_for_the_time_of_both() {
-        let frame = |ms| (1, 1, vec![0; 4], Duration::from_millis(ms));
-        let mut frames = vec![frame(10), frame(20), frame(30), frame(40), frame(50)];
-        assert_eq!(thin(&mut frames), 8);
-        let delays: Vec<u128> = frames.iter().map(|frame| frame.3.as_millis()).collect();
-        assert_eq!(delays, [30, 70, 50]);
     }
 
     #[test]
@@ -566,7 +454,7 @@ mod tests {
     fn a_gif_off_screen_should_be_the_one_to_make_room() {
         let mut gifs = GifCache::default();
         let urls: Vec<String> = (0..=MAX_PLAYERS).map(|i| format!("https://x/{i}.gif")).collect();
-        gifs.show(urls[1..].iter().cloned().collect(), true);
+        gifs.show(urls[1..].iter().cloned().collect());
         for url in &urls {
             gifs.loading(url);
             gifs.loaded(url.clone(), Arc::from(&b"GIF89a"[..]));
@@ -578,7 +466,7 @@ mod tests {
     fn a_gif_stopped_to_make_room_should_not_be_fetched_again_while_shown() {
         let mut gifs = GifCache::default();
         let urls: Vec<String> = (0..=MAX_PLAYERS).map(|i| format!("https://x/{i}.gif")).collect();
-        gifs.show(urls.iter().cloned().collect(), true);
+        gifs.show(urls.iter().cloned().collect());
         for url in &urls {
             gifs.loading(url);
             gifs.loaded(url.clone(), Arc::from(&b"GIF89a"[..]));
@@ -608,25 +496,25 @@ mod tests {
     #[test]
     fn a_gif_shown_again_should_play_from_its_kept_file() {
         let mut gifs = GifCache::default();
-        gifs.show(shown(&["a".into()]), true);
+        gifs.show(shown(&["a".into()]));
         gifs.loading("a");
         gifs.loaded("a".into(), Arc::from(&b"GIF89a"[..]));
         gifs.keep_only(&HashSet::new());
-        gifs.show(shown(&["a".into()]), true);
+        gifs.show(shown(&["a".into()]));
         assert!(gifs.reuse("a") && !paused(&gifs, "a"));
     }
 
     #[test]
     fn a_gif_stopped_to_make_room_should_play_again_once_there_is_room() {
         let mut gifs = GifCache::with_players(1);
-        gifs.show(shown(&["a".into(), "b".into()]), true);
+        gifs.show(shown(&["a".into(), "b".into()]));
         for url in ["a", "b"] {
             gifs.loading(url);
             gifs.loaded(url.into(), Arc::from(&b"GIF89a"[..]));
         }
         assert!(gifs.player("a").is_none(), "a was stopped to make room for b");
         gifs.keep_only(&shown(&["a".into()]));
-        gifs.show(shown(&["a".into()]), true);
+        gifs.show(shown(&["a".into()]));
         gifs.resume_stopped();
         assert!(gifs.player("a").is_some());
     }
@@ -634,12 +522,12 @@ mod tests {
     #[test]
     fn a_gif_stopped_to_make_room_should_take_the_place_of_one_off_screen() {
         let mut gifs = GifCache::with_players(1);
-        gifs.show(shown(&["a".into(), "b".into()]), true);
+        gifs.show(shown(&["a".into(), "b".into()]));
         for url in ["a", "b"] {
             gifs.loading(url);
             gifs.loaded(url.into(), Arc::from(&b"GIF89a"[..]));
         }
-        gifs.show(shown(&["a".into()]), true);
+        gifs.show(shown(&["a".into()]));
         gifs.resume_stopped();
         assert!(gifs.player("a").is_some() && gifs.player("b").is_none());
     }
@@ -647,7 +535,7 @@ mod tests {
     #[test]
     fn stopped_gifs_should_resume_only_as_many_as_there_is_room_for() {
         let mut gifs = GifCache::with_players(1);
-        gifs.show(shown(&["a".into(), "b".into(), "c".into()]), true);
+        gifs.show(shown(&["a".into(), "b".into(), "c".into()]));
         for url in ["a", "b", "c"] {
             gifs.loading(url);
             gifs.loaded(url.into(), Arc::from(&b"GIF89a"[..]));
@@ -655,21 +543,21 @@ mod tests {
         // a and b were stopped for c; c goes, freeing one player for the two of them.
         gifs.files.clear();
         gifs.keep_only(&shown(&["a".into(), "b".into()]));
-        gifs.show(shown(&["a".into(), "b".into()]), true);
+        gifs.show(shown(&["a".into(), "b".into()]));
         assert_eq!(gifs.resume_stopped(), ["a"]);
     }
 
     #[test]
     fn a_download_on_its_way_should_hold_the_player_it_resumes_into() {
         let mut gifs = GifCache::with_players(1);
-        gifs.show(shown(&["a".into(), "b".into(), "c".into()]), true);
+        gifs.show(shown(&["a".into(), "b".into(), "c".into()]));
         for url in ["a", "b", "c"] {
             gifs.loading(url);
             gifs.loaded(url.into(), Arc::from(&b"GIF89a"[..]));
         }
         gifs.files.retain(|(url, _)| url == "b");
         gifs.keep_only(&shown(&["a".into(), "b".into()]));
-        gifs.show(shown(&["a".into(), "b".into()]), true);
+        gifs.show(shown(&["a".into(), "b".into()]));
         let fetch = gifs.resume_stopped();
         assert_eq!(fetch, ["a"]);
         gifs.fetching("a", matrix_core::RequestId(1));
@@ -679,14 +567,14 @@ mod tests {
     #[test]
     fn a_download_on_its_way_should_hold_the_off_screen_player_it_takes() {
         let mut gifs = GifCache::with_players(2);
-        gifs.show(shown(&["a".into(), "b".into(), "c".into(), "d".into()]), true);
+        gifs.show(shown(&["a".into(), "b".into(), "c".into(), "d".into()]));
         for url in ["a", "b", "c", "d"] {
             gifs.loading(url);
             gifs.loaded(url.into(), Arc::from(&b"GIF89a"[..]));
         }
         // a and b were stopped for c and d; c scrolls off screen, d stays.
         gifs.files.retain(|(url, _)| url == "b");
-        gifs.show(shown(&["a".into(), "b".into(), "d".into()]), true);
+        gifs.show(shown(&["a".into(), "b".into(), "d".into()]));
         assert_eq!(gifs.resume_stopped(), ["a"]);
         gifs.fetching("a", matrix_core::RequestId(1));
         assert!(gifs.resume_stopped().is_empty() && gifs.player("b").is_none(), "c's player is a's");
@@ -697,13 +585,13 @@ mod tests {
     #[test]
     fn a_failed_download_should_give_its_player_to_a_stopped_gif() {
         let mut gifs = GifCache::with_players(1);
-        gifs.show(shown(&["a".into(), "b".into()]), true);
+        gifs.show(shown(&["a".into(), "b".into()]));
         for url in ["a", "b"] {
             gifs.loading(url);
             gifs.loaded(url.into(), Arc::from(&b"GIF89a"[..]));
         }
         // b scrolls away and c comes, its download taking b's player.
-        gifs.show(shown(&["a".into(), "c".into()]), true);
+        gifs.show(shown(&["a".into(), "c".into()]));
         gifs.fetching("c", matrix_core::RequestId(1));
         assert!(gifs.resume_stopped().is_empty());
         gifs.fetch_failed("c", matrix_core::RequestId(1), Instant::now());
@@ -714,7 +602,7 @@ mod tests {
     #[test]
     fn gifs_on_screen_should_not_trade_places_to_resume() {
         let mut gifs = GifCache::with_players(1);
-        gifs.show(shown(&["a".into(), "b".into()]), true);
+        gifs.show(shown(&["a".into(), "b".into()]));
         for url in ["a", "b"] {
             gifs.loading(url);
             gifs.loaded(url.into(), Arc::from(&b"GIF89a"[..]));
@@ -726,22 +614,22 @@ mod tests {
     #[test]
     fn a_gif_stopped_to_make_room_without_its_file_should_be_fetched_again() {
         let mut gifs = GifCache::with_players(1);
-        gifs.show(shown(&["a".into(), "b".into()]), true);
+        gifs.show(shown(&["a".into(), "b".into()]));
         for url in ["a", "b"] {
             gifs.loading(url);
             gifs.loaded(url.into(), Arc::from(&b"GIF89a"[..]));
         }
         gifs.files.retain(|(url, _)| url != "a");
         gifs.keep_only(&shown(&["a".into()]));
-        gifs.show(shown(&["a".into()]), true);
+        gifs.show(shown(&["a".into()]));
         assert_eq!(gifs.resume_stopped(), ["a"]);
         assert!(gifs.wants("a", Instant::now()));
     }
 
     #[test]
     fn a_cache_keeping_no_files_should_download_a_gif_shown_again() {
-        let mut gifs = GifCache::with_players(4).keeping_no_files();
-        gifs.show(shown(&["a".into()]), true);
+        let mut gifs = GifCache::with_players(4).for_previews();
+        gifs.show(shown(&["a".into()]));
         gifs.loading("a");
         gifs.loaded("a".into(), Arc::from(&b"GIF89a"[..]));
         gifs.keep_only(&HashSet::new());
@@ -771,7 +659,7 @@ mod tests {
     #[test]
     fn a_failed_gif_on_screen_should_be_tried_again_at_once_once_asked() {
         let (mut gifs, now) = (GifCache::default(), Instant::now());
-        gifs.show(shown(&["a".into()]), true);
+        gifs.show(shown(&["a".into()]));
         gifs.loading("a");
         gifs.failed("a", now);
         gifs.try_shown_again();
@@ -839,29 +727,59 @@ mod tests {
         assert!(gifs.has_failed("https://x/a.gif") && !gifs.wants("https://x/a.gif", Instant::now()));
     }
 
-    /// A player holding `bytes` of frames, with no worker.
-    fn holding(gifs: &mut GifCache, url: &str, bytes: usize) {
-        let player = Player {
-            pixels: Pixels::new(),
-            size: None,
-            held: Arc::new(AtomicUsize::new(bytes)),
-            stop: Arc::default(),
-            paused: Arc::default(),
-            worker: None,
-        };
-        gifs.decoded.fetch_add(bytes, Ordering::Relaxed);
+    /// A player of a still `side`-pixel square, decoded: Rune holds its mip chain.
+    fn holding(gifs: &mut GifCache, url: &str, side: u32) {
+        let image = gifs.decoder.rgba(side, side, vec![255; (side * side * 4) as usize]);
+        image.wait().expect("a square decodes");
+        let control = AnimationControl::new();
+        let pixels = image.controlled(&control);
+        let player = Player { image, control, pixels, size: None, paused: false };
         gifs.entries.insert(url.to_owned(), Entry::Playing(player));
         gifs.playing.push_back(url.to_owned());
     }
 
     fn paused(gifs: &GifCache, url: &str) -> bool {
-        gifs.player(url).is_some_and(|player| player.paused.load(Ordering::Relaxed))
+        gifs.player(url).is_some_and(|player| player.paused && !player.control.is_playing())
+    }
+
+    /// A GIF of `frames` `side`-pixel squares, each a shade of red.
+    fn gif(side: u32, frames: u8) -> Arc<[u8]> {
+        let frame =
+            |shade| image::Frame::new(image::RgbaImage::from_pixel(side, side, image::Rgba([shade, 0, 0, 255])));
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new_with_speed(&mut bytes, 30);
+            encoder.encode_frames((0..frames).map(|index| frame(index.wrapping_mul(10)))).expect("a GIF");
+        }
+        Arc::from(bytes)
+    }
+
+    /// Plays `bytes` as `url` in `gifs`, on screen, and waits for Rune to decode it.
+    fn decoded<'a>(gifs: &'a mut GifCache, url: &str, bytes: Arc<[u8]>) -> &'a Player {
+        gifs.show(shown(&[url.into()]));
+        gifs.loading(url);
+        gifs.loaded(url.into(), bytes);
+        let player = gifs.player(url).expect("a player");
+        player.image.wait().expect("the GIF decodes");
+        player
+    }
+
+    /// The bytes Rune holds for a still `side`-pixel square: every mip level down to one pixel.
+    fn mips(side: usize) -> usize {
+        let (mut side, mut total) = (side, 0);
+        loop {
+            total += side * side * 4;
+            if side == 1 {
+                return total;
+            }
+            side /= 2;
+        }
     }
 
     #[test]
     fn a_gif_in_a_message_should_play_while_on_screen() {
         let mut gifs = GifCache::default();
-        gifs.show(shown(&["a".into()]), true);
+        gifs.show(shown(&["a".into()]));
         gifs.loading("a");
         gifs.loaded("a".into(), Arc::from(&b"GIF89a"[..]));
         assert!(!paused(&gifs, "a"));
@@ -871,7 +789,7 @@ mod tests {
     fn a_still_gif_should_hold_its_frame_until_the_pointer_is_over_it() {
         let mut gifs = GifCache::default();
         gifs.keep_still(shown(&["a".into()]));
-        gifs.show(shown(&["a".into()]), true);
+        gifs.show(shown(&["a".into()]));
         gifs.loading("a");
         gifs.loaded("a".into(), Arc::from(&b"GIF89a"[..]));
         assert!(paused(&gifs, "a"));
@@ -882,25 +800,14 @@ mod tests {
     }
 
     #[test]
-    fn a_hovered_gif_should_hold_while_the_window_is_not_focused() {
-        let mut gifs = GifCache::default();
-        gifs.keep_still(shown(&["a".into()]));
-        gifs.loading("a");
-        gifs.loaded("a".into(), Arc::from(&b"GIF89a"[..]));
-        gifs.hover(Some("a".into()));
-        gifs.show(shown(&["a".into()]), false);
-        assert!(paused(&gifs, "a"));
-    }
-
-    #[test]
     fn past_the_budget_the_gif_shown_longest_ago_off_screen_should_go() {
         let mut gifs = GifCache::default();
         for url in ["a", "b", "c"] {
-            holding(&mut gifs, url, 10);
+            holding(&mut gifs, url, 4);
         }
-        gifs.show(shown(&["a".into()]), true);
-        gifs.show(shown(&["c".into()]), true);
-        gifs.trim(25);
+        gifs.show(shown(&["a".into()]));
+        gifs.show(shown(&["c".into()]));
+        gifs.trim(mips(4) * 5 / 2);
         let kept = ["a", "b", "c"].map(|url| gifs.player(url).is_some());
         assert_eq!((kept, gifs.wants("b", Instant::now())), ([true, false, true], true));
     }
@@ -908,99 +815,37 @@ mod tests {
     #[test]
     fn gifs_on_screen_should_keep_their_frames_past_the_budget() {
         let mut gifs = GifCache::default();
-        holding(&mut gifs, "a", 10);
-        holding(&mut gifs, "b", 10);
-        gifs.show(shown(&["a".into(), "b".into()]), false);
+        holding(&mut gifs, "a", 4);
+        holding(&mut gifs, "b", 4);
+        gifs.show(shown(&["a".into(), "b".into()]));
         gifs.trim(0);
         assert!(gifs.player("a").is_some() && gifs.player("b").is_some());
     }
 
     #[test]
-    fn a_stopped_gif_should_give_back_its_decoded_frames() {
-        let frame = || image::Frame::new(image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255])));
-        let mut bytes = Vec::new();
-        {
-            let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
-            encoder.encode_frames([frame(), frame()]).unwrap();
-        }
-        let decoded = Arc::new(AtomicUsize::new(0));
-        let player = Player::start(Arc::from(bytes), &decoded, false);
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while decoded.load(Ordering::Relaxed) < 2 * 8 * 8 * 4 && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        let playing = decoded.load(Ordering::Relaxed);
-        drop(player);
-        while decoded.load(Ordering::Relaxed) > 0 && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        assert_eq!((playing, decoded.load(Ordering::Relaxed)), (2 * 8 * 8 * 4, 0));
+    fn a_gif_should_count_the_frames_rune_holds() {
+        let mut gifs = GifCache::default();
+        let player = decoded(&mut gifs, "a", gif(8, 2));
+        assert_eq!((player.image.is_animated(), player.held()), (true, 2 * mips(8)));
     }
 
     #[test]
-    fn a_held_player_should_decode_only_its_first_frame_until_it_plays() {
-        let frame = || image::Frame::new(image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255])));
-        let mut bytes = Vec::new();
-        {
-            let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
-            encoder.encode_frames([frame(), frame(), frame()]).unwrap();
-        }
-        let decoded = Arc::new(AtomicUsize::new(0));
-        let player = Player::start(Arc::from(bytes), &decoded, true);
-        let one = 8 * 8 * 4;
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while decoded.load(Ordering::Relaxed) < one && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        std::thread::sleep(Duration::from_millis(50));
-        let held = decoded.load(Ordering::Relaxed);
-        player.set_paused(false);
-        while decoded.load(Ordering::Relaxed) < 3 * one && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        assert_eq!((held, decoded.load(Ordering::Relaxed)), (one, 3 * one));
+    fn a_still_preview_should_hold_only_its_first_frame_and_its_file() {
+        let mut gifs = GifCache::with_players(4).for_previews();
+        gifs.keep_still(shown(&["a".into()]));
+        let bytes = gif(8, 3);
+        let file = bytes.len();
+        let player = decoded(&mut gifs, "a", bytes);
+        assert_eq!((player.image.is_animated(), player.held()), (true, mips(8) + file));
     }
 
     #[test]
-    fn a_gif_over_its_budget_should_keep_animating_with_fewer_frames() {
-        // 17 frames of 4 MiB: 68 MiB decoded, over the 48 MiB a GIF may hold.
-        let side = 1024;
-        let frame =
-            |shade| image::Frame::new(image::RgbaImage::from_pixel(side, side, image::Rgba([shade, 0, 0, 255])));
-        let mut bytes = Vec::new();
-        {
-            let mut encoder = image::codecs::gif::GifEncoder::new_with_speed(&mut bytes, 30);
-            encoder.encode_frames((0..17u8).map(|index| frame(index * 10))).unwrap();
-        }
-        let decoded = Arc::new(AtomicUsize::new(0));
-        let _player = Player::start(Arc::from(bytes), &decoded, false);
-        // Decoding is done once the count holds still.
-        let deadline = Instant::now() + Duration::from_secs(60);
-        let (mut last, mut since) = (usize::MAX, Instant::now());
-        while Instant::now() < deadline {
-            let now = decoded.load(Ordering::Relaxed);
-            if now != last {
-                (last, since) = (now, Instant::now());
-            } else if since.elapsed() > Duration::from_secs(1) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        // Thinned to every other frame once the thirteenth crossed the budget: 0, 2, …, 16.
-        let one = (side * side * 4) as usize;
-        assert_eq!(last, 9 * one);
-    }
-
-    #[test]
-    fn stopping_a_player_should_end_a_long_frame_delay_at_once() {
-        let (stop, paused) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-        let (halt, hold) = (Arc::clone(&stop), Arc::clone(&paused));
-        let worker = std::thread::spawn(move || wait_frame(Duration::from_secs(600), &halt, &hold));
-        std::thread::sleep(Duration::from_millis(20));
-        stop.store(true, Ordering::Relaxed);
-        worker.thread().unpark();
-        let started = Instant::now();
-        worker.join().unwrap();
-        assert!(started.elapsed() < Duration::from_secs(2));
+    fn a_gif_over_its_budget_should_keep_animating_streamed() {
+        // 10 frames of 1024² with their mips: about 53 MiB, over the 48 MiB a GIF may hold.
+        let mut gifs = GifCache::default();
+        let bytes = gif(1024, 10);
+        let player = decoded(&mut gifs, "a", bytes);
+        assert!(player.image.is_animated(), "it still plays");
+        assert!(player.held() < 4 * mips(1024), "it holds a few frames, not all ten: {}", player.held());
     }
 }

@@ -40,7 +40,7 @@ import type {
   Widgets,
 } from '@better-matrix/matrix-native/types';
 
-import type { CallView } from './callView';
+import type { Aspects, CallView } from './callView';
 
 import type { ComposerState } from './composer';
 import type { Settings } from './settings';
@@ -187,6 +187,8 @@ export interface CallState {
   mediaError: string | null;
   /** How the user sees the call under way: layout, pages, self-view, chat (`state/callView`). */
   view: CallView;
+  /** The shape of each video of the call under way, as its frames came (`VideoSize`). */
+  aspects: Aspects;
 }
 
 export interface State {

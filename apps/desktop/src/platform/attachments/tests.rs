@@ -1,24 +1,37 @@
 use super::*;
 
 #[test]
-fn an_image_copy_should_preserve_the_original_dimensions() {
+fn a_png_should_be_copied_as_it_is() {
     let png = include_bytes!("../../../../../packaging/icons/better-matrix-256.png");
-    assert_eq!(clipboard_image(png).unwrap().size(), (256, 256));
+    let offer = clipboard_offer(png).unwrap();
+    assert_eq!(offer.formats(), ["image/png"]);
+    assert_eq!(offer.resolve("image/png").as_deref(), Some(&png[..]));
+}
+
+fn jpeg() -> Vec<u8> {
+    let mut jpeg = Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(3, 2).write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
+    jpeg.into_inner()
 }
 
 #[test]
-fn a_jpeg_should_be_converted_to_a_clipboard_png() {
-    let original = image::DynamicImage::new_rgb8(3, 2);
-    let mut jpeg = Cursor::new(Vec::new());
-    original.write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
-    let copied = clipboard_image(jpeg.get_ref()).unwrap();
-    assert_eq!(copied.size(), (3, 2));
-    assert!(image::load_from_memory(copied.png()).is_ok());
+fn a_jpeg_should_be_offered_as_itself_before_its_png() {
+    let jpeg = jpeg();
+    let offer = clipboard_offer(&jpeg).unwrap();
+    assert_eq!(offer.formats(), ["image/jpeg", "image/png"]);
+    assert_eq!(offer.resolve("image/jpeg"), Some(jpeg));
+}
+
+#[test]
+fn a_jpegs_png_should_keep_its_dimensions() {
+    let png = clipboard_offer(&jpeg()).unwrap().resolve("image/png").unwrap();
+    let decoded = image::load_from_memory(&png).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (3, 2));
 }
 
 #[test]
 fn invalid_image_bytes_should_fail_to_copy() {
-    assert!(clipboard_image(b"not an image").is_err());
+    assert!(clipboard_offer(b"not an image").is_err());
 }
 
 #[test]

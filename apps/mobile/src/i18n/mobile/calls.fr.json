@@ -7,5 +7,9 @@
   "mobile.calls.route_iphone": "iPhone",
   "mobile.calls.route_phone": "Téléphone",
   "mobile.calls.route_speaker": "Haut-parleur",
-  "mobile.calls.route_headset": "Casque"
+  "mobile.calls.route_headset": "Casque",
+  "mobile.calls.title_two": "{{first}} et {{second}}",
+  "mobile.calls.title_three": "{{first}}, {{second}} et {{third}}",
+  "mobile.calls.title_many.one": "{{first}}, {{second}} et {{count}} autre",
+  "mobile.calls.title_many.other": "{{first}}, {{second}} et {{count}} autres"
 }

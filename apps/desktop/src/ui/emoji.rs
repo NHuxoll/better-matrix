@@ -1,5 +1,9 @@
 //! The emoji picker: a search over every emoji by name and shortcode, else quick reactions and
 //! every emoji by group, with a tab per group to jump to it. It reacts to a message or types into a composer, by what opened it.
+//!
+//! The arrow keys move through it as laid out (Rune's [`El::directional_focus`]): from the search
+//! down to the quick reactions, the tabs and the grid, and across the grid's cells, which are
+//! no Tab stops of their own. The group scrolled through keeps its title at the grid's top.
 
 use std::borrow::Cow;
 
@@ -134,6 +138,17 @@ fn unicode_row(i: usize, custom: usize) -> Option<&'static (String, Row)> {
     i.checked_sub(custom).and_then(|i| unicode_rows().get(i))
 }
 
+/// Where the titles are among `rows` and the groups' rows after them: each stays at the grid's
+/// top while its group scrolls under it.
+fn title_rows(rows: &[(String, Row)]) -> Vec<usize> {
+    rows.iter()
+        .chain(unicode_rows())
+        .enumerate()
+        .filter(|(_, (_, line))| matches!(line, Row::CustomTitle | Row::Title(_)))
+        .map(|(i, _)| i)
+        .collect()
+}
+
 /// What tells a custom emoji apart: its image and short code, as a pack may give one image
 /// several short codes.
 fn custom_id(image: &PackImage) -> String {
@@ -168,13 +183,7 @@ fn custom_rows(custom: Vec<PackImage>) -> Vec<(String, Row)> {
 /// reactions repeat some of the groups').
 fn emoji_button(emoji: &'static str, size: f32, place: &str, chosen_for: &EmojiFor, p: &Palette) -> El {
     let chosen_for = chosen_for.clone();
-    el().key(format!("emoji-{place}-{emoji}"))
-        .size(size, size)
-        .radius(6.0)
-        .center()
-        .hover(p.hover.alpha(p.hover.a * 3.0))
-        .role("button")
-        .cursor(rune::Cursor::Pointer)
+    cell(el().key(format!("emoji-{place}-{emoji}")).size(size, size), p)
         .label(emoji)
         .child(text(emoji).font(rune::TextStyle::new(size * 0.6, 400.0)))
         .on_press(move |s: &mut State| s.choose_emoji(chosen_for.clone(), emoji))
@@ -188,22 +197,30 @@ fn custom_button(s: &State, image: &PackImage, target: ComposerTarget, p: &Palet
         None => picture.radius(4.0).fill(p.hover),
     };
     let chosen = image.clone();
-    el().key(format!("emoji-custom-{}", custom_id(image)))
-        .size(CELL, CELL)
-        .radius(6.0)
-        .center()
-        .hover(p.hover.alpha(p.hover.a * 3.0))
-        .role("button")
-        .cursor(rune::Cursor::Pointer)
+    cell(el().key(format!("emoji-custom-{}", custom_id(image))).size(CELL, CELL), p)
         .label(format!(":{}:", image.shortcode))
         .help(format!(":{}:", image.shortcode))
         .child(picture)
         .on_press(move |s: &mut State| s.choose_custom_emoji(target, &chosen))
 }
 
-/// A section's title in the grid.
+/// An emoji's button in the picker. The arrows reach it; Tab passes it by, as there are
+/// thousands.
+fn cell(button: El, p: &Palette) -> El {
+    button
+        .radius(6.0)
+        .center()
+        .hover(p.hover.alpha(p.hover.a * 3.0))
+        .focus_fill(p.hover.alpha(p.hover.a * 3.0))
+        .role("button")
+        .cursor(rune::Cursor::Pointer)
+        .focusable(true)
+        .tab_index(-1)
+}
+
+/// A section's title in the grid. Filled, as the rows scroll under it while it sticks.
 fn title(label: &str, p: &Palette) -> El {
-    text(label).font(font::SECTION).color(p.text_muted).px(4.0).pt(8.0).pb(4.0)
+    text(label).font(font::SECTION).color(p.text_muted).w_full().px(4.0).pt(8.0).pb(4.0).fill(p.surface).sticky_top(0.0)
 }
 
 /// One row of the grid before a search.
@@ -230,13 +247,15 @@ fn group_tabs(p: &Palette) -> El {
                 .radius(6.0)
                 .center()
                 .hover(p.hover.alpha(p.hover.a * 3.0))
+                .focus_fill(p.hover.alpha(p.hover.a * 3.0))
                 .role("button")
                 .cursor(rune::Cursor::Pointer)
+                .focusable(true)
                 .label(group_title(section.group))
                 .help(group_title(section.group))
                 .child(text(section.tab).font(rune::TextStyle::new(16.0, 400.0)))
                 // At the grid's top, so the group's emoji show below its title.
-                .on_press_tx(move |_: &mut State, tx| tx.scroll_key_to(section.key(), 0.0)),
+                .on_press(move |_: &mut State, tx: &mut rune::Tx| tx.scroll_key_to(section.key(), 0.0)),
         )
     })
 }
@@ -255,7 +274,6 @@ pub fn picker(s: &State, chosen_for: &EmojiFor, anchor: String, p: &Palette) -> 
         .color(p.text)
         .grow(1.0)
         .on_edit(|s: &mut State| &mut s.emoji_search)
-        .on_input_key(State::popover_input_key)
         // Enter picks the first match.
         .on_submit(move |s: &mut State, _| {
             if let Some(emoji) = first {
@@ -277,6 +295,7 @@ pub fn picker(s: &State, chosen_for: &EmojiFor, anchor: String, p: &Palette) -> 
     let mut panel = popover_panel(p)
         .key("emoji-picker")
         .preserve_focus_on_press(true)
+        .directional_focus()
         .w(344.0)
         .child(row().w_full().px(8.0).pt(8.0).pb(4.0).child(search_bar));
     // A composer's picker leads with the room's custom emoji.
@@ -302,6 +321,7 @@ pub fn picker(s: &State, chosen_for: &EmojiFor, anchor: String, p: &Palette) -> 
         // rather than above the rows in view, which Rune would otherwise hold in place.
         let grid_key = if custom.is_empty() { "emoji-grid" } else { "emoji-grid-custom" };
         let custom = std::rc::Rc::new(custom_rows(custom));
+        let titles = title_rows(&custom);
         let version: Vec<String> = custom.iter().map(|(key, _)| key.clone()).collect();
         let keys = custom.clone();
         let (chosen_for, palette) = (chosen_for.clone(), *p);
@@ -325,7 +345,8 @@ pub fn picker(s: &State, chosen_for: &EmojiFor, anchor: String, p: &Palette) -> 
                         .map_or_else(el, |(_, line)| grid_row(s, line, &chosen_for, &palette))
                 },
             )
-            .virtual_rows_version(version);
+            .virtual_rows_version(version)
+            .virtual_sticky_headers(titles);
         // A fixed height: the rows' own would be an estimate.
         col().key(grid_key).w_full().h(300.0).child(grid)
     } else {
@@ -350,8 +371,8 @@ pub fn picker(s: &State, chosen_for: &EmojiFor, anchor: String, p: &Palette) -> 
     };
     let panel = panel.child(grid.scroll(ScrollSpec { stick_bottom: false }));
     match chosen_for {
-        EmojiFor::StatusMessage => col().child(panel).anchored(anchor, Side::Right, Align::End, 10.0),
-        _ => col().child(panel).anchored(anchor, Side::Top, Align::End, 6.0),
+        EmojiFor::StatusMessage => super::components::popover(panel, anchor, Side::Right, Align::End, 10.0),
+        _ => super::components::popover(panel, anchor, Side::Top, Align::End, 6.0),
     }
 }
 
@@ -422,5 +443,80 @@ mod tests {
     fn every_row_should_have_its_own_key() {
         let keys: std::collections::HashSet<_> = unicode_rows().iter().map(|(key, _)| key).collect();
         assert_eq!(keys.len(), unicode_rows().len());
+    }
+
+    #[test]
+    fn the_group_titles_should_stick_after_the_custom_emojis_rows() {
+        let custom = custom_rows(vec![image("blob")]);
+        let titles = title_rows(&custom);
+        assert_eq!(titles.first(), Some(&0), "the custom emoji's title");
+        assert_eq!(titles.get(1), Some(&custom.len()), "the first group's title, after them");
+        assert_eq!(titles.len(), sections().len() + 1);
+    }
+
+    fn picker_runtime() -> rune::Runtime<State> {
+        super::super::tests::runtime(|s| {
+            s.select_room(crate::demo::DEMO_THREAD.0);
+            s.toggle_popover(crate::state::Popover::Emoji(EmojiFor::Composer(ComposerTarget::Room)));
+        })
+    }
+
+    fn focused(rt: &rune::Runtime<State>) -> Option<String> {
+        rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key)
+    }
+
+    fn arrow(rt: &mut rune::Runtime<State>, key: rune::Key) {
+        rt.key(rune::KeyEvent { key, mods: rune::Mods::default() });
+        rt.frame(1.0 / 60.0);
+    }
+
+    #[test]
+    fn the_arrow_keys_should_move_across_and_down_the_emoji_grid() {
+        let smileys = &sections()[0].emoji;
+        let mut rt = picker_runtime();
+        let first = format!("emoji-set-{}", smileys[0]);
+        rt.update(move |_, tx| tx.focus(first, true));
+        rt.frame(1.0 / 60.0);
+        arrow(&mut rt, rune::Key::Right);
+        assert_eq!(focused(&rt), Some(format!("emoji-set-{}", smileys[1])));
+        arrow(&mut rt, rune::Key::Down);
+        assert_eq!(focused(&rt), Some(format!("emoji-set-{}", smileys[COLUMNS + 1])));
+    }
+
+    #[test]
+    fn the_arrow_keys_should_reach_the_grid_from_the_group_tabs() {
+        let mut rt = picker_runtime();
+        rt.update(|_, tx| tx.focus("emoji-tab-smileys", true));
+        rt.frame(1.0 / 60.0);
+        arrow(&mut rt, rune::Key::Down);
+        let focused = focused(&rt).unwrap_or_default();
+        assert!(focused.starts_with("emoji-set-"), "a cell of the grid: {focused}");
+    }
+
+    #[test]
+    fn the_title_of_the_group_scrolled_through_should_stay_at_the_grids_top() {
+        let smileys = &sections()[0].emoji;
+        let mut rt = picker_runtime();
+        let deep = format!("emoji-row-{}", smileys[COLUMNS * 4]);
+        rt.update(move |_, tx| tx.scroll_key_to(deep, 0.0));
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
+        let elements = rt.elements();
+        let rect = |key: &str| elements.iter().find(|e| e.key.as_deref() == Some(key)).map(|e| (e.rect, e.stuck));
+        let (grid, _) = rect("emoji-grid").expect("the grid");
+        let (title, stuck) = rect("emoji-group-smileys").expect("the group's title, held mounted");
+        assert!(stuck > 0.0, "it is held where scrolling left it");
+        assert!((title[1] - grid[1]).abs() < 1.0, "at the grid's top: {title:?} in {grid:?}");
+    }
+
+    #[test]
+    fn the_grids_cells_should_not_be_tab_stops() {
+        let mut rt = picker_runtime();
+        rt.update(|_, tx| tx.focus("emoji-tab-flags", true));
+        rt.frame(1.0 / 60.0);
+        arrow(&mut rt, rune::Key::Tab);
+        let focused = focused(&rt).unwrap_or_default();
+        assert!(!focused.starts_with("emoji-set-"), "Tab passed the grid by: {focused}");
     }
 }

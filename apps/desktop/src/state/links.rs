@@ -11,6 +11,7 @@ use matrix_core::{AccountId, Command, LinkTarget, Permalink, Person, RequestId, 
 
 use super::{Modal, Purpose, Scope, Screen, State};
 use crate::i18n::{t, tf};
+use crate::platform::launch;
 
 /// The link dialog: what the link names, the account it acts for, and where it stands.
 #[derive(Clone, Debug, PartialEq)]
@@ -79,7 +80,10 @@ impl State {
         if let LinkTarget::Room { room, event } = &permalink.target
             && let Some(joined) = self.joined_account(room, &account)
         {
-            self.modal = None;
+            // Only a dialog shown here goes: another window's (a poll half written) stays.
+            if self.modal_here().is_some() {
+                self.modal = None;
+            }
             self.open_linked(&joined, room, false);
             // A link to a message goes on to it, wherever it shows (the room, or a thread).
             if let Some(event) = event {
@@ -99,9 +103,16 @@ impl State {
         self.open_permalink(link);
     }
 
-    /// The app was launched again while it runs: opens the permalinks that launch handed on.
-    pub fn take_handed_links(&self) {
-        self.shell.take_handed_links();
+    /// The app was launched again while it runs (`App::on_open_args`): its window comes forward
+    /// and the permalinks Rune doesn't pass on by itself open ([`launch::links`]); the others
+    /// arrive through `App::on_open_url`.
+    pub fn launched_again(&mut self, args: &[std::ffi::OsString]) {
+        // In this turn: the tray settles at its end, and a lost one mustn't quit a closed window
+        // just before it comes back.
+        self.shell.bring_forward();
+        for link in launch::links(args) {
+            self.open_permalink(&link);
+        }
     }
 
     pub fn reopen_window(&self) -> bool {
@@ -154,8 +165,14 @@ impl State {
         };
         let (account, user_id) = (account.clone(), person.id.clone());
         self.modal = None;
-        self.select_account(&account);
-        self.dispatch(Command::OpenDirectChat { account: account.clone(), user_id }, Purpose::DirectChat(account));
+        // A room window keeps its room until the chat is there: switching it now would leave it
+        // with none, and close it.
+        let chosen = self.in_room_window();
+        if !chosen {
+            self.select_account(&account);
+        }
+        let purpose = Purpose::DirectChat { account: account.clone(), chosen };
+        self.dispatch(Command::OpenDirectChat { account, user_id }, purpose);
     }
 
     /// Asks for what the dialog shows: the room's preview, or the person's profile (through the
@@ -185,7 +202,16 @@ impl State {
     /// Opens a linked room, or a linked space as the account's scope: known as one, or
     /// `space` by its preview while the room list doesn't say yet.
     fn open_linked(&mut self, account: &AccountId, room_id: &str, space: bool) {
-        if space || self.accounts.get(account).is_some_and(|data| data.space(room_id).is_some()) {
+        let space = space || self.accounts.get(account).is_some_and(|data| data.space(room_id).is_some());
+        // A room window shows a room alone: a space opens in the main window, and so does a room
+        // its list doesn't have yet, which would empty the window (and close it).
+        let listed = self.accounts.get(account).is_some_and(|data| data.room(room_id).is_some());
+        if (space || !listed) && self.in_room_window() {
+            self.within(None, |s| s.open_linked(account, room_id, space));
+            self.focus_main_window();
+            return;
+        }
+        if space {
             self.select_account(account);
             self.select_scope(Scope::Space(room_id.to_owned()));
         } else {
@@ -223,10 +249,13 @@ impl State {
         };
         if let Some(account) = opens {
             self.modal = None;
-            self.open_linked(&account, &preview.room_id, preview.space);
-            if let Some(event) = event {
-                self.jump_to_message(&account, &preview.room_id, &event);
-            }
+            // Where the dialog showed: the answer comes in the main window's turn.
+            self.in_dialogs_window(|s| {
+                s.open_linked(&account, &preview.room_id, preview.space);
+                if let Some(event) = event {
+                    s.jump_to_message(&account, &preview.room_id, &event);
+                }
+            });
             return;
         }
         if let Some(Modal::Link(dialog)) = &mut self.modal {
@@ -262,10 +291,12 @@ impl State {
         let space = preview.as_ref().is_some_and(|preview| preview.space);
         let (account, event) = (dialog.account.clone(), linked_event(&dialog.link));
         self.modal = None;
-        self.open_linked(&account, room_id, space);
-        if let Some(event) = event {
-            self.jump_to_message(&account, room_id, &event);
-        }
+        self.in_dialogs_window(|s| {
+            s.open_linked(&account, room_id, space);
+            if let Some(event) = event {
+                s.jump_to_message(&account, room_id, &event);
+            }
+        });
     }
 
     /// A lookup or join of the dialog failed: a preview that couldn't load still offers to join;
@@ -468,6 +499,23 @@ mod tests {
         signed_in(&mut s, ADA, &["!lab:example.org"]);
         s.open_permalink("https://matrix.to/#/!lab:example.org/$event");
         assert_eq!((s.active_room_id(), s.modal.is_none()), (Some("!lab:example.org"), true));
+    }
+
+    #[test]
+    fn a_later_launch_with_an_opaque_matrix_link_should_open_its_room() {
+        let (mut s, _) = state();
+        signed_in(&mut s, ADA, &["!lab:example.org"]);
+        s.launched_again(&["matrix:roomid/lab:example.org".into()]);
+        assert_eq!(s.active_room_id(), Some("!lab:example.org"));
+    }
+
+    #[test]
+    fn a_later_launch_should_leave_matrix_to_links_to_rune() {
+        let (mut s, _) = state();
+        signed_in(&mut s, ADA, &["!lab:example.org", "!other:example.org"]);
+        s.open_permalink("https://matrix.to/#/!other:example.org");
+        s.launched_again(&["https://matrix.to/#/!lab:example.org".into()]);
+        assert_eq!(s.active_room_id(), Some("!other:example.org"));
     }
 
     #[test]

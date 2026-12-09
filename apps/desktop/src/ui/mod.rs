@@ -57,28 +57,55 @@ mod tests;
 use crate::i18n::t;
 use rune::{Color, Cx, El, col, el, row, text};
 
-use crate::state::{EmojiFor, Modal, Pane, Popover, Screen, SidePanel, State, WidgetPrompt};
+use crate::state::{EmojiFor, Modal, Pane, Popover, Screen, Shortcut, SidePanel, State, SystemLook, WidgetPrompt};
 use theme::{Palette, font};
 
 const UNVERIFIED_BAR: &str = "unverified-bar";
 
+/// What the system asks of the app's look, as the window reports it.
+fn system_look(cx: &Cx<State>) -> SystemLook {
+    // Where the system has no accent of its own, Rune reports macOS's default blue: the
+    // Default theme keeps its own then.
+    let fallback = rune::SystemAccent::DEFAULT.accent(cx.system_dark());
+    let accent = cx.accent();
+    let own = [accent.r - fallback.r, accent.g - fallback.g, accent.b - fallback.b].iter().any(|d| d.abs() > 0.01);
+    SystemLook {
+        accent: own.then_some(accent),
+        more_contrast: cx.system_increased_contrast(),
+        text_scale: cx.system_text_scale(),
+    }
+}
+
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    cx.zoom(s.settings.zoom.factor());
+    let look = system_look(cx);
+    // The interface size the user picked, on top of the system's text size.
+    cx.zoom(s.settings.zoom.factor() * look.text_scale);
+    // A popover the keyboard opens takes focus, and gives it back to its trigger when it closes
+    // (`components::popover`).
+    cx.focus_into_popovers();
     // What the state's own animations (the backdrop) read when they step.
     s.reduced_motion.set(cx.is_reduced_motion());
-    let p = Palette::new(&s.theme_colors(cx.system_dark()));
+    let p = Palette::new(&s.theme_colors(cx.system_dark(), &look));
     let account = s.active_account();
+    // A room window (ADR 0005) shows its room alone: no rail, top bar or sidebar.
+    let room_window = s.in_room_window();
+    let (modal, preview) = (s.modal_here(), s.preview_here());
     let window = cx.layout_size("root").unwrap_or([1200.0, 760.0]);
     let right = account.and_then(|account| {
         s.active_room_id().and_then(|id| account.room(id))?;
         if s.side.is_some() { Some(Pane::SidePanel) } else { s.active_thread().map(|_| Pane::Thread) }
     });
     let layout = s.panes.layout(
-        window[0] - if s.accounts.is_empty() { 0.0 } else { rail::WIDTH },
-        !s.call_here().is_some_and(|call| call.hide_sidebar),
+        window[0] - if s.accounts.is_empty() || room_window { 0.0 } else { rail::WIDTH },
+        !room_window && !s.call_here().is_some_and(|call| call.hide_sidebar),
         right,
     );
     let content = match (s.screen(), account) {
+        // Its room gone, the window closes: nothing shows meanwhile.
+        (Screen::Chat, Some(account)) if room_window => match s.active_room_id().and_then(|id| account.room(id)) {
+            Some(_) => room::room_pane(s, account, &p, cx, &layout),
+            None => el().grow(1.0).h_full(),
+        },
         (Screen::Chat, Some(account)) => row()
             .grow(1.0)
             .h_full()
@@ -95,14 +122,15 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         (Screen::Restoring, _) => backdrop::behind(s, restoring(&p), p.dark, &p),
     };
     let mut body = row().w_full().grow(1.0).min_h(0.0);
-    if !s.accounts.is_empty() {
+    if !s.accounts.is_empty() && !room_window {
         body = body.child(rail::rail(s, account, &p));
     }
     let mut base = col().w_full().h_full().fill(p.bg);
 
     let unverified = s.screen() == Screen::Chat
+        && !room_window
         && account.and_then(|a| a.security).is_some_and(|security| !security.session_verified);
-    if let (Screen::Chat, Some(account)) = (s.screen(), account) {
+    if let (Screen::Chat, Some(account), false) = (s.screen(), account, room_window) {
         base = base.child(people::top_bar(s, account, &p, cx.chrome_insets()));
     }
     if unverified {
@@ -110,6 +138,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     let banner_height = if unverified { cx.layout_size(UNVERIFIED_BAR).map_or(0.0, |size| size[1]) } else { 0.0 };
     let mut root = el().key("root").w_full().h_full().child(base.child(body.child(content)));
+    // The keymap's shortcuts, wherever focus is: bubbled up from it to here.
+    for shortcut in Shortcut::ALL {
+        root = root.on_action_id(shortcut.id(), move |s: &mut State, _| s.shortcut(shortcut));
+    }
     let panels = match (&s.popover, account) {
         (Some(Popover::AccountSwitcher), _) => {
             let window = cx.layout_size("root").unwrap_or([1200.0, 760.0]);
@@ -174,8 +206,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     // A select's list and the saved messages' filter menu belong to their dialogs, so they go
     // over the modal, below.
-    let select = match (&s.popover, &s.modal) {
-        (Some(Popover::Select(of)), _) => Some(settings::select_options(s, of, &p).modal(true, State::close_popover)),
+    let select = match (&s.popover, modal) {
+        (Some(Popover::Select(of)), _) => Some(components::modal_popover(settings::select_options(s, of, &p))),
         (_, Some(Modal::Saved(list))) if list.filters_open => {
             saved::filters(s, list, cx.layout_size("root").unwrap_or([1200.0, 760.0]), &p)
         }
@@ -194,7 +226,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         };
         root = root.child(backdrop).children(panels);
     }
-    let dialog = match &s.modal {
+    let dialog = match modal {
         Some(Modal::SignIn) => {
             let window = cx.layout_size("root").unwrap_or([1200.0, 760.0]);
             Some(sign_in::dialog(s, window, p.dark, &p))
@@ -202,7 +234,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Some(Modal::Settings(section)) => {
             // The window's size, from the root's last layout; a guess until the first one.
             let window = cx.layout_size("root").unwrap_or([1200.0, 760.0]);
-            Some(settings::settings(s, *section, window, &p))
+            Some(settings::settings(s, *section, window, &look, &p))
         }
         Some(Modal::Theme(editor)) => Some(themes::editor(s, editor, &p)),
         Some(Modal::Confirm(action)) => Some(confirm::confirm(action, &p)),
@@ -255,8 +287,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // other so neither hides the other. It belongs to the topmost layer over the window (the
     // preview, a dialog, or the window itself), so it stays in reach while a dialog holds the
     // pointer, and paints over that layer's menus.
-    let notice = s.notice.as_ref().map(|notice| toast(notice, &p));
-    let rings = call::rings(s, &p);
+    let notice = s.notice.as_ref().filter(|_| s.notice_here()).map(|notice| toast(notice, &p));
+    let rings = if room_window { None } else { call::rings(s, &p) };
     let corner = (notice.is_some() || rings.is_some()).then(|| {
         col()
             .key("corner")
@@ -268,7 +300,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .children(rings)
     });
     // The preview goes over everything, dialogs included.
-    let preview = s.preview.as_ref().map(|preview| {
+    let preview = preview.map(|preview| {
         let window = cx.layout_size("root").unwrap_or([1200.0, 760.0]);
         preview::preview(s, preview, window, &p)
     });
@@ -282,13 +314,14 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         // The theme editor opens over the themes it is made among, dimmed under it.
         // Inert: Tab and presses stay in the editor, so nothing under it can close it.
         // Its delete confirmation too, which goes back to it.
-        let editing = matches!(s.modal, Some(Modal::Theme(_)));
-        let deleting = matches!(s.modal, Some(Modal::Confirm(crate::state::Confirm::DeleteTheme { .. })));
+        let editing = matches!(modal, Some(Modal::Theme(_)));
+        let deleting = matches!(modal, Some(Modal::Confirm(crate::state::Confirm::DeleteTheme { .. })));
         let behind = (editing || deleting).then(|| {
             el().absolute(0.0, 0.0).w_full().h_full().center().inert().a11y_hidden().child(settings::settings(
                 s,
                 crate::state::SettingsSection::Appearance,
                 window,
+                &look,
                 &p,
             ))
         });
@@ -319,11 +352,12 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if let Some(preview) = preview {
         root = root.child(preview.children(corner.take()));
-        if let (Some(Popover::AttachmentMenu { at }), Some(preview)) = (&s.popover, &s.preview)
+        if let (Some(Popover::AttachmentMenu { at }), Some(preview)) = (&s.popover, s.preview_here())
             && !s.preview_held()
         {
             let window = cx.layout_size("root").unwrap_or([1200.0, 760.0]);
-            root = root.children(attachments::menu(&preview.account, &preview.attachment, *at, window, &p));
+            let downloaded = s.downloaded(&preview.attachment).is_some();
+            root = root.children(attachments::menu(&preview.account, &preview.attachment, downloaded, *at, window, &p));
         }
     }
     root = root.children(corner);
@@ -347,7 +381,8 @@ fn restoring(p: &Palette) -> El {
 }
 
 /// A transparent layer under a popover: a press outside the popover, or a right click (on the
-/// reaction whose list is open, say), closes it.
+/// reaction whose list is open, say), closes it, and so does Escape wherever focus is (Rune's
+/// [`El::on_escape`]: a dialog's own Escape comes first, and a held Escape closes only one layer).
 fn scrim() -> El {
     el().key("scrim")
         .absolute(0.0, 0.0)
@@ -356,6 +391,7 @@ fn scrim() -> El {
         .fill(Color::TRANSPARENT)
         .on_press(State::close_popover)
         .on_secondary_press(|s: &mut State, _, _| s.close_popover())
+        .on_escape(|s: &mut State, _: &mut rune::Tx| s.close_popover())
 }
 
 /// Nudges the user to verify this session, which can't read earlier encrypted messages until
@@ -383,7 +419,8 @@ fn unverified_bar(p: &Palette) -> El {
 }
 
 /// A message at the window's top right, under the search bar: what went wrong (or worked), and a
-/// way to close it.
+/// way to close it. Rune's headless toast makes it a live region (an alert for a problem, a
+/// status otherwise) and tells the state while the pointer is over it, which holds its time.
 fn toast(notice: &crate::state::Notice, p: &Palette) -> El {
     use crate::state::NoticeKind;
     let (glyph, color) = match notice.kind {
@@ -391,8 +428,7 @@ fn toast(notice: &crate::state::Notice, p: &Palette) -> El {
         NoticeKind::Info => (&icons::INFO, p.accent),
         NoticeKind::Done => (&icons::CHECK, p.success),
     };
-    row()
-        .key("notice")
+    let surface = row()
         .max_w(420.0)
         .pl(14.0)
         .pr(6.0)
@@ -403,12 +439,16 @@ fn toast(notice: &crate::state::Notice, p: &Palette) -> El {
         .fill(p.surface)
         .border(1.0, p.divider)
         .shadow(4.0, 24.0, Color::BLACK.alpha(0.35))
-        .role(if notice.kind == NoticeKind::Problem { "alert" } else { "status" })
         .child(rune::icon(glyph, 18.0).color(color))
         .child(text(notice.message.clone()).font(font::BODY).color(p.text).shrink().wrap())
         .child(
             components::icon_button(&icons::CLOSE, t!("common.dismiss"), false, p.text_muted, p)
                 .key("dismiss-notice")
                 .on_press(State::dismiss_notice),
-        )
+        );
+    let toast = match notice.kind {
+        NoticeKind::Problem => rune_kit::headless::Toast::alert("notice"),
+        NoticeKind::Info | NoticeKind::Done => rune_kit::headless::Toast::new("notice"),
+    };
+    toast.content(surface).on_hover_change(|s: &mut State, over, tx| s.hover_notice(over, tx)).build()
 }

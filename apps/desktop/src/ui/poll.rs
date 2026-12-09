@@ -178,7 +178,7 @@ pub fn form(s: &State, p: &Palette) -> El {
             button(t!("common.cancel"), ButtonKind::Secondary, true, p).key("poll-cancel").on_press(State::close_modal),
             button(t!("poll.create"), ButtonKind::Primary, form.ready(), p)
                 .key("poll-create")
-                .on_press_tx(State::send_poll),
+                .on_press(State::send_poll),
         ],
         p,
     )

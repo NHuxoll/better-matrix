@@ -2845,8 +2845,9 @@ fn opening_an_attachment_should_show_its_cached_thumbnail_while_the_original_loa
     s.media.attach(Arc::new(|| {}));
     let file = attachment("cat.png", matrix_core::AttachmentKind::Image);
     let bytes: Arc<[u8]> = include_bytes!("../../../../packaging/icons/better-matrix-256.png").as_slice().into();
-    s.media.loaded(file.media.clone().unwrap(), bytes.clone(), Some((256, 256)));
-    s.media.decode(bytes).unwrap().wait().unwrap();
+    let media = file.media.clone().unwrap();
+    s.media.loaded(media.clone(), bytes, Some((256, 256)));
+    s.media.wait_decoded(&media);
     s.media.measure();
     s.open_attachment(&TimelineKey::room("!one:x"), "$file", &file, &mut rune::Tx::default());
     assert!(matches!(
@@ -5055,6 +5056,107 @@ fn ring(account: &AccountId, room_id: &str) -> matrix_core::IncomingCall {
 }
 
 #[test]
+fn quitting_during_a_call_should_ask_first() {
+    let (mut s, _commands) = state();
+    let id = signed_in_with(&mut s, matrix_core::SignInMethod::Password);
+    apply(&mut s, Event::CallUpdated(Box::new(call_info(&id, "!one:x", None))));
+    s.quit(&mut rune::Tx::default());
+    assert_eq!(s.quit_requested(), rune::QuitResponse::Defer);
+    assert_eq!(s.shell.quit_asked(), 2);
+}
+
+#[test]
+fn quitting_without_a_call_should_not_ask() {
+    let (mut s, _commands) = state();
+    s.quit(&mut rune::Tx::default());
+    assert_eq!((s.quit_requested(), s.shell.quit_asked()), (rune::QuitResponse::Quit, 0));
+}
+
+#[test]
+fn closing_the_window_during_a_call_should_ask_when_closing_quits() {
+    let (mut s, _commands) = state();
+    let id = signed_in_with(&mut s, matrix_core::SignInMethod::Password);
+    apply(&mut s, Event::CallUpdated(Box::new(call_info(&id, "!one:x", None))));
+    s.settings.close_to_tray = false;
+    assert_eq!((s.close_requested(), s.shell.quit_asked()), (rune::CloseResponse::Defer, 1));
+}
+
+#[test]
+fn closing_the_window_to_the_tray_during_a_call_should_not_ask() {
+    let (mut s, _commands) = state();
+    let id = signed_in_with(&mut s, matrix_core::SignInMethod::Password);
+    apply(&mut s, Event::CallUpdated(Box::new(call_info(&id, "!one:x", None))));
+    s.shell.stub_tray();
+    assert_eq!((s.close_requested(), s.shell.quit_asked()), (rune::CloseResponse::Close, 0));
+}
+
+#[test]
+fn closing_the_window_during_a_call_should_ask_when_no_tray_shows_to_close_to() {
+    let (mut s, _commands) = state();
+    let id = signed_in_with(&mut s, matrix_core::SignInMethod::Password);
+    apply(&mut s, Event::CallUpdated(Box::new(call_info(&id, "!one:x", None))));
+    assert_eq!((s.close_requested(), s.shell.quit_asked()), (rune::CloseResponse::Defer, 1));
+}
+
+#[test]
+fn waking_from_sleep_should_have_the_engine_sync_again_at_once() {
+    let (mut s, mut commands) = state();
+    s.power_changed(rune::PowerEvent::DidWake { user: true });
+    assert!(all_commands(&mut commands).contains(&Command::Resync));
+}
+
+#[test]
+fn locking_the_screen_should_ask_nothing_of_the_engine() {
+    let (mut s, mut commands) = state();
+    s.power_changed(rune::PowerEvent::ScreenLocked);
+    assert!(all_commands(&mut commands).is_empty());
+}
+
+#[test]
+fn a_voice_call_should_keep_the_system_awake_while_the_display_may_sleep() {
+    let (mut s, _commands) = state();
+    let id = signed_in_with(&mut s, matrix_core::SignInMethod::Password);
+    apply(&mut s, Event::CallUpdated(Box::new(call_info(&id, "!one:x", None))));
+    assert_eq!(s.shell.kept_awake(), Some(rune::KeepAwakeScope::System));
+}
+
+#[test]
+fn a_call_with_video_should_keep_the_display_awake() {
+    let (mut s, _commands) = state();
+    let id = signed_in_with(&mut s, matrix_core::SignInMethod::Password);
+    apply(&mut s, Event::CallUpdated(Box::new(call_info(&id, "!one:x", Some(1)))));
+    assert_eq!(s.shell.kept_awake(), Some(rune::KeepAwakeScope::Display));
+}
+
+#[test]
+fn someone_elses_camera_should_keep_the_display_awake_in_a_voice_call() {
+    let (mut s, _commands) = state();
+    let id = signed_in_with(&mut s, matrix_core::SignInMethod::Password);
+    let mut info = call_info(&id, "!one:x", None);
+    info.participants.push(matrix_core::CallParticipant {
+        key: "b".into(),
+        person: matrix_core::Person { id: "@b:example.org".into(), name: "B".into(), avatar: None },
+        muted: false,
+        camera: Some(matrix_core::VideoId(7)),
+        screen: None,
+    });
+    apply(&mut s, Event::CallUpdated(Box::new(info)));
+    assert_eq!(s.shell.kept_awake(), Some(rune::KeepAwakeScope::Display));
+}
+
+#[test]
+fn a_call_that_ended_should_let_the_computer_sleep() {
+    let (mut s, _commands) = state();
+    let id = signed_in_with(&mut s, matrix_core::SignInMethod::Password);
+    apply(&mut s, Event::CallUpdated(Box::new(call_info(&id, "!one:x", Some(1)))));
+    apply(
+        &mut s,
+        Event::CallEnded { account: id, room_id: "!one:x".into(), call: 1, reason: matrix_core::CallEnd::HungUp },
+    );
+    assert_eq!(s.shell.kept_awake(), None);
+}
+
+#[test]
 fn starting_a_call_should_ask_for_one_in_the_room_shown() {
     let (mut s, mut commands) = state();
     signed_in_with(&mut s, matrix_core::SignInMethod::Password);
@@ -5293,6 +5395,34 @@ fn a_ringing_call_should_count_on_the_taskbar_badge_until_declined() {
     let ringing = s.shell.badge();
     s.decline_call(&id, "!one:x");
     assert_eq!((ringing, s.shell.badge()), (before + 1, before));
+}
+
+#[test]
+fn a_ringing_call_should_flash_the_taskbar_until_answered() {
+    let (mut s, _commands) = state();
+    let id = signed_in_with(&mut s, matrix_core::SignInMethod::Password);
+    apply(&mut s, Event::IncomingCall(Box::new(ring(&id, "!one:x"))));
+    let ringing = s.shell.ringing();
+    s.answer_call(&id, "!one:x", false);
+    assert_eq!((ringing, s.shell.ringing()), (true, false));
+}
+
+#[test]
+fn a_ringing_call_should_stop_flashing_the_taskbar_once_declined() {
+    let (mut s, _commands) = state();
+    let id = signed_in_with(&mut s, matrix_core::SignInMethod::Password);
+    apply(&mut s, Event::IncomingCall(Box::new(ring(&id, "!one:x"))));
+    s.decline_call(&id, "!one:x");
+    assert!(!s.shell.ringing());
+}
+
+#[test]
+fn a_ring_that_ended_elsewhere_should_stop_flashing_the_taskbar() {
+    let (mut s, _commands) = state();
+    let id = signed_in_with(&mut s, matrix_core::SignInMethod::Password);
+    apply(&mut s, Event::IncomingCall(Box::new(ring(&id, "!one:x"))));
+    apply(&mut s, Event::RingEnded { account: id, room_id: "!one:x".into() });
+    assert!(!s.shell.ringing());
 }
 
 #[test]
@@ -9779,73 +9909,6 @@ fn a_permalink_opened_during_a_search_should_leave_search_closed() {
     assert_eq!(s.popover, None);
 }
 
-// ----- the hover toolbar --------------------------------------------------------------------
-
-fn hovered(id: &str) -> crate::state::MessageAt {
-    (TimelineKey::room("!room:example.org"), id.to_owned())
-}
-
-#[test]
-fn the_pointer_on_a_toolbar_should_hold_it_over_other_messages() {
-    let mut hover = crate::state::MessageHover::default();
-    hover.toolbar(&hovered("$b"), true);
-    assert!(hover.holds(&hovered("$b")) && hover.other_held(&hovered("$b")).is_none());
-    assert_eq!(hover.other_held(&hovered("$a")), Some("$b"));
-}
-
-#[test]
-fn leaving_a_held_toolbar_should_give_the_row_under_it_back() {
-    let mut hover = crate::state::MessageHover::default();
-    hover.toolbar(&hovered("$b"), true);
-    hover.toolbar(&hovered("$b"), false);
-    assert!(!hover.holds(&hovered("$b")) && hover.other_held(&hovered("$a")).is_none());
-}
-
-#[test]
-fn a_held_toolbar_should_cover_no_other_timeline() {
-    let mut hover = crate::state::MessageHover::default();
-    hover.toolbar(&hovered("$b"), true);
-    let thread = (TimelineKey::thread("!room:example.org", "$root"), "$a".to_owned());
-    assert!(hover.other_held(&thread).is_none());
-}
-
-#[test]
-fn a_popover_over_the_timelines_should_cover_them() {
-    let (mut s, _) = state();
-    assert!(!s.timeline_covered(ComposerTarget::Room));
-    s.toggle_popover(Popover::Emoji(EmojiFor::StatusMessage));
-    assert!(s.timeline_covered(ComposerTarget::Room) && s.timeline_covered(ComposerTarget::Thread));
-}
-
-#[test]
-fn the_message_menu_and_read_receipts_should_leave_the_timelines_live() {
-    let (mut s, _) = state();
-    let key = TimelineKey::room("!r:example.org");
-    s.popover = Some(Popover::MessageMenu { key: key.clone(), event_id: "$m".into(), at: None });
-    assert!(!s.timeline_covered(ComposerTarget::Room));
-    s.popover = Some(Popover::MessagePeople {
-        key,
-        event_id: "$m".into(),
-        which: crate::state::MessagePeople::Readers,
-        member: None,
-        shown: 0..0,
-    });
-    assert!(!s.timeline_covered(ComposerTarget::Room));
-}
-
-#[test]
-fn a_composers_suggestions_should_cover_only_its_own_timeline() {
-    let (mut s, _) = state();
-    crate::demo::seed(&mut s);
-    s.select_room(crate::demo::DEMO_THREAD.0);
-    s.open_thread(crate::demo::DEMO_THREAD.1);
-    let thread = s.composer_mut(ComposerTarget::Thread);
-    thread.edit.insert("@");
-    thread.edit.focused = true;
-    assert!(s.timeline_covered(ComposerTarget::Thread));
-    assert!(!s.timeline_covered(ComposerTarget::Room));
-}
-
 #[test]
 fn a_viewer_should_only_stop_the_beacon_displayed_on_its_card() {
     let (mut s, _) = state();
@@ -10694,8 +10757,8 @@ fn a_copied_draft_with_code_pasted_up_to_a_spoiler_should_keep_it_hidden() {
 fn each_mode_should_paint_with_the_theme_chosen_for_it() {
     let (mut s, _) = state();
     s.set_theme(false, ThemeId::Preset(Preset::Vercel));
-    assert_eq!(s.mode_colors(false), Preset::Vercel.colors(false));
-    assert_eq!(s.mode_colors(true), default_colors(true));
+    assert_eq!(s.mode_colors(false, &SystemLook::default()), Preset::Vercel.colors(false));
+    assert_eq!(s.mode_colors(true, &SystemLook::default()), default_colors(true));
 }
 
 #[test]
@@ -10703,7 +10766,39 @@ fn the_colour_mode_should_pick_which_theme_paints() {
     let (mut s, _) = state();
     s.set_theme(true, ThemeId::Preset(Preset::Claude));
     s.set_appearance(Appearance::Dark);
-    assert_eq!(s.theme_colors(false), Preset::Claude.colors(true));
+    assert_eq!(s.theme_colors(false, &SystemLook::default()), Preset::Claude.colors(true));
+}
+
+#[test]
+fn the_default_theme_should_take_the_systems_accent() {
+    let (s, _) = state();
+    let accent = rune::oklch(0.65, 0.2, 145.0);
+    let look = SystemLook { accent: Some(accent), ..SystemLook::default() };
+    assert_eq!(s.mode_colors(false, &look)[Role::Accent], accent);
+}
+
+#[test]
+fn a_preset_should_keep_its_own_accent_beside_the_systems() {
+    let (mut s, _) = state();
+    s.set_theme(false, ThemeId::Preset(Preset::Vercel));
+    let look = SystemLook { accent: Some(rune::oklch(0.65, 0.2, 145.0)), ..SystemLook::default() };
+    assert_eq!(s.mode_colors(false, &look), Preset::Vercel.colors(false));
+}
+
+#[test]
+fn keeping_the_themes_own_accent_should_leave_the_default_theme_as_it_is() {
+    let (mut s, _) = state();
+    s.set_system_accent(false);
+    let look = SystemLook { accent: Some(rune::oklch(0.65, 0.2, 145.0)), ..SystemLook::default() };
+    assert_eq!(s.mode_colors(false, &look), default_colors(false));
+}
+
+#[test]
+fn a_system_asking_for_more_contrast_should_strengthen_every_theme() {
+    let (mut s, _) = state();
+    s.set_theme(true, ThemeId::Preset(Preset::Claude));
+    let look = SystemLook { more_contrast: true, ..SystemLook::default() };
+    assert_eq!(s.mode_colors(true, &look), Preset::Claude.colors(true).with_more_contrast());
 }
 
 #[test]

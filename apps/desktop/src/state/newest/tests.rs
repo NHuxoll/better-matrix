@@ -47,18 +47,20 @@ fn a_report_that_changes_nothing_should_say_so() {
 }
 
 #[test]
-fn the_next_rooms_timeline_should_wait_for_its_viewport_then_keep_where_it_stands() {
+fn the_next_rooms_timeline_should_open_without_the_last_rooms_button() {
     let mut jump = scrolled(true, Some("marker"));
     jump.dismiss();
     jump.timeline_changed();
     // The next room's rows report in its first frame, before its viewport does.
-    jump.rows_shown(None);
+    assert!(!jump.rows_shown(None));
     assert_eq!(jump.button, JumpButton::Hidden);
-    let mut tx = rune::Tx::default();
-    jump.poll(&mut tx);
-    assert_eq!(jump.button, JumpButton::Hidden);
-    // The viewport, still far, said nothing new: once the wait is over, the button shows.
-    jump.hold = super::Hold::Frames { left: 1, seen: f64::MIN };
-    assert!(jump.poll(&mut tx));
+}
+
+#[test]
+fn the_next_rooms_timeline_scrolled_well_up_should_show_the_button() {
+    let mut jump = scrolled(true, None);
+    jump.timeline_changed();
+    jump.poll(&mut rune::Tx::default());
+    assert!(jump.far_from_bottom(true));
     assert_eq!(jump.button, JumpButton::Newest);
 }

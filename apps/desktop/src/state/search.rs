@@ -479,6 +479,20 @@ impl super::State {
         if !matrix_core::hashtags::is_tag(tag) {
             return;
         }
+        // A room window has no top bar: the main window searches, as the room's account.
+        if self.in_room_window() {
+            let Some(account) = self.nav.account.clone() else { return };
+            self.focus_main_window();
+            // A dialog open there (another window's) comes first: nothing changes under it.
+            if self.modal.is_some() {
+                return;
+            }
+            self.within(None, |s| {
+                s.select_account(&account);
+                s.search_hashtag(tag);
+            });
+            return;
+        }
         self.reset_search();
         self.open_search();
         if self.popover == Some(super::Popover::Search) {
@@ -632,11 +646,22 @@ impl super::State {
                         self.limit_search(&query, suggestion);
                     }
                 }
-                _ => return self.popover_input_key(key, tx),
+                _ => return self.leave_search_field(key, tx),
             }
             return true;
         }
-        self.popover_input_key(key, tx)
+        self.leave_search_field(key, tx)
+    }
+
+    /// Escape in the search field closes the search and leaves the field, which a key typed
+    /// there would open again.
+    fn leave_search_field(&mut self, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
+        if key.key != rune::Key::Escape || self.popover.is_none() {
+            return false;
+        }
+        self.close_popover();
+        tx.blur();
+        true
     }
 
     /// Takes an offered limit pressed in the list.
@@ -687,6 +712,7 @@ impl super::State {
     }
 
     pub fn open_found_message(&mut self, hit: &MessageHit) {
+        self.reset_search();
         self.open_message(
             &matrix_core::TimelineKey { room_id: hit.room_id.clone(), thread: hit.thread.clone() },
             &hit.event_id,
@@ -698,8 +724,13 @@ impl super::State {
         let Some(account) = self.nav.account.clone() else { return };
         // This jump is the latest: a lookup still on its way for an earlier one is let go.
         self.locating = None;
-        self.message_jump = Some(MessageJump { account, key: key.clone(), event_id: event_id.to_owned() });
-        self.open_found_room(&key.room_id);
+        self.popover = None;
+        if self.in_window_showing(&account, &key.room_id, |s| s.open_message(key, event_id)) {
+            return;
+        }
+        self.message_jump =
+            Some(MessageJump { account: account.clone(), key: key.clone(), event_id: event_id.to_owned() });
+        self.open_room(&account, &key.room_id);
         if let Some(root) = &key.thread {
             self.open_thread(root);
         }

@@ -1,12 +1,15 @@
 // The call plan on screen (the desktop's `ui::call::stage` viewport): every planned tile at its
 // rectangle, the participant strip's divider, swiping between pages, and the paging row. Both
 // the full stage (`app/call.tsx`) and the compact stage over the chat (`CompactCall`) draw with
-// it. Only planned tiles mount, and only a mounted `CallVideoView` watches its video, so hidden
-// pages and a hidden self-view convert no frames (ADR 0010).
+// it; on a phone's full video stage (`phone`) tiles reach the edges, the self-view floats where
+// it is dragged, and a face shows under each video until its frames come. Only planned tiles
+// mount, and only a mounted `CallVideoView` watches its video, so hidden pages and a hidden
+// self-view convert no frames (ADR 0010).
 
 import type { CallInfo } from '@better-matrix/matrix-native/types';
 import { type ReactNode, useLayoutEffect, useMemo, useState } from 'react';
 import {
+  Animated,
   type LayoutChangeEvent,
   PanResponder,
   type PanResponderInstance,
@@ -18,7 +21,13 @@ import {
 
 import { CallVideoView } from '../../../modules/call-media';
 import { t } from '../../i18n';
-import { pageCall, pinCallTile, setCallStrip, toggleCallFit } from '../../state/actions/calls';
+import {
+  moveSelfView,
+  pageCall,
+  pinCallTile,
+  setCallStrip,
+  toggleCallFit,
+} from '../../state/actions/calls';
 import {
   type CallPlan,
   type CallTile,
@@ -34,6 +43,7 @@ import {
   showsFullVideo,
   withStrip,
 } from '../../state/callView';
+import { fillsStage, nearestCorner, type Reserve } from '../../state/phoneCallPlan';
 import type { Store } from '../../state/store';
 import { useAppStore, useStore } from '../../state/react';
 import { account as accountOf } from '../../state/selectors';
@@ -51,20 +61,33 @@ const FACE = 96;
 /** How far a swipe goes before it turns the page. */
 const SWIPE = 48;
 
-/** The plan for a viewport the caller measures with `onLayout`; `preview` shows a strip being dragged. */
+/**
+ * The plan for a viewport the caller measures with `onLayout`; `preview` shows a strip being
+ * dragged. `phone` is a phone's full stage and what its self-view keeps clear of.
+ */
 export function useCallPlan(
   info: CallInfo,
   view: CallView,
   speaker: string | null,
   compact: boolean,
+  phone: Reserve | null = null,
 ) {
   const [size, setSize] = useState<[number, number]>([0, 0]);
   const [dragged, preview] = useState<number | null>(null);
+  const aspects = useStore((s) => s.call.aspects);
 
   const planned = useMemo(
     () =>
-      planCall(info, dragged === null ? view : withStrip(view, dragged), size, speaker, compact),
-    [info, view, dragged, size, speaker, compact],
+      planCall(
+        info,
+        dragged === null ? view : withStrip(view, dragged),
+        size,
+        speaker,
+        compact,
+        aspects,
+        phone,
+      ),
+    [info, view, dragged, size, speaker, compact, aspects, phone],
   );
 
   const onLayout = (event: LayoutChangeEvent) => {
@@ -87,6 +110,7 @@ export function CallTiles({
   onLayout,
   preview,
   onTilePress,
+  phone = false,
 }: {
   info: CallInfo;
   view: CallView;
@@ -96,13 +120,19 @@ export function CallTiles({
   compact: boolean;
   onLayout: (event: LayoutChangeEvent) => void;
   preview: (strip: number | null) => void;
-  /** Instead of pinning the tile (the compact stage opens the full one). */
+  /**
+   * Instead of pinning the tile (the compact stage opens the full one; a phone's full stage
+   * shows or hides its controls, and a long press pins).
+   */
   onTilePress?: () => void;
+  /** A phone's full stage: edge to edge, the self-view dragged between corners. */
+  phone?: boolean;
 }) {
   const store = useAppStore();
   const video = callVideo(info);
   const [swipe] = useState(() => new CallSwipe(store, planned));
   useLayoutEffect(() => swipe.update(planned), [swipe, planned]);
+  const aspects = useStore((s) => s.call.aspects);
 
   const pin = view.layout.type === 'Focus' ? view.layout.pin : null;
 
@@ -115,22 +145,27 @@ export function CallTiles({
     >
       {planned.tiles.map((placed) => {
         const tile = describeTile(info, placed.key);
-        const press = onTilePress ?? (video ? () => pinCallTile(store, placed.key) : undefined);
+        const pinIt = video ? () => pinCallTile(store, placed.key) : undefined;
+        const press = onTilePress ?? pinIt;
+        const Place = phone && placed.inset ? SelfViewPlace : PlacedView;
 
         return (
-          <PlacedView key={tileId(placed.key)} placed={placed}>
+          <Place key={tileId(placed.key)} placed={placed} size={size}>
             {video ? (
               <VideoTile
                 info={info}
-                view={view}
                 tile={tile}
                 callTile={placed.key}
                 rect={placed.rect}
                 inset={placed.inset}
+                bleed={phone && fillsStage(placed.rect, size)}
+                full={showsFullVideo(info, view, placed.key, aspects, phone)}
                 speaking={heard.speaking.has(tile.speaker) && !tile.screen}
                 pinned={pin !== null && sameTile(pin, placed.key)}
                 compact={compact}
+                phone={phone}
                 onPress={press}
+                onLongPress={phone && onTilePress ? pinIt : undefined}
               />
             ) : (
               <VoiceTile
@@ -141,7 +176,7 @@ export function CallTiles({
                 onPress={onTilePress}
               />
             )}
-          </PlacedView>
+          </Place>
         );
       })}
       {planned.divider && !compact ? (
@@ -157,7 +192,13 @@ export function CallTiles({
   );
 }
 
-function PlacedView({ placed, children }: { placed: PlacedTile; children: ReactNode }) {
+interface PlaceProps {
+  placed: PlacedTile;
+  size: [number, number];
+  children: ReactNode;
+}
+
+function PlacedView({ placed, children }: PlaceProps) {
   const [x, y, w, h] = placed.rect;
 
   return (
@@ -165,37 +206,75 @@ function PlacedView({ placed, children }: { placed: PlacedTile; children: ReactN
   );
 }
 
-/** One surface: shared screens show their whole image, cameras Full video or Fill tile. */
+/** How far a finger moves before a press on the self-view becomes a drag. */
+const DRAG = 6;
+
+/**
+ * The self-view floating over a phone's stage: it follows a drag and, let go, snaps to the corner
+ * nearest where it was dropped (FaceTime's picture in picture). A tap still reaches the tile.
+ */
+function SelfViewPlace({ placed, size, children }: PlaceProps) {
+  const store = useAppStore();
+  const [x, y, w, h] = placed.rect;
+  const [drag] = useState(() => new SelfViewDrag(store, { rect: placed.rect, size }));
+  useLayoutEffect(() => drag.update({ rect: placed.rect, size }), [drag, placed.rect, size]);
+
+  return (
+    <Animated.View
+      testID="call-self-view"
+      style={[
+        styles.selfView,
+        { left: x, top: y, width: w, height: h, transform: drag.offset.getTranslateTransform() },
+      ]}
+      {...drag.responder.panHandlers}
+    >
+      {children}
+    </Animated.View>
+  );
+}
+
+/**
+ * One surface: shared screens show their whole image, cameras Full video or Fill tile. The face
+ * lies under the video, so a camera whose frames haven't come yet shows who it is.
+ */
 function VideoTile({
   info,
-  view,
   tile,
   callTile,
   rect,
   inset,
+  bleed,
+  full,
   speaking,
   pinned,
   compact,
+  phone,
   onPress,
+  onLongPress,
 }: {
   info: CallInfo;
-  view: CallView;
   tile: Tile;
   callTile: CallTile;
   rect: PlacedTile['rect'];
   inset: boolean;
+  /** The whole stage, edge to edge: no corners, and no name (the header says it). */
+  bleed: boolean;
+  /** Full video (the whole frame) rather than filling the tile. */
+  full: boolean;
   speaking: boolean;
   pinned: boolean;
   compact: boolean;
+  phone: boolean;
   onPress?: () => void;
+  onLongPress?: () => void;
 }) {
   const store = useAppStore();
   const palette = usePalette();
   const [, , w, h] = rect;
-  const full = showsFullVideo(info, view, callTile);
   const video = tile.video;
   // A fit button on a tile too small to see it would cover the face.
   const fit = !tile.screen && video !== null && !compact && !inset && w >= 120 && h >= 80;
+  const face = Math.min(Math.max(Math.min(w, h) * 0.4, 24), bleed ? 128 : 72);
 
   return (
     <Pressable
@@ -203,10 +282,24 @@ function VideoTile({
       accessibilityRole="button"
       accessibilityLabel={t('call.focus_on', { name: tile.name })}
       accessibilityState={{ selected: pinned }}
-      disabled={!onPress}
+      accessibilityActions={
+        onLongPress
+          ? [{ name: 'longpress', label: t('call.focus_on', { name: tile.name }) }]
+          : undefined
+      }
+      onAccessibilityAction={onLongPress}
+      disabled={!onPress && !onLongPress}
       onPress={onPress}
-      style={[styles.tile, inset ? { borderWidth: 1, borderColor: palette.divider } : null]}
+      onLongPress={onLongPress}
+      style={[
+        styles.tile,
+        bleed ? styles.bleed : null,
+        inset ? { borderWidth: 1, borderColor: palette.divider } : null,
+      ]}
     >
+      <View style={styles.tileFace}>
+        <TileAvatar info={info} tile={tile} size={face} />
+      </View>
       {video !== null && CallVideoView ? (
         <CallVideoView
           // A new call numbers its videos afresh: a new view for each.
@@ -216,12 +309,8 @@ function VideoTile({
           mirror={tile.own}
           style={StyleSheet.absoluteFill}
         />
-      ) : (
-        <View style={styles.tileFace}>
-          <TileAvatar info={info} tile={tile} size={Math.min(Math.max(h * 0.45, 24), 72)} />
-        </View>
-      )}
-      {w >= 72 ? (
+      ) : null}
+      {w >= 72 && !bleed && !(phone && inset) ? (
         <View style={[styles.tileLabel, { maxWidth: Math.max(w - 20, 0) }]}>
           <Text style={[font.meta, styles.white]} numberOfLines={1}>
             {tile.name}
@@ -238,12 +327,15 @@ function VideoTile({
             color="#ffffff"
             background="#00000080"
             size={32}
-            onPress={() => toggleCallFit(store, callTile)}
+            onPress={() => toggleCallFit(store, callTile, phone)}
           />
         </View>
       ) : null}
       {speaking ? (
-        <View pointerEvents="none" style={[styles.tileRing, { borderColor: palette.accent }]} />
+        <View
+          pointerEvents="none"
+          style={[styles.tileRing, bleed ? styles.bleed : null, { borderColor: palette.accent }]}
+        />
       ) : null}
     </Pressable>
   );
@@ -401,6 +493,44 @@ class CallSwipe {
   }
 }
 
+interface SelfViewPosition {
+  rect: PlacedTile['rect'];
+  size: [number, number];
+}
+
+/** The self-view follows the finger natively; let go, its centre picks the nearest corner. */
+class SelfViewDrag {
+  readonly offset = new Animated.ValueXY();
+
+  readonly responder: PanResponderInstance;
+
+  constructor(
+    store: Store,
+    private position: SelfViewPosition,
+  ) {
+    this.responder = PanResponder.create({
+      onMoveShouldSetPanResponder: (_, g) => Math.abs(g.dx) > DRAG || Math.abs(g.dy) > DRAG,
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderMove: Animated.event([null, { dx: this.offset.x, dy: this.offset.y }], {
+        useNativeDriver: false,
+      }),
+      onPanResponderRelease: (_, g) => {
+        const [x, y, w, h] = this.position.rect;
+        moveSelfView(
+          store,
+          nearestCorner([x + w / 2 + g.dx, y + h / 2 + g.dy], this.position.size),
+        );
+        this.offset.setValue({ x: 0, y: 0 });
+      },
+      onPanResponderTerminate: () => this.offset.setValue({ x: 0, y: 0 }),
+    });
+  }
+
+  update(position: SelfViewPosition): void {
+    this.position = position;
+  }
+}
+
 interface StripPosition {
   beside: boolean;
   size: [number, number];
@@ -444,16 +574,34 @@ class StripDrag {
   }
 }
 
-/** The pages of a crowded call: previous, where it is, next. */
-export function Paging({ planned, compact = false }: { planned: CallPlan; compact?: boolean }) {
+/**
+ * The pages of a crowded call: previous, where it is, next. `floating` over a phone's video, on a
+ * surface of its own and only while there are pages.
+ */
+export function Paging({
+  planned,
+  compact = false,
+  floating = false,
+}: {
+  planned: CallPlan;
+  compact?: boolean;
+  floating?: boolean;
+}) {
   const store = useAppStore();
   const palette = usePalette();
 
-  if (planned.pages <= 1) return compact ? null : <View style={styles.paging} />;
+  if (planned.pages <= 1) return compact || floating ? null : <View style={styles.paging} />;
   const size = compact ? 32 : 36;
 
   return (
-    <View testID="call-paging" style={[styles.paging, compact ? styles.pagingCompact : null]}>
+    <View
+      testID="call-paging"
+      style={[
+        styles.paging,
+        compact ? styles.pagingCompact : null,
+        floating ? [styles.pagingFloating, { backgroundColor: palette.surface }] : null,
+      ]}
+    >
       <IconButton
         testID="call-page-previous"
         icon="chevronLeft"
@@ -480,7 +628,27 @@ export function Paging({ planned, compact = false }: { planned: CallPlan; compac
 const styles = StyleSheet.create({
   viewport: { flex: 1, overflow: 'hidden' },
   tile: { flex: 1, borderRadius: 14, overflow: 'hidden', backgroundColor: '#0000008c' },
-  tileFace: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  bleed: { borderRadius: 0 },
+  selfView: {
+    position: 'absolute',
+    borderRadius: 14,
+    // Android draws an elevation's shadow from the view's own background.
+    backgroundColor: '#000000',
+    shadowColor: '#000000',
+    shadowOpacity: 0.3,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 6,
+  },
+  tileFace: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   tileLabel: {
     position: 'absolute',
     left: 10,
@@ -521,4 +689,5 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   pagingCompact: { height: 36, gap: 4 },
+  pagingFloating: { alignSelf: 'center', borderRadius: 20, paddingHorizontal: 4 },
 });

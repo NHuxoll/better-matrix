@@ -444,9 +444,8 @@ fn person_actions(account: &AccountData, user_id: &str, me: bool, p: &Palette) -
             (true, &icons::VIDEO, t!("call.start_video"), "person-video"),
         ] {
             let id = id.clone();
-            actions = actions.child(
-                square(glyph, label, key).on_press_tx(crate::state::navigate(move |s| s.call_person(&id, video))),
-            );
+            actions = actions
+                .child(square(glyph, label, key).on_press(crate::state::navigate(move |s| s.call_person(&id, video))));
         }
     }
     actions.child(
@@ -549,7 +548,7 @@ pub fn menu(
             panel = panel.child(
                 menu_action(glyph, label, Tone::Normal, p)
                     .key(key)
-                    .on_press_tx(crate::state::navigate(move |s| s.call_person(&id, video))),
+                    .on_press(crate::state::navigate(move |s| s.call_person(&id, video))),
             );
         }
     }
@@ -566,12 +565,12 @@ pub fn menu(
             .child(
                 menu_action(&icons::LINK, t!("share.copy_profile_link"), Tone::Normal, p)
                     .key("member-menu-copy-link")
-                    .on_press_tx(move |s: &mut State, tx| s.copy_shared(&by_link, ShareCopy::Link, tx)),
+                    .on_press(move |s: &mut State, tx: &mut rune::Tx| s.copy_shared(&by_link, ShareCopy::Link, tx)),
             )
             .child(
                 menu_action(&icons::COPY, t!("share.copy_id"), Tone::Normal, p)
                     .key("member-menu-copy-id")
-                    .on_press_tx(move |s: &mut State, tx| s.copy_shared(&by_id, ShareCopy::Address, tx)),
+                    .on_press(move |s: &mut State, tx: &mut rune::Tx| s.copy_shared(&by_id, ShareCopy::Address, tx)),
             )
             .child(
                 menu_action(&icons::QR, t!("share.show_code"), Tone::Normal, p)
@@ -638,7 +637,7 @@ pub fn menu(
                 .on_press(move |s: &mut State| s.ask_to_ignore(&id, &name)),
         );
     }
-    let mut panels = vec![col().child(panel).anchored(anchor.to_owned(), Side::Left, Align::Start, 6.0)];
+    let mut panels = vec![super::components::popover(panel, anchor.to_owned(), Side::Left, Align::Start, 6.0)];
     match submenu {
         Some(MemberSubmenu::Invite) => panels.push(invite_menu(s, account, &room.room_id, user_id, p)),
         Some(MemberSubmenu::Role) => {
@@ -666,7 +665,7 @@ fn invite_menu(s: &State, account: &AccountData, current: &str, user_id: &str, p
         .key("member-invite-menu")
         .w(260.0)
         .child(col().w_full().max_h(320.0).scroll(ScrollSpec { stick_bottom: false }).child(list));
-    col().child(panel).anchored(INVITE_ROW, Side::Left, Align::Start, 6.0)
+    super::components::popover(panel, INVITE_ROW, Side::Left, Align::Start, 6.0)
 }
 
 /// The roles the user may give, the member's own checked, and a level of the user's choosing.
@@ -702,5 +701,5 @@ fn role_menu(member: &RoomMember, roles: &[MemberRole], custom: bool, p: &Palett
                 .on_press(move |s: &mut State| s.open_member_level(&id)),
         );
     }
-    col().child(panel).anchored(ROLE_ROW, Side::Left, Align::Start, 6.0)
+    super::components::popover(panel, ROLE_ROW, Side::Left, Align::Start, 6.0)
 }

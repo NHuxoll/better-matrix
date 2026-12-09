@@ -2,9 +2,11 @@
 //! and the keychain. State uses [`Shell`] for those and Rune transactions for file dialogs.
 
 mod attachments;
+mod awake;
 mod files;
 pub mod launch;
 mod notify;
+mod quit;
 mod secrets;
 pub mod sound;
 mod taskbar;
@@ -70,12 +72,20 @@ pub struct Shell {
     /// Where files made for a moment go (audio to play, voice memos being recorded): private to
     /// the user, and emptied at launch and exit.
     scratch: std::path::PathBuf,
-    /// Where a later launch of the app leaves its permalinks for this process
-    /// ([`launch`]); none headless.
-    handoff: Option<std::path::PathBuf>,
     /// The widget windows open, each in a process of its own; headless, none (what was asked is
     /// kept).
     widget_windows: widget_window::Windows,
+    /// How often quitting asked first, headless.
+    quit_asked: Mutex<u32>,
+    /// Headless, whether a tray stands in as shown.
+    #[cfg(test)]
+    tray_stub: bool,
+    /// The computer kept awake during a call.
+    awake: awake::Awake,
+    /// Whether the app opens at login, headless: the system's stand-in.
+    login_item: Mutex<bool>,
+    /// The files asked to be opened or shown in their folder, kept headless only.
+    path_requests: Mutex<Vec<rune::PathRequest>>,
 }
 
 /// How long after a try the tray icon is tried again while it isn't up.
@@ -142,6 +152,12 @@ impl Shell {
         Self {
             updates: updates::start(app.clone(), scratch.with_file_name("updates")),
             widget_windows: widget_window::Windows::native(app.clone()),
+            quit_asked: Mutex::default(),
+            #[cfg(test)]
+            tray_stub: false,
+            awake: awake::Awake::default(),
+            login_item: Mutex::default(),
+            path_requests: Mutex::default(),
             app: Some(app),
             notifier,
             taskbar,
@@ -160,7 +176,6 @@ impl Shell {
             secrets: None,
             key_saves: Arc::default(),
             scratch,
-            handoff: None,
         }
     }
 
@@ -186,8 +201,13 @@ impl Shell {
             secrets: None,
             key_saves: Arc::default(),
             scratch: std::env::temp_dir(),
-            handoff: None,
             widget_windows: widget_window::Windows::headless(),
+            quit_asked: Mutex::default(),
+            #[cfg(test)]
+            tray_stub: false,
+            awake: awake::Awake::default(),
+            login_item: Mutex::default(),
+            path_requests: Mutex::default(),
         }
     }
 
@@ -217,8 +237,13 @@ impl Shell {
                 secrets: None,
                 key_saves: Arc::default(),
                 scratch: std::env::temp_dir(),
-                handoff: None,
                 widget_windows: widget_window::Windows::headless(),
+                quit_asked: Mutex::default(),
+                #[cfg(test)]
+                tray_stub: false,
+                awake: awake::Awake::default(),
+                login_item: Mutex::default(),
+                path_requests: Mutex::default(),
             },
             posted,
         )
@@ -339,24 +364,42 @@ impl Shell {
         });
     }
 
-    /// Reads the permalinks later launches leave in `handoff` (see [`launch`]).
-    pub fn with_handoff(mut self, handoff: std::path::PathBuf) -> Self {
-        self.handoff = Some(handoff);
-        self
-    }
-
-    /// Takes the permalinks a later launch handed on, off the UI thread; each opens through
-    /// [`State::open_permalink`].
-    pub fn take_handed_links(&self) {
-        let (Some(app), Some(handoff)) = (self.app.clone(), self.handoff.clone()) else { return };
-        let spawned = std::thread::Builder::new().name("handed-links".into()).spawn(move || {
-            let links = launch::take(&handoff);
-            if !links.is_empty() {
-                app.update(move |s: &mut State, _| links.iter().for_each(|link| s.open_permalink(link)));
-            }
+    /// Asks the system whether the app opens at login, off the UI thread (it may touch files,
+    /// the registry or a daemon); the answer arrives through [`State::open_at_login_read`].
+    /// Headless, the stand-in answers at once.
+    pub fn read_login_item(&self) -> Option<rune::LoginItemStatus> {
+        let Some(app) = self.app.clone() else { return Some(self.headless_login_item()) };
+        let spawned = std::thread::Builder::new().name("login-item".into()).spawn(move || {
+            let status = rune::login_item_status();
+            app.update(move |s: &mut State, _| s.open_at_login_read(status));
         });
         if let Err(error) = spawned {
-            eprintln!("better-matrix: could not read the links handed on: {error}");
+            eprintln!("better-matrix: could not ask whether the app opens at login: {error}");
+        }
+        None
+    }
+
+    /// Has the system open the app at login, or not, off the UI thread; the result arrives
+    /// through [`State::open_at_login_set`]. Headless, the stand-in changes at once.
+    pub fn set_login_item(&self, on: bool) -> Option<Result<rune::LoginItemStatus, rune::LoginItemError>> {
+        let Some(app) = self.app.clone() else {
+            if let Ok(mut login_item) = self.login_item.lock() {
+                *login_item = on;
+            }
+            return Some(Ok(self.headless_login_item()));
+        };
+        let spawned = std::thread::Builder::new().name("login-item".into()).spawn(move || {
+            let result = rune::set_login_item(on);
+            app.update(move |s: &mut State, _| s.open_at_login_set(result));
+        });
+        spawned.err().map(|error| Err(rune::LoginItemError::Failed(error.to_string())))
+    }
+
+    fn headless_login_item(&self) -> rune::LoginItemStatus {
+        if self.login_item.lock().is_ok_and(|on| *on) {
+            rune::LoginItemStatus::Enabled
+        } else {
+            rune::LoginItemStatus::Disabled
         }
     }
 
@@ -375,22 +418,20 @@ impl Shell {
         self.settings_save = save(&self.prefs, &self.saves, "settings", move |prefs| write_settings(prefs, &settings));
     }
 
-    /// Show the tray icon unless it is up, on the UI thread (the native trays belong to it).
-    /// Linux finishes registration off the UI thread.
+    /// Show the tray icon unless it is up, on the UI thread (macOS makes its status item there).
     fn show_tray(&mut self) {
         if self.tray_lost()
             && let Some(app) = self.app.clone()
         {
-            // A lost tray goes first: on Windows and macOS its drop clears the process-wide menu
-            // handler the new tray sets.
+            // A lost tray goes first, so two icons never show at once.
             self.tray = None;
-            self.tray = tray::show(app, self.taskbar.count() > 0);
+            self.tray = tray::Tray::show(app, self.taskbar.count() > 0);
         }
     }
 
     /// Keep the closed window reachable through the tray, showing it again if it was lost, or
-    /// quit. Linux quits through the app handle if its tray is unavailable while the window is
-    /// closed ([`Shell::settle_tray`]).
+    /// quit. The app quits through its handle if the tray is lost while the window is closed
+    /// ([`Shell::settle_tray`]).
     pub fn close_window(&mut self, close_to_tray: bool, tx: &mut rune::Tx) {
         #[cfg(all(unix, not(target_os = "macos")))]
         self.file_dialog.cancel();
@@ -402,12 +443,26 @@ impl Shell {
         }
     }
 
+    /// Whether closing the window leaves the app reachable through the tray: a host shows it
+    /// (showing it first if it isn't up).
+    pub fn tray_ready(&mut self) -> bool {
+        #[cfg(test)]
+        if self.app.is_none() {
+            return self.tray_stub;
+        }
+        self.show_tray();
+        !self.tray_lost() && self.tray.as_ref().is_some_and(tray::Tray::seen)
+    }
+
+    /// Headless, a tray shows from now on.
+    #[cfg(test)]
+    pub fn stub_tray(&mut self) {
+        self.tray_stub = true;
+    }
+
     /// No tray icon, or one the system no longer shows.
-    fn tray_lost(&mut self) -> bool {
-        #[cfg(any(target_os = "linux", target_os = "windows"))]
-        return self.tray.as_mut().is_none_or(|tray| tray.unavailable());
-        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-        self.tray.is_none()
+    fn tray_lost(&self) -> bool {
+        self.tray.as_ref().is_none_or(tray::Tray::unavailable)
     }
 
     /// Rune has now applied this turn's window requests and published the visibility. The tray
@@ -438,10 +493,10 @@ impl Shell {
         }
     }
 
-    /// Shows the tray icon again, its menu in the language now chosen.
-    pub fn relabel_tray(&mut self) {
-        if self.tray.take().is_some() {
-            self.show_tray();
+    /// Relabels the tray icon's menu in the language now chosen.
+    pub fn relabel_tray(&self) {
+        if let Some(tray) = &self.tray {
+            tray.relabel();
         }
     }
 
@@ -579,7 +634,7 @@ impl Shell {
         self.widget_windows.calls()
     }
 
-    /// Shows a notification, and flashes the taskbar button. Its actions come back as
+    /// Shows a notification, and flashes the taskbar button (or launcher or Dock icon). Its actions come back as
     /// [`State::toast_action`].
     pub fn notify(&self, toast: &Toast) {
         self.notifier.post(toast);
@@ -619,6 +674,29 @@ impl Shell {
         }
     }
 
+    /// Flashes the taskbar button (bounces the Dock icon) while a call rings, and stops once
+    /// none does.
+    pub fn show_ringing(&self, ringing: bool) {
+        self.taskbar.ring(ringing);
+    }
+
+    /// Keeps the computer awake at `scope` while a call runs; `None` lets it sleep again.
+    pub fn keep_awake(&mut self, scope: Option<rune::KeepAwakeScope>) {
+        self.awake.keep(scope, self.app.is_some());
+    }
+
+    /// How the computer is kept awake.
+    #[cfg(test)]
+    pub fn kept_awake(&self) -> Option<rune::KeepAwakeScope> {
+        self.awake.wanted()
+    }
+
+    /// Whether the taskbar button flashes for a ringing call.
+    #[cfg(test)]
+    pub fn ringing(&self) -> bool {
+        self.taskbar.ringing()
+    }
+
     /// The count the taskbar badge shows.
     #[cfg(test)]
     pub fn badge(&self) -> u32 {
@@ -655,6 +733,7 @@ const LINK_PREVIEWS: &str = "link_previews";
 const MAPS: &str = "maps";
 const EMOTICONS: &str = "emoticons";
 const ZOOM: &str = "zoom";
+const SYSTEM_ACCENT: &str = "system_accent";
 const CLOSE_TO_TRAY: &str = "close_to_tray";
 /// Before the name format: on showed "Last, First" names as "First, Last".
 const REVERSE_DISPLAY_NAMES: &str = "reverse_display_names";
@@ -715,6 +794,7 @@ fn write_settings(prefs: &mut Prefs, settings: &Settings) -> Result<(), rune::pr
     prefs.set(DARK_THEME, &settings.dark_theme.id())?;
     prefs.set(MESSAGE_LAYOUT, &settings.message_layout.id())?;
     prefs.set(ZOOM, &settings.zoom.percent())?;
+    prefs.set(SYSTEM_ACCENT, &settings.system_accent)?;
     prefs.set(LINK_GIFS, &settings.show_link_gifs)?;
     prefs.set(LINK_PREVIEWS, &settings.show_link_previews)?;
     prefs.set(MAPS, &settings.show_maps)?;
@@ -766,6 +846,7 @@ pub fn load_settings(prefs: &Prefs) -> Settings {
             .get::<String>(MESSAGE_LAYOUT)
             .map_or_else(MessageLayout::default, |id| MessageLayout::from_id(&id)),
         zoom: prefs.get::<u16>(ZOOM).map_or_else(Zoom::default, Zoom::from_percent),
+        system_accent: prefs.get::<bool>(SYSTEM_ACCENT).unwrap_or(true),
         close_to_tray: prefs.get::<bool>(CLOSE_TO_TRAY).unwrap_or(true),
         name_format: load_name_format(prefs, &custom_names),
         custom_names,

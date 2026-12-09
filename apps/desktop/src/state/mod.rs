@@ -28,6 +28,7 @@ mod jump;
 mod link_previews;
 mod links;
 mod location;
+mod login_item;
 mod media;
 mod message_actions;
 mod navigation;
@@ -52,8 +53,10 @@ mod scheduled;
 mod search;
 mod sections;
 mod share;
-pub use share::{ShareCopy, Shared};
+pub use share::{SHARE_SHEET, ShareCopy, ShareSheet, Shared, shareable};
 mod settings;
+pub mod shortcuts;
+pub use shortcuts::Shortcut;
 mod sign_in;
 mod slash;
 mod status_message;
@@ -63,6 +66,8 @@ mod typing;
 mod typst;
 mod updates;
 mod widgets;
+mod windows;
+pub use windows::WindowRequest;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -75,6 +80,7 @@ use matrix_core::{
     SignInInput, TimelineKey, VerificationStep,
 };
 use rune::{TextEdit, Tx};
+use rune_kit::headless::toast::{ToastEffect, ToastEvent, ToastStack};
 
 pub use account_actions::{KeyFile, KeyFileStep, KeyTransfer, PasswordForm, RecoveryKeyFor};
 pub use accounts::READ_MARKER_FADE;
@@ -88,7 +94,7 @@ pub use admin::{
     PRESET_LEVELS, RoomFields, RoomFormField, RoomSettingsDialog, RoomSettingsSection, SettingsConfirm, SettingsField,
     SpaceOrder, addable_rooms, joined_children, local_part, server_of,
 };
-pub use attachments::{AttachmentAction, can_open_attachment};
+pub use attachments::{AttachmentAction, MediaDrops, can_open_attachment};
 pub use call::Call;
 pub use call_layout::{CallLayout, CallTile, Corner, SelfView};
 pub use composer::{Composer, EditTarget, Format, ReplyTarget, VoiceMemo, markdown_styles};
@@ -97,10 +103,12 @@ pub use gifs::GifCache;
 pub use link_previews::LinkPreviews;
 pub use links::{LinkDialog, LinkStep};
 pub use location::{Camera, LocationForm, MAP_ZOOMS, MapFrame, MapPin, MapViewer};
+pub use login_item::OpenAtLogin;
 pub use media::{MediaCache, THUMBNAIL_SIZE, UploadThumbnails};
-pub use message_actions::{MessageAt, MessageHover};
+#[cfg(test)]
+pub use message_actions::CODE_COPIED_FOR;
 pub use navigation::{navigate, navigate_now};
-pub use newest::{JumpButton, NewestJump, ROOM_TIMELINE};
+pub use newest::{JumpButton, NewestJump, ROOM_TIMELINE, UNREAD_TOP};
 pub use pack_manager::{ImageForm, PackField, PackManager};
 pub use packs::{PACK_IMAGE_SIZE, RecentStickers};
 pub use panes::{Pane, PaneLayout, PaneSize, PaneWidths};
@@ -134,7 +142,7 @@ pub use suggest::{Suggestion, Trigger};
 #[cfg(test)]
 pub use themes::default_colors;
 pub use themes::{
-    Colors, CustomTheme, EditMode, Preset, Role, SavedTheme, ThemeEditor, ThemeField, ThemeId, colors_of,
+    Colors, CustomTheme, EditMode, Preset, Role, SavedTheme, SystemLook, ThemeEditor, ThemeField, ThemeId, colors_of,
     omarchy_colors,
 };
 pub use typst::{TypstForm, TypstPreview};
@@ -910,6 +918,8 @@ enum Purpose {
     Verification,
     /// Asking whether the user verified someone; a failure leaves it unknown.
     Identity,
+    /// Waking the engine's syncs after the computer slept; nothing to report.
+    Resync,
     /// Exporting or importing message keys; the key file dialog shows how it went.
     KeyFile,
     /// Linking a new device with a QR code; its dialog shows each step.
@@ -930,12 +940,18 @@ enum Purpose {
         media: MediaRef,
         path: PathBuf,
     },
-    /// Saving a file the user chose to download.
-    Save,
+    /// Saving a file the user chose to download: once saved, its menu offers to show it in its
+    /// folder.
+    Save {
+        media: MediaRef,
+        path: PathBuf,
+    },
     /// Fetching the original image for a clipboard copy.
     CopyImage,
     /// Saving an attachment in scratch before opening it with the default application.
     OpenFile(PathBuf),
+    /// Saving an attachment in scratch before handing it to the system's share sheet.
+    ShareFile(ShareSheet),
     /// Reading a room's members.
     Members {
         account: AccountId,
@@ -953,8 +969,12 @@ enum Purpose {
     /// Inviting someone.
     Invite,
     /// Opening a direct chat, from search or a member list; it opens if the account is still
-    /// the one shown.
-    DirectChat(AccountId),
+    /// the one shown in the window that asked (or the main one, once that closed).
+    DirectChat {
+        account: AccountId,
+        /// Picked by the user (a person's link): it opens even if the window shows another.
+        chosen: bool,
+    },
     /// Kicking, banning or changing a member's role, or answering a join request.
     Moderate,
     /// Changing an account's safety choices; failing, the account shows the saved ones again.
@@ -1128,6 +1148,11 @@ pub struct State {
     /// file is played again as it is, so one played again never writes its file over while it
     /// is read.
     scratch_files: HashMap<MediaRef, ScratchFile>,
+    /// A message's file saved for the share sheet, which the next `poll` shows.
+    share_sheet: Option<ShareSheet>,
+    /// Where each file the user downloaded this run was saved, so its menu can show it in its
+    /// folder ([`AttachmentAction::Reveal`]).
+    downloads: HashMap<MediaRef, PathBuf>,
     /// The [`AudioClip::id`] of the clip picked last.
     last_audio_id: u64,
     /// The [`Preview::visit`] of the item shown last.
@@ -1184,8 +1209,8 @@ pub struct State {
     pub popover: Option<Popover>,
     /// Which rooms the sidebar lists.
     pub room_filter: RoomFilter,
-    /// Which message's hover toolbar the pointer is with.
-    pub message_hover: MessageHover,
+    /// The code block whose copy button just copied it, by its key, while the button says so.
+    copied_code: Option<(String, rune_kit::CopyButtonState)>,
     pub modal: Option<Modal>,
     /// Running widgets' questions, oldest first, until answered or their run ends; the oldest
     /// shows whenever no other dialog does.
@@ -1269,8 +1294,12 @@ pub struct State {
     pub notice: Option<Notice>,
     /// A permalink that came before any account was ready: it opens with the first room list.
     pending_link: Option<matrix_core::Permalink>,
-    /// The notice on screen and since when, so it goes after a while.
-    notice_shown: Option<(String, f64)>,
+    /// Whether the app opens at login, as the system last said (Settings › General).
+    pub open_at_login: OpenAtLogin,
+    /// The notice's timer, as Rune's toast stack keeps one (its only toast is the notice, keyed
+    /// by its message): it counts down while the notice shows and waits while the pointer is
+    /// over it, so the notice goes after a while but never from under the pointer.
+    notice_timer: ToastStack<()>,
     /// Where a dialog's text field types when its dialog has just closed.
     scratch: TextEdit,
     /// Set by a timeline's scroll handler when its view nears the oldest loaded message;
@@ -1286,7 +1315,13 @@ pub struct State {
     open_timelines: Vec<(AccountId, TimelineKey)>,
     /// Subscriptions that have delivered their first snapshot; warm UI rows can precede it.
     timelines_ready: HashSet<(AccountId, TimelineKey)>,
+    /// The room windows beside the main one, and each window's own state while it isn't its
+    /// turn.
+    windows: windows::Windows,
     engine: EngineHandle,
+    /// The engine's saves that drops into other apps wait for; the engine's events pass
+    /// through it first.
+    pub media_drops: MediaDrops,
     shell: Shell,
     pending: HashMap<RequestId, Purpose>,
 }
@@ -1326,6 +1361,8 @@ impl State {
             audio: None,
             decoded_audio: Vec::new(),
             scratch_files: HashMap::new(),
+            share_sheet: None,
+            downloads: HashMap::new(),
             last_audio_id: 0,
             preview_visits: 0,
             visits: shell.visits(),
@@ -1353,7 +1390,7 @@ impl State {
             revealed_media: HashSet::new(),
             popover: None,
             room_filter: RoomFilter::All,
-            message_hover: MessageHover::default(),
+            copied_code: None,
             modal: None,
             widget_prompts: Vec::new(),
             widget_contexts: HashMap::new(),
@@ -1395,7 +1432,8 @@ impl State {
             breath: breath::Breath::Asked,
             notice: None,
             pending_link: None,
-            notice_shown: None,
+            open_at_login: OpenAtLogin::default(),
+            notice_timer: ToastStack::default(),
             scratch: TextEdit::new(""),
             near_top: Arc::new(AtomicBool::new(false)),
             at_bottom: Arc::new(AtomicBool::new(false)),
@@ -1403,7 +1441,9 @@ impl State {
             thread_near_top: Arc::new(AtomicBool::new(false)),
             open_timelines: Vec::new(),
             timelines_ready: HashSet::new(),
+            windows: windows::Windows::default(),
             engine,
+            media_drops: MediaDrops::default(),
             shell,
             pending: HashMap::new(),
         };
@@ -1498,20 +1538,38 @@ impl State {
         }
     }
 
-    /// The colours the app paints with: the theme chosen for the mode showing.
-    pub fn theme_colors(&self, system_dark: bool) -> Colors {
-        self.mode_colors(self.dark(system_dark))
+    /// The colours the app paints with: the theme chosen for the mode showing, in the system's
+    /// look.
+    pub fn theme_colors(&self, system_dark: bool, look: &SystemLook) -> Colors {
+        self.mode_colors(self.dark(system_dark), look)
     }
 
-    /// The colours of the theme chosen for light or dark mode.
-    pub fn mode_colors(&self, dark: bool) -> Colors {
+    /// The colours of the theme chosen for light or dark mode, in the system's look.
+    pub fn mode_colors(&self, dark: bool, look: &SystemLook) -> Colors {
         let id = if dark { self.settings.dark_theme } else { self.settings.light_theme };
-        self.colors_of(id, dark)
+        self.look_of(id, dark, look)
     }
 
     /// The colours `id` paints with in light or dark mode.
     pub fn colors_of(&self, id: ThemeId, dark: bool) -> Colors {
         colors_of(id, dark, self.omarchy.as_ref(), &self.settings.themes)
+    }
+
+    /// The colours `id` paints with in light or dark mode in the system's look: the Default
+    /// theme in the system's accent while the user lets it follow one, and any theme with more
+    /// contrast when the system asks for it.
+    pub fn look_of(&self, id: ThemeId, dark: bool, look: &SystemLook) -> Colors {
+        let mut colors = self.colors_of(id, dark);
+        if let (ThemeId::Preset(Preset::Default), Some(accent), true) = (id, look.accent, self.settings.system_accent) {
+            colors = colors.with_accent(accent);
+        }
+        if look.more_contrast { colors.with_more_contrast() } else { colors }
+    }
+
+    /// Lets the Default theme follow the system's accent colour, or keeps its own.
+    pub fn set_system_accent(&mut self, on: bool) {
+        self.settings.system_accent = on;
+        self.shell.save_settings(self.settings.clone());
     }
 
     // ----- engine --------------------------------------------------------------------------
@@ -1526,11 +1584,27 @@ impl State {
             self.receipts.sent(&account, &key, request);
         }
         self.pending.insert(request, purpose);
+        self.asked_here(request);
         request
     }
 
     /// Folds one engine event into the state.
     pub fn apply(&mut self, event: Event, tx: &mut Tx) {
+        // An answer goes to the room window that asked, while it is open (ADR 0005): engine
+        // events arrive in the main window's turns.
+        let request = event.request();
+        match request.and_then(|request| self.window_asked(request)) {
+            Some(window) => self.within(Some(&window), |s| s.apply_event(event, tx)),
+            None => self.apply_event(event, tx),
+        }
+        if let Some(request) = request.filter(|request| !self.pending.contains_key(request)) {
+            self.answered(request);
+        }
+        // What the engine changed in the dialog doesn't move it to the window whose turn this is.
+        self.modal_seen();
+    }
+
+    fn apply_event(&mut self, event: Event, tx: &mut Tx) {
         let location = navigation::Location::of(self);
         match event {
             Event::Finished { request, result } => self.finish(request, result),
@@ -1706,7 +1780,8 @@ impl State {
                 self.accounts.set_room_list(&account, list);
                 // Its drafts are read once its rooms are known: the store keeps them by room.
                 self.list_drafts(&account);
-                self.cancel_memos_in_replaced_rooms(&account);
+                self.cancel_memos_in_replaced_rooms();
+                self.in_other_windows(State::cancel_memos_in_replaced_rooms);
                 // A room turning public (or private) may hold back (or show) its media: the
                 // preview's, and what its rows on screen load.
                 self.safety_changed();
@@ -1777,7 +1852,8 @@ impl State {
                     .get(&account)
                     .and_then(|data| data.timeline(&key))
                     .map_or(0, |timeline| timeline.entries.len().saturating_sub(1));
-                let incoming_while_away = !self.window_focused && diffs.iter().any(|diff| {
+                let focused = self.focused_on(&account, &key);
+                let incoming_while_away = !focused && diffs.iter().any(|diff| {
                     let other = |entry: &matrix_core::TimelineEntry| matches!(&entry.kind, matrix_core::EntryKind::Message(message) if message.sender_id != account.as_str() && !message.pending);
                     match diff {
                         matrix_core::TimelineDiff::PushBack(entry) => other(entry),
@@ -1786,9 +1862,9 @@ impl State {
                         _ => false,
                     }
                 });
-                let following_live = self.window_focused
+                let following_live = focused
                     && key.thread.is_none()
-                    && self.at_bottom.load(Ordering::Relaxed)
+                    && self.at_bottom_of(&account, &key)
                     && !diffs.iter().any(|diff| matches!(diff, matrix_core::TimelineDiff::Reset(_)))
                     && self
                         .accounts
@@ -1837,7 +1913,7 @@ impl State {
                 // A room's change can name a sender its open thread still shows as an ID.
                 self.fill_known_senders(&account, &key.room_id);
                 self.refresh_message_people();
-                if self.window_focused {
+                if focused {
                     self.mark_timeline_read(account, key);
                 }
                 self.request_timeline_media();
@@ -1924,13 +2000,12 @@ impl State {
                 self.request_avatars();
             }
             Event::DirectChat { request, room_id } => match self.pending.get(&request).cloned() {
-                Some(Purpose::DirectChat(account)) if self.nav.account.as_ref() == Some(&account) => {
-                    self.open_room(&account, &room_id);
+                Some(Purpose::DirectChat { account, chosen }) => {
+                    self.direct_chat_ready(&account, &room_id, None, chosen);
                 }
                 // The chat is there: open it and call.
-                Some(Purpose::DirectCall { account, video }) if self.nav.account.as_ref() == Some(&account) => {
-                    self.open_room(&account, &room_id);
-                    self.start_call(video);
+                Some(Purpose::DirectCall { account, video }) => {
+                    self.direct_chat_ready(&account, &room_id, Some(video), false);
                 }
                 _ => {}
             },
@@ -2032,6 +2107,7 @@ impl State {
                 let replaced = self.call.as_ref().is_some_and(|shown| shown.info.call != call);
                 if !replaced {
                     self.call = None;
+                    self.keep_awake_for_call();
                     if self.popover == Some(Popover::CallLayout) {
                         self.popover = None;
                     }
@@ -2064,7 +2140,7 @@ impl State {
                 ));
             }
             Event::IncomingCall(ring) => {
-                if !self.window_focused {
+                if !self.any_window_focused() {
                     self.notify_ring(&ring, tx);
                 }
                 self.rings.retain(|known| !(known.account == ring.account && known.room_id == ring.room_id));
@@ -2156,10 +2232,25 @@ impl State {
         for video in &changes.removed {
             call.watched.remove(video);
         }
+        self.keep_awake_for_call();
         for video in changes.removed {
             self.dispatch(Command::UnwatchVideo(video), Purpose::CallVideo);
         }
         self.sync_watching();
+    }
+
+    /// Keeps the computer awake while a call runs: the display too while it has video (a camera,
+    /// a shared screen, or a video call), the system alone otherwise; asleep again once it ends.
+    fn keep_awake_for_call(&mut self) {
+        let scope = self.call.as_ref().map(|call| {
+            let info = &call.info;
+            let video = info.video
+                || info.camera.is_some()
+                || info.screen.is_some()
+                || info.participants.iter().any(|someone| someone.camera.is_some() || someone.screen.is_some());
+            if video { rune::KeepAwakeScope::Display } else { rune::KeepAwakeScope::System }
+        });
+        self.shell.keep_awake(scope);
     }
 
     /// Has the engine stream `videos` into their images.
@@ -2181,7 +2272,8 @@ impl State {
         if !layout_menu && self.popover == Some(Popover::CallLayout) {
             self.popover = None;
         }
-        let shows = self.window_visible && self.call_here().is_some();
+        // Whichever window shows the stage: the others work out the same plan.
+        let shows = self.window_visible && self.call_here().is_some() || self.call_shown_elsewhere();
         let Some(call) = self.call.as_mut() else { return };
         // Called every frame: the plan is worked out again only when what it reads changed.
         let key = (shows, call.videos_key());
@@ -2253,8 +2345,10 @@ impl State {
         self.dispatch(Command::SetCallMedia(MediaToggle::Screen(on)), Purpose::Call);
     }
 
-    /// Rings aloud while a call rings (and the user wants the sound), silent otherwise.
+    /// Rings aloud while a call rings (and the user wants the sound), silent otherwise; the
+    /// taskbar button flashes while it rings, either way.
     fn sound_ring(&mut self) {
+        self.shell.show_ringing(!self.rings.is_empty());
         let wanted = self.settings.ring_sound && !self.rings.is_empty();
         if !wanted {
             self.ring_sound = None;
@@ -2385,7 +2479,17 @@ impl State {
                     let (account, added) = (account.clone(), *added);
                     self.pack_edited(request, account, added, None);
                 }
-                Purpose::OpenFile(path) => self.shell.open_file(path.clone()),
+                // The sheet shows from the next frame's `poll`, which has the `Tx` it needs.
+                Purpose::ShareFile(sheet) => self.share_sheet = Some(sheet.clone()),
+                Purpose::OpenFile(path) => {
+                    if let Err(error) = self.shell.open_path(path) {
+                        self.notice = Some(Notice::problem(tf!("notice.open_attachment", error = error)));
+                    }
+                }
+                Purpose::Save { media, path } => {
+                    let (media, path) = (media.clone(), path.clone());
+                    self.download_saved(media, path);
+                }
                 Purpose::Layout(account) => self.save_layout_again(account.clone()),
                 // Something saved while this list was on its way is listed now.
                 Purpose::Saved(account) => self.saved_changed(&account.clone()),
@@ -2431,6 +2535,7 @@ impl State {
                 // free. (Removing an account forgets its edits on their way.)
                 self.set_edit_aside(*edit);
                 self.resume_edits();
+                self.in_other_windows(State::resume_edits);
             }
             Purpose::MessageAction => self.notice = Some(Notice::problem(tf!("notice.message_action", error = error))),
             Purpose::Command => self.notice = Some(Notice::problem(tf!("notice.command", error = error))),
@@ -2443,15 +2548,7 @@ impl State {
             Purpose::LiveShare(..) => self.notice = Some(Notice::problem(tf!("notice.command", error = error))),
             Purpose::Places => self.places_failed(request, error),
             // Only the latest jump says it found nothing, and only while its room shows.
-            Purpose::Locate if self.locating.as_ref().is_some_and(|(asked, _, _)| *asked == request) => {
-                if let Some((_, account, room)) = self.locating.take()
-                    && self.nav.account.as_ref() == Some(&account)
-                    && self.active_room_id() == Some(room.as_str())
-                {
-                    self.notice = Some(Notice::problem(t!("search.message_unavailable").to_owned()));
-                }
-            }
-            Purpose::Locate => {}
+            Purpose::Locate => self.locate_failed(request),
             Purpose::Schedule => self.notice = Some(Notice::problem(tf!("notice.schedule", error = error))),
             Purpose::Scheduling { owner, draft } => {
                 self.notice = Some(Notice::problem(tf!("notice.schedule", error = error)));
@@ -2566,12 +2663,13 @@ impl State {
                 }
                 self.video_failed(&media, &error);
             }
-            Purpose::Save => self.notice = Some(Notice::problem(tf!("notice.save", error = error))),
+            Purpose::Save { .. } => self.notice = Some(Notice::problem(tf!("notice.save", error = error))),
             Purpose::CopyImage => self.notice = Some(Notice::problem(tf!("notice.copy_image", error = error))),
             Purpose::OpenFile(_) => self.notice = Some(Notice::problem(tf!("notice.open_attachment", error = error))),
+            Purpose::ShareFile(_) => self.notice = Some(Notice::problem(tf!("notice.share", error = error))),
             Purpose::RecoveryKey | Purpose::Security => self.notice = Some(Notice::problem(error)),
             Purpose::Verification => self.verification_failed(request, error),
-            Purpose::Identity => {}
+            Purpose::Identity | Purpose::Resync => {}
             Purpose::KeyFile => self.key_file_failed(request, error),
             Purpose::LinkDevice => {
                 if let Some(Modal::LinkDevice { flow, .. }) = &mut self.modal {
@@ -2655,24 +2753,28 @@ impl State {
             }
             Purpose::Poll => self.notice = Some(Notice::problem(tf!("notice.poll", error = error))),
             Purpose::Permalink => self.link_failed(request, error),
-            Purpose::DirectChat(_) | Purpose::DirectCall { .. } => {
+            Purpose::DirectChat { .. } | Purpose::DirectCall { .. } => {
                 self.notice = Some(Notice::problem(tf!("notice.direct_chat", error = error)));
             }
         }
     }
 
-    /// Keeps the engine following exactly the timelines on screen (the room, and its thread when
-    /// one is open): closes the ones no longer shown, opens the new ones. Call after anything that
-    /// changes what is shown.
+    /// Keeps the engine following exactly the timelines on screen in any window (the room, and
+    /// its thread when one is open): closes the ones no longer shown, opens the new ones. Call
+    /// after anything that changes what is shown.
     fn sync_timeline(&mut self) {
-        let mut shown = Vec::new();
-        if let (Some(account), Some(room_id), Screen::Chat) = (&self.nav.account, self.active_room_id(), self.screen())
+        // A room shows in one window at a time (ADR 0005): the room an account comes back to
+        // here stays in the window that shows it now.
+        if let Some(account) = self.nav.account.clone()
+            && let Some(room_id) = self.nav.rooms.get(&account)
+            && self.window_showing(&account, room_id).is_some()
         {
-            shown.push((account.clone(), TimelineKey::room(room_id)));
-            if let Some(root) = self.active_thread() {
-                shown.push((account.clone(), TimelineKey::thread(room_id, root)));
-            }
+            self.nav.rooms.remove(&account);
+            self.nav.threads.remove(&account);
         }
+        let shown = self.shown_here();
+        // What this window showed until now: what it keeps of a timeline goes with it.
+        let before: Vec<_> = [&self.composer, &self.thread_composer].iter().filter_map(|c| c.owner.clone()).collect();
         let visiting = shown.first().map(|(account, key)| (account.clone(), key.room_id.clone()));
         // Another room (or none) closes the side panel; the same room's timeline opening again
         // after it failed to keeps it.
@@ -2709,13 +2811,15 @@ impl State {
         if !moved.is_empty() {
             self.settle_typing(&moved);
         }
-        let (gone, kept): (Vec<_>, Vec<_>) = self.open_timelines.drain(..).partition(|open| !shown.contains(open));
+        let anywhere = self.shown_anywhere();
+        let (gone, kept): (Vec<_>, Vec<_>) = self.open_timelines.drain(..).partition(|open| !anywhere.contains(open));
         for (account, key) in gone {
-            if key.thread.is_none() {
+            let here = before.contains(&(account.clone(), key.clone()));
+            if here && key.thread.is_none() {
                 self.near_top.store(false, Ordering::Relaxed);
                 self.at_bottom.store(false, Ordering::Relaxed);
                 self.newest_jump.timeline_changed();
-            } else {
+            } else if here {
                 self.thread_near_top.store(false, Ordering::Relaxed);
             }
             self.accounts.timeline_closed(&account, &key);
@@ -2728,13 +2832,13 @@ impl State {
             self.engine.send(Command::CloseTimeline { account, key });
         }
         self.open_timelines = kept;
-        for (account, key) in shown {
+        for (account, key) in anywhere {
             if self.open_timelines.contains(&(account.clone(), key.clone())) {
                 continue;
             }
             self.accounts.timeline_opened(&account, &key);
             // Whatever was shown before (another room, or none), the button waits for this one.
-            if key.thread.is_none() {
+            if key.thread.is_none() && shown.contains(&(account.clone(), key.clone())) {
                 self.newest_jump.timeline_changed();
             }
             // A thread kept from before shows the senders the room has named since.
@@ -2789,8 +2893,41 @@ impl State {
     /// The app is quitting: the read positions still held back go now, and the engine waits a
     /// moment for them, so the rooms just read stay read on the next start.
     pub fn quitting(&mut self) {
+        // What the room windows' composers hold, as their windows don't lose focus first.
+        self.in_other_windows(|s| {
+            s.write_drafts(std::time::Instant::now(), true);
+        });
         for command in self.receipts.flush() {
             self.dispatch(command, Purpose::Read);
+        }
+    }
+
+    /// Quits the app (the tray's Quit), asking first while a call runs: quitting leaves it.
+    pub fn quit(&mut self, tx: &mut rune::Tx) {
+        if self.call.is_none() || self.shell.confirm_quit() {
+            tx.quit();
+        }
+    }
+
+    /// The system asks to quit the app (macOS: ⌘Q, the Dock's Quit): during a call, only once
+    /// the user agreed.
+    pub fn quit_requested(&mut self) -> rune::QuitResponse {
+        if self.call.is_none() || self.shell.confirm_quit() {
+            rune::QuitResponse::Quit
+        } else {
+            rune::QuitResponse::Defer
+        }
+    }
+
+    /// The user closes the window. Closing quits when the app doesn't stay in the tray: during
+    /// a call, only once the user agreed.
+    pub fn close_requested(&mut self) -> rune::CloseResponse {
+        // Closed to a tray that shows, the app (and its call) goes on.
+        let stays = self.settings.close_to_tray && self.shell.tray_ready();
+        if stays || self.call.is_none() || self.shell.confirm_quit() {
+            rune::CloseResponse::Close
+        } else {
+            rune::CloseResponse::Defer
         }
     }
 
@@ -2831,6 +2968,15 @@ impl State {
         self.shell.settle_tray();
     }
 
+    /// The computer slept, woke or locked (`App::on_power`). Waking, the accounts sync again at
+    /// once: a wait begun before sleeping would otherwise still run its course. Nothing follows
+    /// a lock: the app has no away status to set.
+    pub fn power_changed(&mut self, event: rune::PowerEvent) {
+        if let rune::PowerEvent::DidWake { .. } = event {
+            self.dispatch(Command::Resync, Purpose::Resync);
+        }
+    }
+
     /// The window gained or lost focus. Coming back marks what is on screen read: messages that
     /// arrived while away count as unread until the user is back.
     pub fn focus_changed(&mut self, focused: bool) {
@@ -2844,14 +2990,17 @@ impl State {
             // `omarchy_theme_read`.
             self.shell.read_omarchy_theme();
         }
-        // Linked GIFs play only while someone can see them.
+        // Failed GIFs on screen are fetched again now.
         self.fetch_linked(std::time::Instant::now());
         if !focused {
             self.write_drafts(std::time::Instant::now(), true);
             return;
         }
         self.breath.ask();
-        for (account, key) in self.open_timelines.clone() {
+        for (account, key) in self.shown_here() {
+            if !self.open_timelines.contains(&(account.clone(), key.clone())) {
+                continue;
+            }
             self.unmark(&account, &key.room_id);
             self.accounts.mark_read(&account, &key.room_id);
             self.conversation_seen(&account, &key.room_id);
@@ -2879,8 +3028,11 @@ impl State {
         {
             changed |= self.poll_location_consent(tx);
         }
-        // Whatever closed or replaced a dialog since, a widget's question shows once none does.
-        changed |= self.settle_widget_prompts();
+        // Whatever closed or replaced a dialog since, a widget's question shows once none does,
+        // in the main window.
+        if !self.in_room_window() {
+            changed |= self.settle_widget_prompts();
+        }
         changed |= self.accounts.poll_timelines(tx, self.reduced_motion.get());
         let now = std::time::Instant::now();
         for command in self.receipts.due(now) {
@@ -2891,17 +3043,20 @@ impl State {
         }
         // Images decoded since the last frame count at their exact size from now on.
         changed |= self.media.measure();
-        changed |= self
-            .upload_thumbnails
-            .sync(&self.media, self.composer.attachments.iter().chain(&self.thread_composer.attachments));
+        // Every window's composers: a thumbnail another window shows stays.
+        let mut thumbnails = std::mem::take(&mut self.upload_thumbnails);
+        changed |= thumbnails.sync(&self.media, self.all_composers().flat_map(|c| c.attachments.iter()));
+        self.upload_thumbnails = thumbnails;
         changed |= self.preview.as_mut().is_some_and(|preview| preview.content.poll());
         // However the preview moved (a key, an arrow, a thumbnail, opening), its thumbnail shows.
-        if std::mem::take(&mut self.reveal_thumbnail)
+        if self.preview_here().is_some()
+            && std::mem::take(&mut self.reveal_thumbnail)
             && let Some(preview) = self.preview.as_ref().filter(|preview| preview.batch.len() > 1)
         {
             tx.scroll_into_view_in("preview-strip", format!("preview-thumb-{}", preview.index));
         }
         changed |= self.call.as_mut().is_some_and(Call::measure_videos);
+        self.show_share_sheet(tx);
         self.retry_due(now, tx);
         self.search_people(now);
         self.search_gifs(now);
@@ -2912,6 +3067,7 @@ impl State {
         changed |= self.position_message(tx);
         changed |= self.newest_jump.poll(tx);
         changed |= self.expire_flash(now, tx);
+        changed |= self.expire_copied_code(tx.clock());
         self.resume_refused();
         // Whatever stripped a pill into a code block since the last frame is taken back.
         changed |= self.composer.keep_pills() | self.thread_composer.keep_pills();
@@ -2950,12 +3106,14 @@ impl State {
             if !flag.swap(false, Ordering::Relaxed) {
                 continue;
             }
-            if let Some((account, key)) =
-                self.open_timelines.iter().find(|(_, key)| key.thread.is_some() == thread).cloned()
+            // This window's timeline: another window's are its own to load.
+            if let Some(open) = self.shown_here().into_iter().find(|(_, key)| key.thread.is_some() == thread)
+                && self.open_timelines.contains(&open)
             {
-                changed |= self.load_older(account, key);
+                changed |= self.load_older(open.0, open.1);
             }
         }
+        self.poll_windows(tx);
         changed
     }
 
@@ -2999,10 +3157,15 @@ impl State {
     }
 
     /// Moves animations driven by the clock (seconds since start, virtual when headless) on:
-    /// the backdrop of the sign-in and launch screens, while it shows in a focused window. True
-    /// when that changed what shows.
+    /// the backdrop of the sign-in and launch screens, while it shows in a focused window, and
+    /// holds animated pictures while the window isn't focused. True when that changed what
+    /// shows.
     pub fn animate(&mut self, clock: f64, tx: &mut Tx) -> bool {
         let (focused, still) = (self.window_focused, self.reduced_motion.get());
+        // Animated pictures (linked GIFs, stickers, custom emoji) hold their frame while the
+        // window isn't focused, and for good while the system asks for reduced motion. Rune
+        // makes asking for the state it is in a no-op.
+        tx.set_animated_images_paused(!focused || still);
         // Each change of visibility wakes this poll once.
         self.window_visible = tx.window_visible();
         // A memo whose microphone failed ends now, with why, rather than on send.
@@ -3026,7 +3189,9 @@ impl State {
         // focused window.
         self.sync_watching();
         let stage = self.call_here().is_some();
-        if let Some(call) = self.call.as_mut() {
+        // The window showing the stage moves its glow; the others leave it be.
+        let elsewhere = !stage && self.call_shown_elsewhere();
+        if let Some(call) = self.call.as_mut().filter(|_| !elsewhere) {
             if !stage || !focused || still {
                 call.glow.pause();
             } else {
@@ -3223,7 +3388,7 @@ impl State {
             HashSet::new()
         };
         let mut wanted: Vec<String> = shown.iter().filter(|url| self.gifs.wants(url, now)).cloned().collect();
-        self.gifs.show(shown, self.window_focused);
+        self.gifs.show(shown);
         wanted.sort_unstable();
         // One shown before (a chat opened again) plays from its kept file at once, as does one
         // stopped to make room, once there is room again.
@@ -3245,7 +3410,7 @@ impl State {
         let mut wanted: Vec<String> =
             previews.iter().filter(|url| self.picker.players.wants(url, now)).cloned().collect();
         self.picker.players.keep_still(previews.clone());
-        self.picker.players.show(previews, self.window_focused);
+        self.picker.players.show(previews);
         wanted.sort_unstable();
         wanted.retain(|url| !self.picker.players.reuse(url));
         for url in wanted {
@@ -3844,12 +4009,21 @@ impl State {
     /// Sends the user-directory searches (the top bar's, the invite dialog's, the new chat's)
     /// whose text has rested by `now`.
     pub fn search_people(&mut self, now: std::time::Instant) {
-        let Some(account) = self.nav.account.clone() else { return };
-        self.search_destinations(now, &account);
-        if let Some(term) = self.invite_search.due(now) {
+        // The invite dialog searches as the account it invites into, in whichever window it
+        // shows; its search left behind by a closed dialog is let go.
+        if let Some(term) = self.invite_search.due(now)
+            && let Some(Modal::Invite { account, .. }) = &self.modal
+        {
             let request = self.dispatch(Command::SearchPeople { account: account.clone(), term }, Purpose::People);
             self.invite_search.request = Some(request);
         }
+        // The top bar and the new chat are the main window's: a room window has neither, and
+        // its account may be another.
+        if self.in_room_window() {
+            return;
+        }
+        let Some(account) = self.nav.account.clone() else { return };
+        self.search_destinations(now, &account);
         if let Some(term) = self.chat_search.due(now) {
             let request = self.dispatch(Command::SearchPeople { account, term }, Purpose::People);
             self.chat_search.request = Some(request);
@@ -3897,9 +4071,12 @@ impl State {
     fn open_chat(&mut self, command: impl FnOnce(AccountId) -> Command) {
         let Some(account) = self.nav.account.clone() else { return };
         self.popover = None;
-        self.reset_search();
-        self.chat_search = PeopleSearch::default();
-        let purpose = Purpose::DirectChat(account.clone());
+        // The searches it may come from are the main window's.
+        if !self.in_room_window() {
+            self.reset_search();
+            self.chat_search = PeopleSearch::default();
+        }
+        let purpose = Purpose::DirectChat { account: account.clone(), chosen: false };
         self.dispatch(command(account), purpose);
     }
 
@@ -4182,6 +4359,8 @@ impl State {
         let visit = self.preview_visits;
         let room_id = key.room_id.clone();
         self.preview = Some(Preview { account, room_id, attachment, media, content, batch, index, visit });
+        // It shows in the window it opens in, even over one another window showed.
+        self.preview_shown_here();
         self.load_preview_item(&item);
         self.request_timeline_media();
     }
@@ -4516,7 +4695,10 @@ impl State {
     /// Asks where to save a file, then saves it there.
     fn download(&mut self, account: AccountId, media: MediaRef, name: &str, tx: &mut Tx) {
         self.shell.pick_save_path(tx, name, move |s, path| {
-            s.dispatch(Command::SaveMedia { account, media, path }, Purpose::Save);
+            s.dispatch(
+                Command::SaveMedia { account, media: media.clone(), path: path.clone() },
+                Purpose::Save { media, path },
+            );
         });
     }
 
@@ -4535,6 +4717,10 @@ impl State {
     }
 
     fn remember_account(&mut self) {
+        // The account the app opens with is the main window's.
+        if self.in_room_window() {
+            return;
+        }
         // A remembered account may still be restoring. Other accounts arriving first must
         // neither replace it on screen nor overwrite the saved choice.
         if self.nav.account.as_ref().is_some_and(|id| self.accounts.get(id).is_none()) {
@@ -4557,12 +4743,16 @@ impl State {
 
     pub fn select_account(&mut self, id: &AccountId) {
         if self.accounts.get(id).is_some() {
-            if self.nav.account.as_ref() != Some(id) {
+            let changed = self.nav.account.as_ref() != Some(id);
+            // The top bar's search is the main window's: a room window moving on leaves it.
+            if changed && !self.in_room_window() {
                 self.reset_search();
             }
             self.nav.account = Some(id.clone());
             self.remember_account();
-            if matches!(self.modal, Some(Modal::SignIn)) {
+            // A sign-in done (another account now shown where it showed) closes; another
+            // window moving on leaves it going.
+            if changed && matches!(self.modal_here(), Some(Modal::SignIn)) {
                 self.close_modal();
             }
             self.sync_timeline();
@@ -4636,6 +4826,10 @@ impl State {
 
     pub fn select_room(&mut self, room_id: &str) {
         let Some(account) = self.nav.account.clone() else { return };
+        // A room shows in one window at a time: the window showing it comes forward instead.
+        if self.focus_room_window(&account, room_id) {
+            return;
+        }
         self.unmark(&account, room_id);
         self.accounts.mark_read(&account, room_id);
         self.conversation_seen(&account, room_id);
@@ -4669,6 +4863,9 @@ impl State {
 
     /// Shows a room of any account in a scope whose sidebar lists it.
     pub fn open_room(&mut self, account: &AccountId, room_id: &str) {
+        if self.focus_room_window(account, room_id) {
+            return;
+        }
         let Some(data) = self.accounts.get(account) else { return };
         let current = self.nav.scopes.get(account).cloned().unwrap_or(Scope::Home);
         let lists = |scope: &Scope| {
@@ -4800,6 +4997,19 @@ impl State {
         }
     }
 
+    /// The direct chat asked for in this window is ready: it opens, and calls (`Some(video)`),
+    /// while the window still shows the account that asked, or in the account the user `chosen`.
+    fn direct_chat_ready(&mut self, account: &AccountId, room_id: &str, call: Option<bool>, chosen: bool) {
+        if !chosen && self.nav.account.as_ref() != Some(account) {
+            return;
+        }
+        self.open_room_and(account, room_id, |s| {
+            if let Some(video) = call {
+                s.start_call(video);
+            }
+        });
+    }
+
     /// Calls someone in the direct chat with them, starting that chat if there is none.
     pub fn call_person(&mut self, user_id: &str, video: bool) {
         let Some(account) = self.nav.account.clone() else { return };
@@ -4810,10 +5020,7 @@ impl State {
             .and_then(|data| data.direct_chat_with(user_id))
             .map(|room| room.room_id.clone());
         match existing {
-            Some(room_id) => {
-                self.open_room(&account, &room_id);
-                self.start_call(video);
-            }
+            Some(room_id) => self.open_room_and(&account, &room_id, |s| s.start_call(video)),
             None => {
                 let purpose = Purpose::DirectCall { account: account.clone(), video };
                 self.dispatch(Command::OpenDirectChat { account, user_id: user_id.to_owned() }, purpose);
@@ -4851,29 +5058,6 @@ impl State {
         // The sticker and GIF picker's previews go with it.
         if picking {
             self.request_gifs();
-        }
-    }
-
-    /// Whether something floats over the timeline that `target`'s composer writes to, which its
-    /// rows must not hover through: a popover, or that composer's suggestions. Two popovers
-    /// open from inside a timeline leave it live, as they always did: the message menu is modal
-    /// already, and a message's people list keeps the keyboard on what opened it.
-    pub fn timeline_covered(&self, target: ComposerTarget) -> bool {
-        let popover = self
-            .popover
-            .as_ref()
-            .is_some_and(|popover| !matches!(popover, Popover::MessageMenu { .. } | Popover::MessagePeople { .. }));
-        popover || self.suggestions(target).is_some()
-    }
-
-    /// A popover's field must dismiss before the editor consumes Escape to blur itself.
-    pub fn popover_input_key(&mut self, key: &rune::KeyEvent, tx: &mut Tx) -> bool {
-        if key.key == rune::Key::Escape && self.popover.is_some() {
-            self.close_popover();
-            tx.blur();
-            true
-        } else {
-            false
         }
     }
 
@@ -5368,8 +5552,10 @@ impl State {
     pub fn open_settings(&mut self) {
         self.popover = None;
         self.modal = Some(Modal::Settings(SettingsSection::default()));
+        self.dialog_here();
         self.third_party_shown = false;
         self.reset_name_format_draft();
+        self.read_open_at_login();
     }
 
     /// Shows or hides the full third-party list in Settings → Info.
@@ -5383,10 +5569,12 @@ impl State {
             self.reset_name_format_draft();
         }
         self.modal = Some(Modal::Settings(section));
+        self.dialog_here();
         match section {
             SettingsSection::Sessions => self.load_sessions(),
             SettingsSection::VoiceVideo => self.list_devices(),
             SettingsSection::Profile => self.load_profile(),
+            SettingsSection::General => self.read_open_at_login(),
             _ => {}
         }
     }
@@ -5401,6 +5589,7 @@ impl State {
         }
         self.popover = None;
         self.modal = Some(Modal::Settings(SettingsSection::Profile));
+        self.dialog_here();
         self.reset_name_format_draft();
         self.load_profile();
     }
@@ -5649,6 +5838,7 @@ impl State {
         self.sign_in.resume = None;
         if !self.accounts.is_empty() {
             self.modal = Some(Modal::SignIn);
+            self.dialog_here();
         }
         self.popover = None;
     }
@@ -5913,6 +6103,7 @@ impl State {
         self.popover = None;
         self.poll_form = PollForm::new(target, account, key);
         self.modal = Some(Modal::Poll);
+        self.dialog_here();
     }
 
     /// Sends the poll being written to the timeline it was opened from, wherever the user is now.
@@ -6122,6 +6313,11 @@ impl State {
     pub fn files_picked(&mut self, picked_for: PickFor, paths: &[PathBuf]) {
         match picked_for {
             PickFor::Attachments { target, account, key } => {
+                let room_id = key.room_id.clone();
+                let routed = PickFor::Attachments { target, account: account.clone(), key: key.clone() };
+                if self.in_window_showing(&account, &room_id, |s| s.files_picked(routed, paths)) {
+                    return;
+                }
                 if self.nav.account.as_ref() == Some(&account)
                     && self.composer_key(target).as_ref() == Some(&key)
                     && self.composer(target).editing.is_none()
@@ -6259,6 +6455,31 @@ impl State {
         self.drop_hover = false;
     }
 
+    /// Plain text dropped onto a composer from another app: it goes where it was dropped (the
+    /// field's byte under the drop point), else at the caret, as a paste of it would, and the
+    /// field takes focus.
+    pub fn drop_text_into_composer(&mut self, target: ComposerTarget, text: &str, tx: &mut Tx) {
+        let text = text.to_owned();
+        let place = move |s: &mut State, at: Option<usize>, tx: &mut Tx| {
+            s.insert_dropped_text(target, at, &text);
+            tx.focus(composer_field(target), false);
+        };
+        match tx.drop_point() {
+            Some(point) => tx.text_offset_at(composer_field(target), point.window_x, point.window_y, place),
+            None => place(self, None, tx),
+        }
+    }
+
+    /// Inserts dropped `text` into a composer at byte `at` (else at the caret), as pasted.
+    pub fn insert_dropped_text(&mut self, target: ComposerTarget, at: Option<usize>, text: &str) {
+        if let Some(at) = at {
+            self.composer_mut(target).edit.set_caret(at);
+        }
+        if !self.paste_into_composer(target, &rune::clipboard::ClipboardContent::new(text)) {
+            self.composer_mut(target).edit.paste(text);
+        }
+    }
+
     pub fn set_zoom(&mut self, zoom: Zoom) {
         self.settings.zoom = zoom;
         self.shell.save_settings(self.settings.clone());
@@ -6315,27 +6536,38 @@ impl State {
     fn expire_notice(&mut self, tx: &mut Tx) -> bool {
         /// Long enough to read a sentence or two, in seconds.
         const SHOWN_FOR: f64 = 6.0;
+        let now = tx.clock();
         let Some(Notice { message, .. }) = &self.notice else {
-            self.notice_shown = None;
+            if self.notice_timer.front().is_some() {
+                self.notice_timer.step(ToastEvent::Dismissed { id: None, now });
+            }
             return false;
         };
-        let clock = tx.clock();
-        let due = match &self.notice_shown {
-            Some((shown, due)) if shown == message => *due,
-            _ => {
-                self.notice_shown = Some((message.clone(), clock + SHOWN_FOR));
-                clock + SHOWN_FOR
-            }
-        };
-        if clock >= due {
-            self.notice = None;
-            self.notice_shown = None;
-            return true;
+        // Another message starts its own time; the same one set again keeps what it had left.
+        if self.notice_timer.front().is_none_or(|shown| shown.key != *message) {
+            self.notice_timer.step(ToastEvent::Dismissed { id: None, now });
+            let shown = ToastEvent::Shown { key: message.clone(), options: (), secs: Some(SHOWN_FOR), now };
+            self.notice_timer.step(shown);
         }
-        // One deadline on the frame clock, the same at every poll, rather than polling while it
-        // shows.
-        tx.wake_at(due);
-        false
+        let mut gone = false;
+        for effect in self.notice_timer.step(ToastEvent::Tick { now }) {
+            match effect {
+                ToastEffect::Closed(_) => gone = true,
+                // One deadline on the frame clock rather than polling while it shows.
+                ToastEffect::WakeAt(due) => tx.wake_at(due),
+                ToastEffect::Pulse(_) => {}
+            }
+        }
+        if gone {
+            self.notice = None;
+        }
+        gone
+    }
+
+    /// The pointer came over the notice (`over`) or left it: its time waits while it is there.
+    pub fn hover_notice(&mut self, over: bool, tx: &mut Tx) {
+        let now = tx.clock();
+        self.notice_timer.step(if over { ToastEvent::PointerOver { now } } else { ToastEvent::PointerLeft { now } });
     }
 
     pub fn dismiss_notice(&mut self) {

@@ -649,16 +649,14 @@ impl State {
 
     /// A room just replaced shows its successor banner in place of its composers: a memo being
     /// recorded there would go on with no way to stop it, so it is dropped.
-    pub(super) fn cancel_memos_in_replaced_rooms(&mut self, account: &AccountId) {
+    pub(super) fn cancel_memos_in_replaced_rooms(&mut self) {
         for target in [ComposerTarget::Room, ComposerTarget::Thread] {
             let replaced = self.composer(target).voice.as_ref().is_some_and(|memo| {
                 let (owner, key) = &memo.timeline;
-                owner == account
-                    && self
-                        .accounts
-                        .get(account)
-                        .and_then(|data| data.room_unindexed(&key.room_id))
-                        .is_some_and(|room| room.successor.is_some())
+                self.accounts
+                    .get(owner)
+                    .and_then(|data| data.room_unindexed(&key.room_id))
+                    .is_some_and(|room| room.successor.is_some())
             });
             if replaced && let Some(memo) = self.composer_mut(target).voice.take() {
                 memo.recorder.cancel();

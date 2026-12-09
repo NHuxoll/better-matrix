@@ -14,7 +14,7 @@ use super::theme::{Palette, font};
 use crate::i18n::{Language, t, tf};
 use crate::state::{
     AccountData, ContactStep, Emoticons, GifKey, MessageLayout, NameFormat, Popover, SelectFor, SettingsSection, State,
-    Zoom,
+    SystemLook, Zoom,
 };
 use crate::third_party;
 use matrix_core::{ContactDetail, ContactKind, OfflineDevice, RecoveryStatus, Session, SignInMethod};
@@ -25,7 +25,7 @@ const MAX_BODY: f32 = 840.0;
 /// How much of the whole window (rail and sidebar included) the modal takes, each way.
 const SHARE: f32 = 0.9;
 
-pub fn settings(s: &State, section: SettingsSection, window: [f32; 2], p: &Palette) -> El {
+pub fn settings(s: &State, section: SettingsSection, window: [f32; 2], look: &SystemLook, p: &Palette) -> El {
     let [w, h] = window;
     let nav_width = (w * SHARE * 0.30).clamp(148.0, 220.0);
     let content_width = w * SHARE - nav_width;
@@ -52,7 +52,7 @@ pub fn settings(s: &State, section: SettingsSection, window: [f32; 2], p: &Palet
     let body = match section {
         SettingsSection::General => general(s, p),
         // The page's width inside its padding, for how many theme cards fit side by side.
-        SettingsSection::Appearance => appearance(s, content_width.min(MAX_BODY) - 2.0 * gutter, p),
+        SettingsSection::Appearance => appearance(s, content_width.min(MAX_BODY) - 2.0 * gutter, look, p),
         SettingsSection::MessagesMedia => messages_media(s, p),
         SettingsSection::Profile => profile(s, p),
         SettingsSection::Notifications => notifications(s, p),
@@ -269,6 +269,17 @@ fn general(s: &State, p: &Palette) -> El {
     let close_to_tray = switch_row(close_label, Some(close_hint), s.settings.close_to_tray, p)
         .key("close-to-tray")
         .on_press(|s: &mut State| s.set_close_to_tray(!s.settings.close_to_tray));
+    // Shown once the system said where it stands, and only where it can.
+    let open_at_login = s.open_at_login.shown().map(|on| {
+        let hint = if s.open_at_login.needs_approval() {
+            t!("settings.open_at_login_approval")
+        } else {
+            t!("settings.open_at_login_hint")
+        };
+        switch_row(t!("settings.open_at_login"), Some(hint), on, p)
+            .key("open-at-login")
+            .on_press(State::toggle_open_at_login)
+    });
     let hidden = switch_row(
         t!("settings.hidden_events_on"),
         Some(t!("settings.hidden_events_on_hint")),
@@ -281,6 +292,7 @@ fn general(s: &State, p: &Palette) -> El {
         .child(setting_card(&icons::LANGUAGE, t!("settings.language"), t!("settings.language_hint"), languages, p))
         .child(setting_card(&icons::USER, t!("settings.name_format"), t!("settings.name_format_hint"), names, p))
         .child(switch_card(&icons::CLOSE, close_to_tray, p))
+        .children(open_at_login.map(|toggle| switch_card(&icons::LAPTOP, toggle, p)))
         .child(setting_card(&icons::CODE, t!("settings.developer"), t!("settings.developer_hint"), hidden, p))
 }
 
@@ -360,7 +372,7 @@ fn giphy_key(s: &State, p: &Palette) -> El {
         return col().w_full().gap(8.0).child(super::stickers::gif_key_field(s, "settings-giphy-key", p)).child(
             button(t!("picker.get_key"), ButtonKind::Link, true, p)
                 .key("settings-giphy-get")
-                .on_press_tx(|s: &mut State, tx| s.open_giphy_keys(tx)),
+                .on_press(|s: &mut State, tx: &mut rune::Tx| s.open_giphy_keys(tx)),
         );
     }
     row()
@@ -388,7 +400,7 @@ fn giphy_key(s: &State, p: &Palette) -> El {
 }
 
 /// How the app looks: the colour mode and themes, message layout and interface size.
-fn appearance(s: &State, width: f32, p: &Palette) -> El {
+fn appearance(s: &State, width: f32, look: &SystemLook, p: &Palette) -> El {
     let columns = super::themes::columns(width);
     let layouts = MessageLayout::ALL.into_iter().fold(col().w_full().gap(8.0), |list, layout| {
         list.child(
@@ -399,14 +411,15 @@ fn appearance(s: &State, width: f32, p: &Palette) -> El {
     });
     cards()
         .gap(24.0)
-        .child(super::themes::color_mode(s, columns, p))
-        .child(super::themes::themes(s, columns, p))
+        .child(super::themes::color_mode(s, columns, look, p))
+        .child(super::themes::themes(s, columns, look, p))
         .child(setting_card(&icons::THREAD, t!("settings.messages"), t!("settings.messages_hint"), layouts, p))
-        .child(setting_card(&icons::ZOOM, t!("settings.zoom"), t!("settings.zoom_hint"), zoom(s, p), p))
+        .child(setting_card(&icons::ZOOM, t!("settings.zoom"), t!("settings.zoom_hint"), zoom(s, look, p), p))
 }
 
-/// Smaller, the current size, larger, and back to the default.
-fn zoom(s: &State, p: &Palette) -> El {
+/// Smaller, the current size, larger, and back to the default; the system's text size, when it
+/// scales the interface too.
+fn zoom(s: &State, look: &SystemLook, p: &Palette) -> El {
     let zoom = s.settings.zoom;
     row()
         .gap(8.0)
@@ -434,6 +447,14 @@ fn zoom(s: &State, p: &Palette) -> El {
                 .key("zoom-reset")
                 .ml(8.0)
                 .on_press(|s: &mut State| s.set_zoom(Zoom::DEFAULT))
+        }))
+        .children(((look.text_scale - 1.0).abs() > 0.005).then(|| {
+            let percent = (look.text_scale * 100.0).round() as u16;
+            text(tf!("settings.zoom_system", percent = percent))
+                .key("zoom-system")
+                .font(font::META)
+                .color(p.text_muted)
+                .ml(8.0)
         }))
 }
 
@@ -862,7 +883,7 @@ fn profile(s: &State, p: &Palette) -> El {
                             p,
                         )
                         .key("avatar-upload")
-                        .on_press_tx(State::pick_avatar),
+                        .on_press(State::pick_avatar),
                     )
                     .children(has_picture.then(|| {
                         button(t!("profile.remove_picture"), ButtonKind::Secondary, !form.saving_avatar, p)
@@ -1138,12 +1159,12 @@ fn account(s: &State, p: &Palette) -> El {
         .child(
             button(t!("keys.export_button"), ButtonKind::Secondary, true, p)
                 .key("keys-export")
-                .on_press_tx(State::export_room_keys),
+                .on_press(State::export_room_keys),
         )
         .child(
             button(t!("keys.import_button"), ButtonKind::Secondary, true, p)
                 .key("keys-import")
-                .on_press_tx(State::import_room_keys),
+                .on_press(State::import_room_keys),
         );
     let (password_hint, password_label) = if oauth {
         (t!("password.hint_oauth"), t!("password.change_on_page"))

@@ -1,4 +1,6 @@
-import type { RoomSummary } from '@better-matrix/matrix-native/types';
+import type { CallInfo, RoomSummary } from '@better-matrix/matrix-native/types';
+
+import { t, tp } from '../i18n';
 
 /** The name formats the General settings offer, as the desktop saves them. */
 export type NameFormatPreset =
@@ -136,15 +138,46 @@ export function roomName(room: RoomSummary, format: NameFormat): string {
 }
 
 /**
- * What a call's stage is titled: the room's name, else (a direct chat with none) the other
- * person's ID, else the room's, so the title is never blank.
+ * What a call's stage is titled: a group room's name; in a direct chat, the people in the call as
+ * the user's name format shows them (the person called, while it rings out), else the chat's
+ * name; else the other person's ID or the room's, so the title is never blank.
  */
 export function callTitle(
   room: RoomSummary | undefined,
-  roomId: string,
+  call: Pick<CallInfo, 'room_id' | 'participants'>,
   format: NameFormat,
 ): string {
-  return (room && roomName(room, format).trim()) || room?.dm_users[0] || roomId;
+  if (room?.kind === 'Direct' && !room.note_to_self) {
+    // Someone in the call from two devices is one person.
+    const once = call.participants.filter(
+      (p, i, all) => all.findIndex((q) => q.person.id === p.person.id) === i,
+    );
+
+    const people = once
+      .map((p) => personName(p.person.name.trim() || p.person.id, format).trim())
+      .filter((name) => name !== '');
+
+    if (people.length > 0) return peopleNames(people);
+  }
+
+  return (room && roomName(room, format).trim()) || room?.dm_users[0] || call.room_id;
+}
+
+/** A few people's names in a line: "Ada", "Ada and Grace", "Ada, Grace and Alan", "…and 2 more". */
+export function peopleNames(names: readonly string[]): string {
+  const [first = '', second = '', third = ''] = names;
+
+  switch (names.length) {
+    case 0:
+    case 1:
+      return first;
+    case 2:
+      return t('mobile.calls.title_two', { first, second });
+    case 3:
+      return t('mobile.calls.title_three', { first, second, third });
+    default:
+      return tp('mobile.calls.title_many', names.length - 2, { first, second });
+  }
 }
 
 /** Keep a mention's leading @ with the displayed name. */

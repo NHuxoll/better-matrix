@@ -212,7 +212,7 @@ fn copy_plane(
 }
 
 /// The frame turned `degrees` clockwise (a right angle; anything else leaves it).
-fn rotate(i420: &I420Buffer, degrees: u32) -> I420Buffer {
+pub(super) fn rotate(i420: &I420Buffer, degrees: u32) -> I420Buffer {
     let quarter = match degrees % 360 {
         90 => Quarter::Right,
         180 => Quarter::Half,

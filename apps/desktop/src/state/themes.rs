@@ -9,7 +9,7 @@
 
 use std::sync::LazyLock;
 
-use rune::{Color, oklch, oklcha};
+use rune::{Color, oklch, oklcha, oklcha_mapped};
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::t;
@@ -272,6 +272,63 @@ impl Colors {
         // page's background.
         c[Role::SidebarTextMuted] = mix(sidebar, c[Role::SidebarText], 0.6);
         c
+    }
+
+    /// These colours in another accent: the accent and the text on it, and the colours made
+    /// from the accent (the selected room and its name, the unread tint, the user's own bubble)
+    /// turned to its hue, each keeping its lightness and taking the accent's chroma in
+    /// proportion, so a grey accent makes them grey and the theme's lightness steps stay.
+    #[must_use]
+    pub fn with_accent(&self, accent: Color) -> Colors {
+        let mut c = *self;
+        let chroma_of = |color: Color| {
+            let [_, a, b, _] = color.to_oklab();
+            (a.hypot(b), b.atan2(a))
+        };
+        let ((chroma, hue), (was, _)) = (chroma_of(accent), chroma_of(self[Role::Accent]));
+        let scale = if was > 0.02 { (chroma / was).min(1.5) } else { 1.0 };
+        for role in [Role::SidebarSelected, Role::SidebarSelectedText, Role::SidebarUnread, Role::OwnBubble] {
+            let [l, a, b, alpha] = c[role].to_oklab();
+            // Another hue at the same chroma can leave the screen's colours: less chroma, then.
+            c[role] = oklcha_mapped(l, a.hypot(b) * scale, hue.to_degrees(), alpha);
+        }
+        c[Role::Accent] = accent;
+        c[Role::OnAccent] = if accent.to_oklab()[0] > 0.65 { oklch(0.15, 0.0, 0.0) } else { oklch(1.0, 0.0, 0.0) };
+        c
+    }
+
+    /// These colours with more contrast, as the system asks: muted text, the time in a bubble
+    /// and the dividers drawn closer to the text they sit by.
+    #[must_use]
+    pub fn with_more_contrast(&self) -> Colors {
+        let mut c = *self;
+        c[Role::TextMuted] = mix(c[Role::TextMuted], c[Role::Text], 0.5);
+        c[Role::BubbleMeta] = mix(c[Role::BubbleMeta], c[Role::Text], 0.5);
+        c[Role::SidebarTextMuted] = mix(c[Role::SidebarTextMuted], c[Role::SidebarText], 0.5);
+        c[Role::Divider] = mix(c[Role::Divider], c[Role::Text], 0.25);
+        c[Role::SidebarDivider] = mix(c[Role::SidebarDivider], c[Role::SidebarText], 0.25);
+        c
+    }
+}
+
+/// What the system asks of the app's look, read from the window as it draws (`Cx`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SystemLook {
+    /// The accent colour the user chose in the system's settings, when it has one of its own
+    /// (macOS, Windows, the XDG portal's `accent-color` on GNOME and KDE). The Default theme
+    /// takes it while [`Settings::system_accent`](super::Settings::system_accent) is on.
+    pub accent: Option<Color>,
+    /// The system asks for more contrast (macOS's Increase Contrast, a Windows contrast theme,
+    /// GNOME's High Contrast): every theme draws [`Colors::with_more_contrast`].
+    pub more_contrast: bool,
+    /// The system's text size (Windows' Text size, GNOME's text scaling factor), `1.0` by
+    /// default: the interface size is scaled by it.
+    pub text_scale: f32,
+}
+
+impl Default for SystemLook {
+    fn default() -> Self {
+        Self { accent: None, more_contrast: false, text_scale: 1.0 }
     }
 }
 

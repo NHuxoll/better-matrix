@@ -81,7 +81,7 @@ pub fn form(s: &State, window_width: f32, p: &Palette) -> El {
         .px(padding)
         .key("typst-send")
         .label(send)
-        .on_press_tx(State::send_typst);
+        .on_press(State::send_typst);
     let cancel = if form.failed() {
         button(t!("drafts.discard"), ButtonKind::Secondary, true, p)
             .key("typst-discard")
@@ -114,8 +114,8 @@ pub fn source(source: &str, p: &Palette) -> El {
             .selectable(true),
     );
     let original = source.to_owned();
-    let copy = button(t!("actions.copy_code"), ButtonKind::Secondary, true, p).key("typst-source-copy").on_press_tx(
-        move |s: &mut State, tx| {
+    let copy = button(t!("actions.copy_code"), ButtonKind::Secondary, true, p).key("typst-source-copy").on_press(
+        move |s: &mut State, tx: &mut rune::Tx| {
             tx.copy(original.clone());
             s.notice = Some(crate::state::Notice::done(t!("typst.source_copied").to_owned()));
         },

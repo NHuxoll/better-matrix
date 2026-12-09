@@ -499,18 +499,45 @@ Date: 2026-11-16
     a strip's other pages convert no frames, and hiding self-view never stops the camera.
     Going between the stage and the chat remounts the views, so a video may be unwatched and
     watched again across the transition.
-  - _Stage_ (`app/call.tsx`, `ui/call/CallTiles.tsx`): the native header carries the room's
-    name, the way back and the call layout menu (`Stack.Toolbar.Menu`: Auto, Grid and Focus
-    for a video call with the current one checked, then Hide / Show self-view). Tapping a video
-    tile pins it in Focus; cameras big enough carry the desktop's Full video / Fill tile button;
-    swiping or the paging row turns pages; the strip's divider drags (or adjusts by screen
-    reader) within 18–40%. The controls are the phone's (microphone, camera, switch camera,
-    loudspeaker) plus Show chat and hang up.
-  - _Source aspects are unknown on phones:_ the engine shapes each frame to its view in Rust
-    and reports no source size to JavaScript, so every surface plans at 16:9 and cameras
-    default to Fill tile (the desktop measures `Pixels` and shows portrait cameras whole).
-    The planner already takes aspects (`Aspects`, by `VideoId`); reporting them needs an event
-    from `matrix-ffi`'s video sink.
+  - _Stage_ (`app/call.tsx`, `ui/call/CallTiles.tsx`): the native header carries the call's
+    title, the way back and the call layout menu (`Stack.Toolbar.Menu`: Auto, Grid and Focus
+    for a video call with the current one checked, then Hide / Show self-view). The title
+    (`callTitle`) is a group room's name, and in a direct chat the people in the call in the
+    user's name format ("Grace", "Grace and Alan", "Grace, Alan and 2 more"; the person called
+    while it rings out; someone there from two devices counts once), else the chat's name. The `call` route declares its header (shown,
+    titled from the store by `callStageTitle`) in `_layout.tsx`, not the screen: iOS puts a
+    modal's header in a stack of its own, so a modal whose screen turns its header on remounts
+    and drew the route's name ("call") before the screen's title arrived. A voice call, and
+    video on a tablet, keep the desktop's plan inside the stage with the controls below:
+    tapping a video tile pins it in Focus; swiping or the paging row turns pages; the strip's
+    divider drags (or adjusts by screen reader) within 18–40%. The controls are the phone's
+    (microphone, camera, switch camera, loudspeaker) plus Show chat and hang up; cameras big
+    enough carry the desktop's Full video / Fill tile button.
+  - _A phone's video stage_ (`state/phoneCallPlan.ts`, chosen when the stage's shorter side is
+    under 600 points) follows the phone apps (FaceTime, WhatsApp, Signal, Meet, Element X)
+    rather than the desktop's 16:9 gallery: the video fills the stage edge to edge, down under
+    the home indicator, and the controls float over it; a tap on the video hides or shows them
+    (never while a screen reader runs), a long press pins a tile. Auto with one other person
+    gives them the whole stage and floats the self-view over them in its camera's shape (an
+    upright card while the phone is upright), in a corner it is dragged to (it follows the
+    finger and snaps to the nearest corner, `view.selfCorner`) and clear of the controls; two
+    others split the stage top and bottom (side by side lying down) with the self-view
+    floating; more fill a two-column grid of up to three rows (three columns of two lying
+    down), the user last, paging, a short last row stretched across. A shared screen, or Focus,
+    puts that surface on top in its own shape with everyone else in a strip of upright cards
+    right below it (beside it, lying down), paging; the pair sits centred. Grid puts everyone
+    in the grid. Tiled layouts end above the controls and grow when they hide; a stage that pages
+    keeps room above the controls for the paging row as well while they show, decided without that room (only
+    the controls are measured), so the row showing never undoes the paging that brought it. The
+    controls stay while no tile is left to tap (everyone else gone, self-view hidden); only the
+    one-to-one video goes under them. Cameras fill their tiles (the user toggles Full video);
+    screens show whole. A face lies under every video, so a camera whose first frame hasn't
+    come shows who it is. The strip has no divider on a phone.
+  - _Video sizes:_ the bridge reports each video's frame size (`BridgeEvent::VideoSize`, from
+    the video sink: with a video's first frame and whenever it changes, as a phone turns); the
+    reducer keeps the width over height by `VideoId` in `State.call.aspects`, dropping videos
+    that left and starting each call afresh. Both planners take them; the user's own camera,
+    before its first frame, counts as upright on an upright stage.
 - **Chat during a call is the call's room with a compact stage on top** (the phone's form of
   the desktop's chat below a compact stage; one surface at a time on a phone). Show chat on the
   stage sets `view.chat` and `router.dismissTo`s the call's room: back to it when it's under
@@ -542,7 +569,8 @@ Date: 2026-11-16
     video, cropped (cameras) or letterboxed (screens) to the view's shape in Rust; the last view
     to go sends `UnwatchVideo`. Android draws into the `Surface` through `ANativeWindow`; iOS
     gets a C callback (`bm_video_*`, `native.rs`). Views are keyed by call and video, since
-    each call numbers its videos afresh.
+    each call numbers its videos afresh. The sink also reports the frames' size, once and on
+    each change (`VideoSize`), through the event thread after the engine's events.
   - _Camera:_ the app registers its camera with the engine once (`registerNativeCamera`, a
     UniFFI foreign trait the JavaScript side forwards to the module): the engine starts, stops
     and switches it as it would `nokhwa` (a platform camera, ADR 0009), and the camera's frames

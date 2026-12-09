@@ -30,6 +30,7 @@ pub fn dialog_for(s: &State, history: &EditHistory, p: &Palette) -> El {
                             media: &s.media,
                             pictures: s.shows_pictures_of(&history.account, &history.room_id, &history.event_id),
                             names: &s.settings.name_format,
+                            copied_code: s.copied_code(),
                         };
                         formatted(&format!("edit-{}", version.event_id), &rich, look, p)
                     }

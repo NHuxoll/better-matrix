@@ -120,7 +120,10 @@ Date: 2026-11-22
 - **Desktop pane widths:** the sidebar's right edge and the side panel's or thread's left
   edge are six-point drag handles with the column-resize cursor. Arrow keys adjust a focused
   handle by ten points (Right/Up widens, Left/Down narrows); Home and End choose its limits.
-  Escape or losing window focus cancels a drag and restores the previous width.
+  Escape or losing window focus cancels a drag and restores the previous width. A drag runs
+  through Rune's clamped splitter machine (`rune_kit::headless::split_drag`); rune-kit's
+  `SplitPane` itself doesn't fit, as it splits by ratio (widths would change with the window)
+  and has no maximum.
   - `PaneWidths` keeps preferred widths for the window's session, across rooms and accounts:
     sidebar 260, side panel 320, thread 420 points. The rail stays fixed at 68.
   - The sidebar stays between 220 and 420 points; right-hand panels between 300 and 640.
@@ -171,6 +174,61 @@ Date: 2026-11-22
   or not), Add to or
   Remove from favourites, Move to or Remove from low priority; then the Notifications submenu
   (default last), then Leave room, or Delete chat for a direct chat. Both ask for confirmation.
+- **Room windows (desktop):** Open in new window, in the room menu and as a header button,
+  shows the room in a window of its own (Rune's `SharedWindowSpec` over the same `State`): the
+  main window's view, keys and poll without the rail, top bar or sidebar, titled with the room's
+  name as it changes. The main window's own room moves there with its drafts and open thread,
+  and the main window goes to the overview.
+  - **Window state:** what belongs to one window (`windows::WindowState`: `Nav`, the composers,
+    the popover, the side panel, scroll flags, the newest button, flash, typing, focus; Rune
+    tracks hover per window itself)
+    swaps into `State` for a room window's turns and the main window's back after
+    (`App::turn_scope_with_key`), so every view and action runs there unchanged. Engine events
+    arrive in the main window's turns, so what reads another window's part asks for it:
+    timelines followed are every window's (`shown_anywhere`), notifications and read receipts
+    go by the window in front showing the room (`focused_on`, `looking_at`), and an answer for
+    another window's composer (a draft read, a refused schedule) runs with that window's state
+    in (`within`). More generally, every answer to a command a room window sent (one carrying
+    its request, `Event::request`) applies with that window's state in while it is open
+    (`asked_here`, `window_asked`), so its existing account and room checks run where it was
+    asked (an upgraded room opens there), a dialog or preview it opens shows there (a widget's prompt that waited behind another dialog
+    too, `dialog_for`), and the
+    account the app opens with stays the main window's. The dialog and the preview stay shared, since their answers arrive the same
+    way; each shows (and takes Escape) only in the window whose turn opened it. A dialog the
+    user opens or changes in a turn (compared with how the turn found it, engine events'
+    changes included) shows in that turn's window, even in place of another window's; so does
+    a new preview. A form whose fields live beside the dialog (a poll, Typst, a location,
+    sticker packs, Settings, sign-in) claims its window when it opens (`dialog_here`), as
+    replacing it may leave the dialog's value unchanged. What answers the link dialog (a
+    preview finding a joined room, a join) navigates the window it showed in. Each window keeps
+    its own message lookup, so jumps asked in two windows don't cancel each other; an answer
+    opens only in the window that asked, while it still shows the room. Following a link
+    closes only a dialog shown in the window following it, and a room window opens a linked
+    room only once its account lists it (else the main window does). Only a search result
+    picked clears the top bar's search, and a room window moving to another account leaves the
+    main window's searches and sign-in alone. The
+    top bar's and the new chat's people searches run in the main window only; the invite
+    dialog searches as the account it invites into. The GIF picker's search and previews run
+    while any window shows it, the call's layout follows the room showing it, and a share
+    sheet waiting for its file shows in the window that asked (the main window once that one
+    closed).
+  - **One window per room:** opening a room a room window shows (the sidebar, a notification, a
+    link) brings that window forward instead (`Tx::focus_window`); what goes on in that room
+    (a found message and its thread, a located message, a draft, a reply from a notification,
+    files picked for its composer, a call to someone whose chat it is) runs there
+    (`in_window_showing`, `open_room_and`). A direct chat asked for answers in the window that
+    asked (the main window once that one closed). A hashtag pressed in a room window searches in the main window, as the room's
+    account; with a dialog open, only the main window comes forward. A chat with a person
+    picked from a link in a room window keeps the window's room until the chat exists, then
+    opens there in the account picked. A space link followed there opens in the main window. A link to another room followed in a room window opens that room
+    there, as it would in the main window. An account coming back to a room another window
+    shows now leaves it there and shows its overview, so two composers never write one draft.
+  - **Closing:** a room window whose room is gone (left, its account signed out) closes itself;
+    closing one closes its timelines unless another window shows them, closes its dialog and
+    preview, and keeps its drafts for the room's next visit. Quitting writes every window's drafts. Room windows aren't
+    reopened at the next launch.
+  - **Calls:** a room window showing the call's room shows its stage; the call's videos and
+    glow follow whichever window shows it, so the call pops out with its room.
 - **Marked unread:** MSC2867's flag (`m.marked_unread` room account data, the SDK's unread
   flag; `RoomSummary::marked_unread`), so every client shows it. `Command::SetUnread` only sets
   or clears the flag; opening a marked room clears it at once, and its read receipt follows as
@@ -268,16 +326,21 @@ Date: 2026-11-22
   - In the sidebar a room that wants attention gets a tinted background (`sidebar_unread`) and
     a bold name; rows carry no counts. A section's header turns bold when any of its rooms
     wants attention and counts their mentions, so both show while it is collapsed.
-- **Taskbar (desktop):** Rune's taskbar calls; Linux shows none of it (Unity's `LauncherEntry`
-  isn't built in Rune).
+- **Taskbar (desktop):** Rune's taskbar calls, on the taskbar button (Windows), the Dock icon
+  (macOS) and the launcher icon (Linux, Unity's `LauncherEntry` on the desktop entry named by
+  the app id: GNOME's Dash to Dock and Ubuntu Dock, Plasma's task manager, Cinnamon, Plank; the
+  AppImage installs no entry, so it shows none).
   - The badge counts the messages that want attention over every account (`attention_count`:
     unread ones, or only mentions for mentions-only and muted rooms; at least one for a room
     marked unread) plus the invitations shown, so it agrees with the dots, plus the calls
-    ringing: Rune has no Dock bounce, so on macOS the badge is what tells of a call. It is worked out
+    ringing. It is worked out
     after every engine event and every local read, mark or mode change; the shell tells the
     window only when the count changes, and again whenever the native window is made.
-  - Every notification also flashes the taskbar button (Windows), which stays lit until the
-    window comes forward; a window in front doesn't flash.
+  - Every notification also flashes the window (`WindowHandle::flash`): the taskbar button on
+    Windows, which stays lit until the window comes forward, one Dock bounce on macOS, urgency
+    on X11 and an activation request on Wayland; a window in front doesn't flash. A ringing call
+    flashes it from its first ring until none rings (answered, declined, lapsed or ended
+    elsewhere: `flash(false)` then), and again on a window made meanwhile (`Taskbar::ring`).
   - The jump list, the Dock icon's menu on macOS, offers the five rooms and five direct chats
     opened most on this device, still joined, under the sidebar's section names, with the
     account's name when several are signed in. Opens are scored in `select_room`: each open adds
@@ -301,7 +364,8 @@ Date: 2026-11-22
   tray dot in its bottom-right corner (`tray::mark`, red, with a clear ring so it reads apart
   from the icon; a template shape on macOS): the badge's count is passed on in
   `Shell::show_badge`, and a tray shown again starts with it. Linux hosts are told the picture
-  changed (ksni's update, `NewIcon`); macOS and Windows set the new icon. It shows from `State::settle_tray`, the end of each turn,
+  changed (`NewIcon`); macOS and Windows set the new icon (all through `rune::Tray::set_icon`). A
+  language change relabels its menu in place (`Tray::set_menu`). It shows from `State::settle_tray`, the end of each turn,
   once the window is visible: `App::on_visibility` reports only changes after the first frame.
   By default, closing the main window leaves the engine and app state running with the icon;
   a tray lost while the window shows (a panel started late, or restarting) is let go and
@@ -317,15 +381,27 @@ Date: 2026-11-22
   GNOME with AppIndicator, Hyprland with the Waybar or Quickshell tray, Xfce's Notification Area,
   and Cinnamon with its XApp Status Applet. A failed registration or a lost host quits if the
   window is still closed. Give a previously working tray time to return after a panel or
-  Explorer restart, and verify that the app's own icon is registered.
-  Plasma's watcher and host can outlive the tray widget, so check for the widget on a screen
-  when Plasma owns the host. The app uses `tray-icon` for the macOS menu-bar item and for a
-  Windows tray that receives Explorer's restart broadcast. It uses `ksni` on Linux so it can
-  detect an absent host. Native quit and the General preference to quit on close use Rune's
+  Explorer restart (five missed checks, two seconds apart; a new icon gets five seconds to
+  show), and verify that the app's own icon is registered.
+  The tray is Rune's on every platform (`rune::Tray`: StatusNotifierItem and dbusmenu on Linux,
+  `NSStatusItem` on macOS, `Shell_NotifyIcon` on Windows, re-registered after Explorer's
+  restart broadcast). Its `host_shown`/`HostChanged` decide on Windows; a watcher thread
+  (`tray::Watch`) turns them into a verdict and wakes the app only once the tray is lost, so an
+  idle app isn't woken. On Linux Rune trusts the watcher's `IsStatusNotifierHostRegistered`,
+  which stays true where nothing shows the icon, so the app also checks over D-Bus
+  (`tray/linux.rs`): Plasma's watcher and host can outlive the tray widget, so it checks for the
+  widget on a screen when Plasma owns the host; KDE's watcher in KDED reports a host with no
+  panel tray; and the watcher must list this process's item (Rune registers its connection's
+  unique name, matched by process id). The tray's Quit asks first during a call
+  ([0009](0009-calls.md)). Native quit and the General preference to quit on close use Rune's
   orderly exit so the app can finish the latest settings save, stop the engine and release the
   instance.
 - **Toasts:** one at a time at the window's top right (`State::notice`), gone after six seconds
-  or on its close button. Each says what it reports (`NoticeKind`): a problem (warning icon),
+  or on its close button. The six seconds wait while the pointer is over it, so it never goes
+  from under the pointer: Rune's headless toast stack keeps the time (`ToastStack`, the notice
+  its only toast), and its headless `Toast` makes it a live region (an alert for a problem, a
+  status otherwise). rune-kit's styled `Toast` and `ToastRegion` would bring their own look; a
+  countdown bar would redraw every frame while a notice shows, so there is none. Each says what it reports (`NoticeKind`): a problem (warning icon),
   something to know (info), or that something worked (check), so "Copied" doesn't read as an
   error. It belongs to the topmost full-window layer (the preview, an open dialog, or the window)
   and paints raised, so it shows over dialogs and menus and stays clickable while a dialog holds
@@ -334,8 +410,8 @@ Date: 2026-11-22
   the UI thread; account settings live on the homeserver.
   - Every desktop dialog uses the shared modal layer's Rune focus trap and Escape dismissal.
     Attachment previews and selects above a dialog have their own traps; Escape dismisses
-    the topmost overlay first. Popover fields (search, new chat and emoji) intercept Escape
-    before the text editor consumes it to blur; the window handles Escape for other popovers.
+    the topmost overlay first. Escape in the top bar's search field closes the search and
+    leaves the field; any other popover closes itself on Escape (ADR 0002, Overlays).
   - A modal to look through or manage (Settings, room settings, saved messages, the sticker
     manager, a directory, an invite list, an edit history, an event's source) closes with an X
     beside its title (`closable_dialog`), never a Close or Done button at the bottom. A dialog
@@ -352,7 +428,14 @@ Date: 2026-11-22
     layout and emoticons use radio rows.
     On/off options use switches with their explanations visible in either state.
   - The navigation groups preferences and account pages. General holds language, name
-    format, close to tray (desktop) and developer tools. Appearance holds theme, interface size and message layout
+    format, close to tray and open at login (desktop) and developer tools. Open at login is the
+    system's own setting (Rune's `login_item`: macOS `SMAppService`, the Windows `Run` key, an
+    XDG autostart entry on Linux), not one the app keeps: the user can change it in the system's
+    settings too, so General asks the system each time it opens (`OpenAtLogin`, on a worker),
+    the switch shows a change until the system answers, and a refusal puts it back with a
+    notice. Its switch shows only where the system can do it (not an unbundled macOS binary,
+    nor a Flatpak, whose portal can't be asked), and says when macOS or Windows waits for the
+    user to allow it. Appearance holds theme, interface size and message layout
     ([0006](0006-timelines.md)).
     Messages & media holds emoticons, room changes, link previews, GIFs, GIF search and maps
     ([0007](0007-composer-and-media.md)). Settings sit in a single centered column, with switches on the right of their descriptions. Phones use the same General, Appearance, and Messages & media sections (ADR 0010).
@@ -461,9 +544,34 @@ Date: 2026-11-22
     colour a theme changes repaints them.
   - Whether a palette is dark goes by its background, not the mode, so code colours and the
     sign-in backdrop suit a dark theme chosen for light mode. Phones keep their own palette.
+  - The system's look (`SystemLook`, read from Rune's `Cx` each frame, so a change repaints at
+    once): the accent the user chose in the system's settings (`Cx::accent`: macOS, Windows,
+    the XDG portal's `accent-color`) colours the Default theme while Appearance's "Use the
+    system accent color" is on (`Settings::system_accent`, on by default). Rune reports macOS's
+    default blue where the system has none, and the theme keeps its own then. The accent turns
+    the colours made from it (the selected room and its name, the unread tint, the own bubble)
+    to its hue, keeping their lightness (`Colors::with_accent`); presets, the user's themes and
+    Omarchy's keep their own accent, being chosen for their colours. The window's appearance
+    decides which of the system's light or dark accent shows, so the colour-mode cards show it
+    too. When the system asks for more contrast (`Cx::system_increased_contrast`), every theme
+    draws its muted text, a bubble's time and its dividers closer to the text
+    (`Colors::with_more_contrast`). Reduced transparency needs nothing of the app: Rune drops the
+    rail's backdrop blur itself. Text selection keeps Rune's highlight in the text's colour:
+    Rune has no tree-wide selection colour, and `Cx::selection_color` would have to be set on
+    every field and selectable text.
 - **Interface size:** `Cx::zoom(settings.zoom.factor())`, Rune's page zoom, on every run.
   - `Zoom` steps through 67, 75, 80, 90, 100, 110, 125, 150, 175%; 100% is the default.
   - Settings, Appearance has − / + and Reset; no shortcuts.
+  - The system's text size (`Cx::system_text_scale`: Windows' Text size, GNOME's text scaling
+    factor; always 1 on macOS) scales the interface size, since the type ramp is fixed sizes
+    under one zoom; Appearance names it beside the size when it isn't 100%.
+- **Shortcuts** (`state::shortcuts`): one table, `Shortcut`, of window-wide commands, each with
+  a command ID and its keys (Ctrl+K search, Ctrl+F search in the open chat; Command on macOS).
+  Rune's `Keymap` (`App::keymap`) matches them before the focused field edits, so they work
+  from the composer; the view's root handles each ID (`El::on_action_id`) and runs it only on
+  the chat screen with an account and no dialog or preview open, else the keys go on to the
+  focused element. Hints beside what a shortcut opens take its label from the keymap. Closing
+  one layer with Escape and stepping the preview stay in `on_key`, after the focused element.
 - **Dev runs:** `turbo.json` passes the desktop session through (`globalPassThroughEnv`:
   display, `XDG_*`, D-Bus, locale, cursor), so the app runs as a native Wayland client rather
   than being scaled twice under XWayland.
@@ -477,3 +585,6 @@ Date: 2026-11-22
 - Concurrent edits resolve by `changed_at`: the later layout wins whole.
 - A session variable dev runs need must join `globalPassThroughEnv`.
 - `Cx::layout_size` is in zoomed points, so window shares hold at every zoom.
+- Per-window fields of `State` must be listed in `WindowState`; one left out is shared across
+  windows. Code reading another window's part from an engine event needs a helper in
+  `state::windows`.

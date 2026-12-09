@@ -6,19 +6,15 @@
 //!
 //! The timeline's viewport reports whether it stands more than a screen above its bottom
 //! (Rune's `on_far_from_bottom`), and which rows show; [`NewestJump`] works out the button from
-//! those.
+//! those. Another room opens at its newest message, so the button starts hidden there.
 
 use rune::Tx;
 
 use super::State;
 
-/// Where the divider lands when the button goes to it: below the button, which sits over the
-/// timeline's top.
-pub const UNREAD_TOP: f32 = 56.0;
-
-/// How many frames the button stays hidden once another room shows: the next room's rows
-/// report in the frame it opens, but where the shared viewport stands for it only a frame later.
-const SETTLE_FRAMES: u8 = 3;
+/// Where the divider lands when the button goes to it: below the button, which sits under the
+/// day's divider stuck at the timeline's top.
+pub const UNREAD_TOP: f32 = 88.0;
 
 /// The room timeline's scroll viewport key.
 pub const ROOM_TIMELINE: &str = "timeline";
@@ -46,19 +42,8 @@ pub struct NewestJump {
     far: bool,
     /// The key of a "New" divider below what shows.
     unread_below: Option<String>,
-    /// Another room just showed: the button waits for its viewport's report.
-    hold: Hold,
-}
-
-/// The wait after a room switch, counted in frames (a frame's polls share its clock).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-enum Hold {
-    #[default]
-    None,
-    /// Starts at the next poll.
-    Pending,
-    /// Frames still to wait, and the clock of the last one counted.
-    Frames { left: u8, seen: f64 },
+    /// Another room just showed: the next poll sends the viewport to its bottom.
+    to_bottom: bool,
 }
 
 impl NewestJump {
@@ -76,31 +61,23 @@ impl NewestJump {
         self.settle()
     }
 
-    /// The room's timeline closed or another opened: the next room's starts afresh, after a
-    /// moment for its viewport to report. Where the viewport stands is kept: the same viewport
-    /// shows every room, and reports only when that changes.
+    /// The room's timeline closed or another opened: the next room's opens at its newest
+    /// message, so near its bottom. The same viewport shows every room: once it is sent there
+    /// ([`Self::poll`]), it reports only if it stood far from the last room's bottom.
     pub fn timeline_changed(&mut self) {
         self.button = JumpButton::Hidden;
         self.unread_below = None;
-        self.hold = Hold::Pending;
+        self.far = false;
+        self.to_bottom = true;
     }
 
-    /// Counts down the wait after a room switch, a frame at a time, asking `tx` for the next
-    /// frame meanwhile. True when the button changed.
+    /// Sends the viewport to the bottom of a room that just opened. Rune pins a `stick_bottom`
+    /// viewport only while it overflows, so one that showed a short room wouldn't follow a
+    /// longer room's rows down by itself.
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
-        let clock = tx.clock();
-        let left = match self.hold {
-            Hold::None => return false,
-            Hold::Pending => SETTLE_FRAMES,
-            Hold::Frames { left, seen } if clock > seen => left.saturating_sub(1),
-            Hold::Frames { left, .. } => left,
-        };
-        if left == 0 {
-            self.hold = Hold::None;
-            return self.settle();
+        if std::mem::take(&mut self.to_bottom) {
+            tx.scroll_to_bottom_instant(ROOM_TIMELINE);
         }
-        self.hold = Hold::Frames { left, seen: clock };
-        tx.wake_at(clock);
         false
     }
 
@@ -113,7 +90,7 @@ impl NewestJump {
 
     fn settle(&mut self) -> bool {
         let next = match &self.button {
-            _ if !self.far || self.hold != Hold::None => JumpButton::Hidden,
+            _ if !self.far => JumpButton::Hidden,
             JumpButton::Dismissed => JumpButton::Dismissed,
             _ => self.unread_below.clone().map_or(JumpButton::Newest, JumpButton::Unread),
         };

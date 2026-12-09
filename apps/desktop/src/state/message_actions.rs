@@ -1,44 +1,36 @@
 //! Message utilities shared by the hover menu and the right-click menu.
 
 use matrix_core::{AccountId, Command, TimelineKey};
-use rune::TextEdit;
+use rune::{TextEdit, Tx};
+use rune_kit::CopyButtonState;
 
 use super::{Modal, Purpose, State};
 
-/// A message in one timeline: the room's, or a thread's.
-pub type MessageAt = (TimelineKey, String);
-
-/// Which message's hover toolbar holds the pointer. A toolbar rises out of its row over the
-/// message above, so the pointer can be over two messages at once: a shown toolbar the pointer
-/// is on stays shown, and hides the toolbar (and hover) of the row it lies over.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct MessageHover {
-    toolbar: Option<MessageAt>,
-}
-
-impl MessageHover {
-    /// The pointer entered or left `message`'s toolbar, which hears it only while shown.
-    pub fn toolbar(&mut self, message: &MessageAt, inside: bool) {
-        if inside {
-            self.toolbar = Some(message.clone());
-        } else if self.toolbar.as_ref() == Some(message) {
-            self.toolbar = None;
-        }
-    }
-
-    /// Whether the pointer holds `message`'s toolbar.
-    pub fn holds(&self, message: &MessageAt) -> bool {
-        self.toolbar.as_ref() == Some(message)
-    }
-
-    /// The message whose toolbar holds the pointer, when it's another in `message`'s timeline:
-    /// where that toolbar lies over `message`'s row, the row shows no hover and no toolbar.
-    pub fn other_held(&self, message: &MessageAt) -> Option<&str> {
-        self.toolbar.as_ref().filter(|held| held.0 == message.0 && held.1 != message.1).map(|held| held.1.as_str())
-    }
-}
+/// How long a code block's copy button says it copied, in seconds.
+pub const CODE_COPIED_FOR: f64 = 2.0;
 
 impl State {
+    /// The copy button of the code block `key` copied its code: it says so a moment.
+    pub fn code_copied(&mut self, key: &str, tx: &mut Tx) {
+        let mut shown = CopyButtonState::new();
+        shown.trigger_tx(CODE_COPIED_FOR, tx);
+        self.copied_code = Some((key.to_owned(), shown));
+    }
+
+    /// The code block whose copy button says it copied, by its key.
+    pub fn copied_code(&self) -> Option<&str> {
+        self.copied_code.as_ref().filter(|(_, shown)| shown.is_copied()).map(|(key, _)| key.as_str())
+    }
+
+    /// The copy button's moment ends, at `now` on the app's clock. True when it did.
+    pub(super) fn expire_copied_code(&mut self, now: f64) -> bool {
+        let ended = self.copied_code.as_mut().is_some_and(|(_, shown)| shown.poll(now));
+        if ended {
+            self.copied_code = None;
+        }
+        ended
+    }
+
     pub fn set_message_pinned(&mut self, key: &TimelineKey, event_id: &str, pinned: bool) {
         self.popover = None;
         let Some(account) = self.nav.account.clone() else { return };

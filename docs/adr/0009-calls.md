@@ -36,8 +36,27 @@ Date: 2026-11-16
   its call and its ring first; leaving waits (up to 3 s) for the call to leave. Signing an account
   out ends its call and its rings first, and waits (up to 3 s) for the call to leave while the token
   still works. Quitting hangs up and waits up to 3 s for the call to leave (`EngineStopped::wait`).
+  During a call the desktop asks before quitting, in the system's own alert (Rune's
+  `MessageDialog`, `platform::quit`), since the window may be closed to the tray: the tray's
+  Quit, macOS's ⌘Q and Dock Quit (`App::on_quit_request`), and closing the window when the app
+  doesn't stay in the tray (`App::on_close_request`). Closing to a tray the tray watcher saw a host
+  show (Rune's word and, on Linux, the panel's) asks nothing:
+  the call goes on. With no tray to close to (none shows, and showing one fails), closing quits,
+  so it asks. macOS asks on the main thread, as `NSAlert` must; elsewhere the dialog (zenity or
+  kdialog on Linux) waits on a worker, which quits once the user agrees. With no dialog to show,
+  the app quits as asked. The hang-up stays after the loop (`EngineStopped::wait`) rather than in
+  Rune's `App::on_quit_cleanup`: the state, and with it the engine's handle, must be gone
+  before the engine stops, which happens only once the loop has ended.
   Calling a person goes through the direct chat with them alone: never a group chat they're in, nor
   one a third person joined, which would ring them too.
+- **Awake during a call** (desktop): while a call runs, from its first `CallUpdated` to its
+  `CallEnded`, the app holds the computer awake with Rune's `KeepAwakeGuard`
+  (`platform::awake`): the display too while the call has video (a video call, the user's
+  camera or shared screen, or anyone else's), so a face on screen doesn't dim away, the system
+  alone otherwise, so idle sleep can't cut a voice call while the screen may still lock. A call
+  turning to video takes the display hold before letting the system one go. It is a guard, not
+  the window's `App::keep_awake`, so it holds while the window is closed to the tray or
+  minimized. The reason (`call.keep_awake`) is what the system shows for the hold.
 - **The call task's shape:** setting up races a hang-up, and everything the call holds sits in one
   owner (`session::Session`) that closes it on every path: each LiveKit connection is closed
   explicitly (a dropped one stays connected), devices stop, the membership leaves. Network work
@@ -254,11 +273,20 @@ Date: 2026-11-16
     with a call under way shows Join instead.
   - **Call layout:** a pure desktop planner (`state::call_layout`) takes the tile viewport,
     tile identities and source aspects, layout choice, speaker, page and strip proportion. Its
-    rectangles both place the tiles and select video watches. Grid candidates maximize equally
-    sized 16:9 cells in the available rectangle, centre incomplete rows, and page before cells
-    drop below 160×90 points (one tile remains possible in smaller viewports). At most 25 tiles
-    occupy a gallery page. Voice calls use compact avatars and speaking rings, with a smaller
-    104×80-point minimum so several faces fit above chat.
+    rectangles both place the tiles and select video watches. Each tile takes its **tile
+    shape**: its feed's aspect, clamped to 9:21–21:9 so one odd feed can't squeeze the rest,
+    and 16:9 without video (camera off, or before the first frame). A feed's shape is its upright
+    frame's: phones send what the sensor sees with how far to turn it, and a remote frame is
+    turned before it is shown (`media::upright`), so a phone held upright arrives portrait. The gallery is a justified
+    grid, as FaceTime and Google Meet lay out phones beside webcams: the tiles, in the call's
+    order, wrap into rows at one shared height, the tallest at which every row fits the stage;
+    the rows are then evened out (so the last isn't left near empty) and each centred. One
+    shared height rather than one per row keeps everyone's face the same size. Pages break
+    before a tile drops below the 160×90-point cell fitted to its shape (a portrait tile stays
+    at least 90 points tall; one tile remains possible in smaller viewports), with at most 25
+    tiles on a page; page sizes may differ when shapes do. Voice calls use compact avatars and
+    speaking rings in one 1.2:1 shape, with a smaller 104×80-point minimum so several faces fit
+    above chat.
   - The call stage's top-right layout icon opens a dropdown for Auto, Grid and Focus, with
     the current choice checked. This control appears only on the call stage, not other rooms.
   - **Auto, Grid and Focus:** Auto uses a gallery for groups, a large remote view and small
@@ -277,12 +305,16 @@ Date: 2026-11-16
     video still resizes. A drag never counts as pressing it (which pins it). The
     remote tile moves its fit button and name clear of the corner the self-view covers. Both
     last for the call.
-  - Screens always show their full image. The main focused surface takes its native aspect;
-    portrait cameras default to showing the full frame. Every camera offers Full video / Fill
-    tile. Hiding self-view stops its local watch without changing the published camera or screen.
+  - Screens always show their full image. The main focused surface takes its native aspect,
+    and grid and strip tiles their tile shape, so a video is neither letterboxed nor cropped.
+    Only a camera whose feed was clamped offers Full video / Fill tile (full by default). Hiding
+    self-view stops its local watch without changing the published camera or screen.
   - A participant strip goes beside focused content when the viewport is at least 640 points
-    wide and 1.5 times as wide as tall, otherwise below. Its divider supports dragging and arrow
-    keys, within 18–40% of the relevant dimension; strip participants page too.
+    wide and 1.5 times as wide as tall, otherwise below. It is a justified grid of its own:
+    below the main view that is mostly one row at the strip's height; beside it, portrait tiles
+    pair up in a row rather than each taking the strip's whole width (a single file of portraits
+    paged after two or three people). Its divider supports dragging and arrow keys, within
+    18–40% of the relevant dimension; strip participants page by the same minimum.
   - The stage draws over the animated call glow (`state::call_glow`, drawn into `Pixels` like
     the voice memo's water; still under reduced motion or in an unfocused window). Each video
     streams into its own `Pixels` from the engine's media threads.
@@ -301,12 +333,15 @@ Date: 2026-11-16
     name cut short) and the controls; a notice stacks above them rather than under. Scenes:
     `demo-call-voice`,
     `demo-call-video`, `demo-call-gallery`, `demo-call-many`, `demo-call-direct`, `demo-call-direct-moved`,
-    `demo-call-shares`, `demo-call-focus`, `demo-call-no-sidebar`, `demo-call-layout-menu`, `demo-call-video-chat`,
+    `demo-call-shares`, `demo-call-phones`, `demo-call-phones-focus`, `demo-call-focus`, `demo-call-no-sidebar`, `demo-call-layout-menu`, `demo-call-video-chat`,
     `demo-call-ringing`, `demo-call-chat`.
 
 - **Phones** show calls with the same commands and events and film through a platform camera,
-  and lay them out with the same planner, call layouts and speaker focus, ported to
-  TypeScript. The phone's chat shows the call's room under a compact stage, one surface at a
+  and lay them out with the same call layouts and speaker focus, ported to TypeScript (the
+  port, used by tablets and the compact stage, still lays equal 16:9 cells, not tile shapes); a
+  phone's full video stage plans for an upright screen (the other person edge to edge, the
+  self-view floating, a two-column grid, a strip under shared screens) rather than with the
+  desktop's 16:9 gallery. The phone's chat shows the call's room under a compact stage, one surface at a
   time, rather than beside the stage. How their views, layouts and native media work is in
   [0010](0010-mobile.md).
 

@@ -147,7 +147,7 @@ pub fn terms(key: PromptKey, policies: &[Policy], p: &Palette) -> El {
                 .label(policy.name.clone())
                 .child(icon(&icons::EXTERNAL, 16.0).color(p.accent))
                 .child(text(policy.name.clone()).font(font::BODY).color(p.accent))
-                .on_press_tx(move |s: &mut State, tx| s.open_link(&url, tx)),
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_link(&url, tx)),
         )
     });
     let content = col()

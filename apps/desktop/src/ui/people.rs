@@ -89,7 +89,7 @@ pub fn top_bar(s: &State, account: &AccountData, p: &Palette, chrome: ChromeInse
         .child(icon(&icons::SEARCH, 16.0).color(p.sidebar_text_muted))
         .children(super::search::active_filter(s, p))
         .child(field)
-        .child(text(rune::Keybind::new("mod+k").label()).font(font::META).color(p.sidebar_text_muted));
+        .child(text(crate::state::Shortcut::Search.label()).font(font::META).color(p.sidebar_text_muted));
     // Keep search centered. The spacer already clears part of the left inset.
     let padding = 16.0 + (chrome.leading - SAVED_SPAN).max(chrome.trailing);
     row()

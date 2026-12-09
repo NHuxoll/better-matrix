@@ -42,7 +42,9 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     field shows as typed, never as markup, as do bare web addresses (`…/__tests__/…` isn't
     emphasis, `&copy` isn't an entity, `markdown::addresses_as_typed`; emphasis closing on an
     address's last characters still closes), and every line break stays one: chat text isn't
-    wrapped by hand the way Markdown files are. Text without formatting goes plain.
+    wrapped by hand the way Markdown files are. A lone `-` under a line is a list item being
+    typed, not a setext underline: the line above stays a line, in the preview and as sent
+    (`---` still makes it a heading). Text without formatting goes plain.
     Code fences are Markdown's: the lines inside go as typed (toolbar marks there don't apply),
     blank lines at a fence's edges go (HTML readers drop a code block's first line break), a toolbar
     list item's marker goes on its first line with words (an item blank throughout goes nowhere),
@@ -126,10 +128,11 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     `markdown::html_as_typed`), else its HTML read back as
     Markdown (`matrix_core::html::to_markdown`: mentions as matrix.to links drawn as chips (their
     words padded with a narrow no-break space each side, `CHIP_PAD`, which takes room in the line
-    where the chip's painted padding wouldn't, so chips side by side stay apart; a word joiner
-    after it keeps a block's trailing trim from taking it. Accepted limit: a selection copied by
-    dragging carries the padding, as rune-kit can't mark a link's bytes uncopied; Copy text
-    copies the body as sent), custom
+    where the chip's painted padding wouldn't, so chips side by side stay apart; rune-kit pads
+    inline code that way but not links. A word joiner on its outer side marks the padding as the
+    chip's and keeps a block's trailing trim from taking it. A copied selection leaves it out
+    (`message_text::copied`, the timeline's and each message's `El::selection_copy`); the HTML
+    copied beside it, Rune's of the words as drawn, keeps it inside the chip's link), custom
     emoji as their short code drawn as the picture, tables as pipe tables, code blocks as fences in
     their language, the reply fallback dropped, ☑/☐ list items as tasks, an empty item keeping its
     place). HTML Markdown can't hold keeps the classic layout below: spoilers, formulas,
@@ -143,7 +146,9 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     layout. A table's alignment is in Markdown alone (Matrix HTML holds none), so a body that
     makes the HTML it came with (`html::same`), as this client sends, shows as its own Markdown.
     A link opens only to a web or mail address (`<ada@x.org>` too, a bare mailbox only) or a
-    permalink, never the app's own scheme (a spoiler's), which a sender could write to uncover one.
+    permalink, never the app's own scheme (a spoiler's), which a sender could write to uncover one;
+    a link to anywhere else reads as its words, with no hand, press or Tab stop
+    (`Markdown::link_targets`).
     Line breaks stay line breaks; links open as the app opens them. Received HTML is also parsed
     once on arrival with `TextEdit::from_html` (a sanitising parser) for what reads the message's
     words (previews, notifications, quotes, search, the classic layout). Every bare web address in a
@@ -155,11 +160,14 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
   - **A code block** (a diff or patch too, labelled with its own fence's language, read as renderers
     read it: first word, any case, `rust,ignore` is `rust`; a `mermaid` diagram shows as its code,
     in the card too) is a card: a header with its language (or "Code") on the left and a button
-    copying its code on the right, over its lines in the language's colours. A block opening a
+    copying its code on the right, over its lines in the language's colours. The button is
+    rune-kit's `CopyButton`: once pressed it shows a tick in the success colour, and says "Code
+    copied", for two seconds (`State::code_copied`, `CODE_COPIED_FOR`; one block at a time). A block opening a
     message (in a quote or list too) starts below the reach of the message's hover toolbar
     (`TOOLBAR_OVERLAP`), which would otherwise cover that button.
   - **A thematic break** (`---`) is a 2 pt line in the divider colour, on phones too. rune-kit
-    draws its own a hairline thin and hands only code blocks back to the app, so the renderer
+    draws its own half a point thin, with no option for more, and hands only code blocks back to
+    the app, so the renderer
     gets each break (`markdown::rules`) as an empty code block in a marked language, which
     `code_frame` draws as the line; the fence's second line repeats the break's quote marks and
     list indent, so the block stays where the break was. A diagram's code card works the same way.
@@ -300,7 +308,9 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
   the account may change it and whether the user uses it everywhere. The emoji picker
   leads with the room's custom emoji. The composer's sticker button opens the sticker and GIF
   picker: its Stickers tab filters by short code or description as one types, leads with the
-  16 stickers sent last on this device (`RecentStickers`, saved in the prefs), then each pack's;
+  16 stickers sent last on this device (`RecentStickers`, saved in the prefs), then each pack's.
+  Its sticker and GIF grids take Rune's `directional_focus`: from a tile reached with Tab, the
+  arrows move to the nearest tile that way as laid out, across packs and the GIFs' uneven rows;
   a press sends `Outgoing::Sticker` (`m.sticker`), as a reply and into a thread like any message
   (the SDK relates only room messages itself, so the engine writes the relation for stickers
   and polls).
@@ -498,8 +508,11 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     names what it holds (its first emoji; a room emoji by image and short code), not its
     place. Room emoji arriving while the picker is open reopen the grid at its top (its key
     changes), so they show instead of landing above the rows Rune holds in view. A tab puts
-    its group's title at the grid's top (`scroll_key_to`). Emoji draw in the system's
-    colour emoji font, as everywhere else.
+    its group's title at the grid's top (`scroll_key_to`), and the title of the group scrolled
+    through sticks there (`virtual_sticky_headers`). The arrow keys move through the picker as
+    it is laid out (`El::directional_focus`): from the search down to the quick reactions, the
+    tabs and the grid, and across the grid; its cells aren't Tab stops, as there are thousands.
+    Emoji draw in the system's colour emoji font, as everywhere else.
 - **Drafts:** every room and thread keeps its own draft. The desktop's two composers each hold
   the draft of the timeline they write into (`Composer::owner`); when the timeline on screen
   changes, `State::follow_drafts` (from `sync_timeline`) sets the draft aside, with its reply and
@@ -571,6 +584,11 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     chips.
   - Pastes reach the field through `on_input_paste`. A pasted image joins the draft as
     `image.png`, `image-2.png` and so on; pasted files are attached; text pastes as text.
+  - Text dragged in from another app and dropped on the composer (`El::on_drop_text`) goes
+    where it was dropped, the field's byte under the drop point (`Tx::text_offset_at`), else at
+    the caret, as a paste of that text would (`State::drop_text_into_composer`), and the field
+    takes focus. The composer takes dropped files too, attaching them as the conversation
+    around it does, so a drag carrying both files and text (a file manager's) still attaches.
 - **Voice and audio:**
   - Sound the app plays and records itself goes through `platform::sound`, on every desktop:
     cpal for the device (its PulseAudio host on Linux, which PipeWire serves, so device names
@@ -687,11 +705,13 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     Rune's: 8192 pixels a side, 256 MiB decoded, 64 MiB for a header's own buffers. A larger
     image, another format (animated PNGs among them) or a failure passes through unchanged. An
     encrypted original is scaled again on each fetch: the SDK caches the original.
-  - It counts at an estimate until Rune decodes it, then `MediaCache::measure` (from `poll`)
-    counts what Rune holds: RGBA at every mip level.
-  - Animated frames are counted from the file without decoding (GIF image blocks, APNG `acTL`,
-    WebP `ANMF`). All frames count unless Rune keeps only the first: when frames times its own
-    estimate of a frame (`width × height × 16 / 3`) pass 256 MiB, the rule Rune applies.
+  - It counts at an estimate until Rune decodes it (one frame's RGBA at every mip level, from
+    the sender's dimensions), then `MediaCache::measure` (from `poll`) counts what Rune says it
+    holds (`Image::decoded_bytes`): every mip level of every frame it keeps, and for a streamed
+    animation the file too. No frames are counted from the file by the app.
+  - An animation whose decoded frames would pass 16 MiB streams (`ImageLimits::
+    with_stream_animations_over`): Rune keeps its first frame and the file and decodes the
+    others as they show, at most two at a time, so one animated picture can't fill the budget.
   - A file Rune can't decode is marked and not fetched again.
 - **Link cards:** the first link in a message that isn't a GIF gets a card from its page's
   Open Graph tags: site, title, description (cut at 300 characters) and image
@@ -713,13 +733,15 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
   - The card sits below the message text; pressing it opens the link. Its image loads like the
     other media on screen, as a 160-pixel thumbnail; one that fails to load is left out.
     Settings → Messages & media → Link previews turns them off (on by default).
-- **Linked GIFs:** each holds at most 48 MiB of frames, and at most 16 play. A GIF whose frames
-  outgrow that keeps every other frame, each shown as long as the pair it stands for, until they
-  fit (a single frame too big shows still), so a long GIF plays at a lower frame rate rather than
-  freezing.
-  - Past 128 MiB of frames across them, those off screen are forgotten, the one shown longest
-    ago first, and fetched again if they come back; those on screen keep theirs. Each frame is
-    still copied into the picture as it shows: Rune's `Pixels::set` takes an owned buffer.
+- **Linked GIFs:** Rune's image cache decodes and plays them (`GifCache` owns an `ImageCache`
+  of its own); each player is the GIF's `Image` drawn through an `AnimationControl` of its own,
+  which holds or plays it without rebuilding the view. At most 16 play. A GIF whose decoded
+  frames (mips included) would pass 48 MiB streams: Rune keeps its first frame and the file and
+  decodes the frames as they show, at most two at a time, so a long GIF plays at its own frame
+  rate in bounded memory (a frame Rune can't decode in time holds the one before).
+  - Past 128 MiB of frames across them (what Rune says each holds, `Image::decoded_bytes`),
+    those off screen are forgotten, the one shown longest ago first, and fetched again if they
+    come back; those on screen keep theirs.
   - One stopped to make room is marked, not forgotten, so it isn't refetched while shown; it
     plays again from its kept file (or fetched again) once there is room: as many as there are
     free players or players off screen, a download on its way holding the player it will take
@@ -729,15 +751,20 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     for the GIF picker's previews, which GIPHY's terms let an app show but not keep), the latest
     started kept longest (`GifCache::reuse`), so a chat opened again plays its
     GIFs at once rather than downloading each anew (a GIPHY link is two requests).
-  - Only those on screen play, and only while the window is focused; the rest hold their
-    frame. Focus coming back tries the failed downloads on screen again at once
+  - Only those on screen play; the rest hold their frame. While the window isn't focused, or
+    while the system asks for reduced motion, the window holds every animated picture
+    (`Tx::set_animated_images_paused` from `State::animate`): linked GIFs, the picker's previews,
+    stickers and animated images alike, each resuming from its frame. A GIF's control is told
+    only when it changes between held and playing, as playing again would start over a GIF that
+    played its loops out. Focus coming back tries the failed downloads on screen again at once
     (`GifCache::try_shown_again`): one that failed while the computer slept, or before its
     network was back, would otherwise show as a link for up to minutes of back-off.
   - The GIF picker's previews have players of their own (`Picker::players`, at most 48), so a
     picker never pauses, stops or shares a timeline's GIF. They are still: each holds its first
     frame and plays only while the pointer is over it (`GifCache::keep_still`), so a grid of
-    them stays calm; a player starts held when it wouldn't play, and a held player decodes only
-    its first frame until it first plays, so a grid of still previews holds one frame each. A player lets go of the file once decoded.
+    them stays calm; a player starts held when it wouldn't play. Every preview streams
+    (`GifCache::for_previews`), so a grid of still previews holds one decoded frame and its
+    file each.
   - A download that isn't a GIF (`GIF8`) is marked broken: the link shows as text.
 - **Retries:** a failed download (media or linked GIF) waits 5 s, doubling up to 5 minutes, and
   is fetched again only if still on screen (`state::retry::Retries`). `poll` wakes when the
@@ -823,7 +850,12 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     smaller, and stops when the preview closes.
 - **Attachment actions:** `AttachmentAction` flows through `State::act_on_attachment`. Copy
   image uses Rune's clipboard worker to encode and write the preview's ready original. When
-  the original isn't decoded in the preview, it fetches and converts the original on a worker.
+  the original isn't decoded in the preview, it fetches the original and copies it in two
+  forms in one write (`Tx::copy_formats`): the file as sent under its own MIME type first, then
+  PNG. Linux clipboards are typed by MIME, so an app there pastes the file itself (a GIF stays
+  animated, a JPEG keeps its own compression); macOS and Windows apps read only the PNG (Rune
+  adds TIFF or a bitmap beside it). A PNG is offered once, as sent; anything else is converted
+  to PNG on a worker, its decode bounded at 128 MiB.
   Open saves the original to a unique path in the private scratch folder, then asks the
   OS default application on a worker; the file lives until the app exits. Open is available
   only for recognized document, media and archive extensions, checked in both the menu and
@@ -831,6 +863,16 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
   Edits made to an opened scratch copy are temporary too: Download is the path for keeping a
   file and edits to it. Download uses the save dialog. Fetch, conversion and open failures
   become notices.
+- **Dragging attachments out:** an image or video preview in the timeline, a file's card and
+  the preview's picture drag out to another app (`El::drag_out`) as a promised file
+  (`State::drag_attachment`, Rune's `PromisedFile`) under the attachment's name; a press
+  released before the drag threshold still opens it. Nothing is fetched until the drop lands:
+  then the promise asks the engine to save the original where the other app asked
+  (`Command::SaveMedia`) and waits for it off the UI thread. Its answer is taken from the
+  engine's events before they reach the state (`MediaDrops::claim`, in the engine's event
+  sink), so the wait never needs the UI thread, which on Windows an app that can't take a file
+  late leaves the promise to run on. A failed save shows a notice. What the account's choice
+  holds back, or what someone ignored sent, doesn't drag (ADR 0011).
 - **Download:** Rune's save dialog returns the chosen path. `Command::SaveMedia` downloads the
   original and writes it in the engine.
 - **Pointer cursors** mark whatever a press acts on: components with a button, menu, radio or

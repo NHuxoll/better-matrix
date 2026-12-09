@@ -219,8 +219,16 @@ impl Call {
         if key.screen() { screen } else { camera }
     }
 
+    /// The shape of the tile's feed, 16:9 until its first frame (or without video).
     pub fn aspect(&self, key: &CallTile) -> f32 {
         self.video_id(key).and_then(|id| self.aspects.get(&id).copied()).unwrap_or(16.0 / 9.0)
+    }
+
+    /// Whether the tile shows its whole video, fitted inside, rather than filling the tile. Only
+    /// a tile whose shape differs from its feed's (a feed shaped oddly enough to be clamped) has
+    /// the choice; shared screens always show whole.
+    pub fn full_video(&self, key: &CallTile) -> bool {
+        key.screen() || self.full_video.get(key).copied().unwrap_or(true)
     }
 
     fn tiles(&self) -> Vec<TileGeometry> {
@@ -419,7 +427,7 @@ impl State {
 
     pub fn toggle_call_fit(&mut self, key: CallTile) {
         if let Some(call) = self.call.as_mut() {
-            let full = call.full_video.get(&key).copied().unwrap_or_else(|| call.aspect(&key) < 1.0);
+            let full = call.full_video(&key);
             call.full_video.insert(key, !full);
         }
     }

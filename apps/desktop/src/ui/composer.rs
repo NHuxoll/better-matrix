@@ -87,7 +87,7 @@ pub fn composer(s: &State, target: ComposerTarget, placeholder: &str, p: &Palett
         .pb(EDITOR_BOTTOM)
         .preserve_focus_on_press(true)
         .cursor(rune::Cursor::Text)
-        .on_press_tx(move |_: &mut State, tx| tx.focus(composer_field(target), false))
+        .on_press(move |_: &mut State, tx: &mut rune::Tx| tx.focus(composer_field(target), false))
         .child(
             auto_grow(input, 1, EDITOR_LINES)
                 .key(key(target, "composer-scroll"))
@@ -96,12 +96,22 @@ pub fn composer(s: &State, target: ComposerTarget, placeholder: &str, p: &Palett
                 .scroll_bar_styled(ScrollBarStyle::neutral(p.dark).thumb(p.divider).thumb_hover(p.text_muted)),
         );
 
+    // Text dragged in from another app goes where it is dropped. Files dropped here attach, as
+    // they do anywhere over the conversation: a drag carrying both is files.
     let mut frame = col()
         .key(key(target, "composer-frame"))
         .w_full()
         .radius(10.0)
         .border(1.0, if c.edit.focused { p.text_muted } else { p.divider })
-        .fill(p.surface);
+        .fill(p.surface)
+        .on_drop_text(move |s: &mut State, text, tx| s.drop_text_into_composer(target, text, tx))
+        .on_drop_files(move |s: &mut State, files, _| s.attach_files_to(target, files))
+        .on_drop_hover(move |s: &mut State, over, tx| {
+            // The room's outline marks a file drag over it; only the room's composer is inside it.
+            if target == ComposerTarget::Room {
+                s.drop_hover = over && tx.drag_paths().is_some_and(|paths| !paths.is_empty());
+            }
+        });
     if let Some(reply) = &c.reply_to {
         frame = frame.child(reply_bar(target, &s.settings.person_name(&reply.sender_name), &reply.excerpt, p));
     }
@@ -573,7 +583,8 @@ fn bottom_bar(s: &State, target: ComposerTarget, p: &Palette) -> El {
         .cursor(rune::Cursor::Pointer)
         .label(t!("composer.send"))
         .child(icon(&icons::SEND, 16.0).color(if can_send { p.on_accent } else { p.text_muted }));
-    let send = if can_send { send.on_press_tx(move |s: &mut State, tx| s.send_message(target, tx)) } else { send };
+    let send =
+        if can_send { send.on_press(move |s: &mut State, tx: &mut rune::Tx| s.send_message(target, tx)) } else { send };
     // Beside send: send later. Right-clicking send opens the same menu.
     let send = if s.can_schedule(target) {
         send.on_secondary_press(move |s: &mut State, _, _| s.toggle_popover(Popover::Schedule(target)))
@@ -615,7 +626,7 @@ fn bottom_bar(s: &State, target: ComposerTarget, p: &Palette) -> El {
             .child(
                 bar_button(&icons::PAPERCLIP, t!("composer.attach"), false, p)
                     .key(key(target, "attach"))
-                    .on_press_tx(move |s: &mut State, tx| s.pick_attachments(target, tx)),
+                    .on_press(move |s: &mut State, tx: &mut rune::Tx| s.pick_attachments(target, tx)),
             )
             .child(separator());
     }
@@ -771,6 +782,6 @@ fn recording(target: ComposerTarget, memo: &crate::state::VoiceMemo, p: &Palette
         .child(
             icon_button(&icons::SEND, t!("composer.voice_send"), false, p.accent, p)
                 .key(key(target, "voice-send"))
-                .on_press_tx(move |s: &mut State, tx| s.send_voice_memo(target, tx)),
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| s.send_voice_memo(target, tx)),
         )
 }

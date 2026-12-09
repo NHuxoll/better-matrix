@@ -238,3 +238,18 @@ fn resizing_the_self_view_should_stop_at_its_limits() {
     assert!(largest > normal && normal > smallest, "{smallest} {normal} {largest}");
     assert_eq!(call.self_view.scale, *call_layout::SELF_VIEW_SCALE.start());
 }
+
+#[test]
+fn a_camera_that_is_off_should_keep_the_default_tile_shape_beside_a_portrait_one() {
+    let mut call = Call::new(info(Vec::new()));
+    call.update(info(vec![person("a", Some(1)), person("b", None)]));
+    call.layout = CallLayout::Grid;
+    call.videos[&VideoId(1)].set(9, 16, vec![0; 9 * 16 * 4]);
+    call.measure_videos();
+    let plan = call.plan();
+    let shape = |key: &str| {
+        plan.tiles.iter().find(|tile| tile.key == CallTile::Camera(key.into())).map(|tile| tile.rect[2] / tile.rect[3])
+    };
+    let (Some(portrait), Some(off)) = (shape("a"), shape("b")) else { panic!("{:?}", plan.tiles) };
+    assert!((portrait - 9.0 / 16.0).abs() < 0.001 && (off - 16.0 / 9.0).abs() < 0.001, "{portrait} {off}");
+}

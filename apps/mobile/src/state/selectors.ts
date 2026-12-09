@@ -21,6 +21,7 @@ import type {
 
 import { galleryAround, thumbnailOf } from './gallery';
 import { findMessage, mxcMedia } from './messages';
+import { callTitle } from './names';
 import { EMPTY_TIMELINE, mediaKey } from './reducer';
 import { type LogEntry, roomLog } from './roomLog';
 import { hiddenEntry, revealKey, showsMedia, shownInvitations } from './safety';
@@ -184,6 +185,15 @@ export function messageSender(state: State, id: AccountId, eventId: string): str
 
 export function room(state: State, id: AccountId, roomId: string) {
   return account(state, id)?.rooms.find((r) => r.room_id === roomId);
+}
+
+/** The call stage's title (`callTitle`); empty without a call. */
+export function callStageTitle(state: State): string {
+  const call = state.call.current;
+
+  if (!call) return '';
+
+  return callTitle(room(state, call.account, call.room_id), call, state.settings.nameFormat);
 }
 
 /**

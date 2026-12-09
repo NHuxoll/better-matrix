@@ -223,3 +223,16 @@ fn older_settings_should_paint_with_the_default_theme() {
     let settings = load_settings(&Prefs::memory());
     assert_eq!((settings.light_theme, settings.dark_theme), (ThemeId::default(), ThemeId::default()));
 }
+
+#[test]
+fn keeping_the_themes_own_accent_should_survive_saving_and_loading_settings() {
+    let settings = Settings { system_accent: false, ..Settings::fixed_english() };
+    let mut prefs = Prefs::memory();
+    write_settings(&mut prefs, &settings).unwrap();
+    assert!(!load_settings(&prefs).system_accent);
+}
+
+#[test]
+fn older_settings_should_follow_the_system_accent() {
+    assert!(load_settings(&Prefs::memory()).system_accent);
+}

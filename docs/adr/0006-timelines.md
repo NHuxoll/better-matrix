@@ -79,7 +79,9 @@ see who is typing there.
 - **Opening fast:**
   - The engine subscribes and sends what is cached at once. The first page loads in a spawned
     task beside it, ending in `HistoryLoaded` or `HistoryFailed`; the desktop's `loading` flag
-    waits for one.
+    waits for one. While it loads into a timeline with no message yet, the desktop draws a few
+    placeholder messages (rune-kit's `Skeleton`: a picture, a name and lines of words, pulsing)
+    where they will land; an older page on its way shows "Loading…" above the messages.
   - A closed `Timeline` stays warm, the last 8 per account (`WARM_TIMELINES`). Reopening it only
     subscribes. Open and close races are in [0002](0002-engine-and-desktop-state.md).
   - A thread opens with its root copied from the room's timeline (`Accounts::seed_thread`); the
@@ -142,17 +144,20 @@ see who is typing there.
   with the shared file actions (copy image for images, download and open in the default app);
   they offer no copy-text action for their filename. Empty text has no copy action either.
   Phones use the same content rules in their message sheet, with the system share action too.
+  On macOS the desktop menu offers Share… after copy link (`State::share_message`, Rune's
+  `Tx::share`, an `NSSharingServicePicker` beside the message's row): a text message's words as
+  they show, or an attachment's file, saved to scratch first (`Purpose::ShareFile`) and handed
+  over from the next frame's `poll`, which has the `Tx` the sheet needs. Held-back media shares
+  nothing (ADR 0011). Rune has no share sheet on Windows or Linux, so the action is left out
+  there (`state::SHARE_SHEET`); a closed sheet says nothing, a failed one a notice.
   Under More the menu opens below it, or above it where only that side has room; taller than
   both, it takes the larger and scrolls (Rune's `anchored_fit`) instead of running off the
   window's bottom. The message menu establishes a modal input boundary, so rows behind it cannot hover or
-  reveal their toolbars. Under other popovers (the emoji picker, a menu, search) the timelines
-  go inert, and under a composer's suggestions its own timeline (`State::timeline_covered`):
-  Rune hovers by rectangle, not by the topmost hit, so their rows lit up and showed their
-  toolbars as the pointer crossed the panel. Inert, only the timelines lose the pointer (and
-  their scrolling) meanwhile; the composer, the top bar, the call controls and focus elsewhere
-  are untouched, which a modal boundary on every popover would not leave them. The read
-  receipts' panel, opened from a button inside the timeline, leaves it live so the button keeps
-  the keyboard. Calls keep their own controls.
+  reveal their toolbars. Other popovers (the emoji picker, a menu, search) and a composer's
+  suggestions leave the timelines live: Rune hovers the topmost hit and its hover groups, so
+  the rows under a panel don't light up or show their toolbars as the pointer crosses it, and
+  the timelines keep their scrolling and keyboard focus meanwhile. Calls keep their own
+  controls.
   `Command::Forward` reads the open timeline's latest event JSON (including edits), strips source
   relations, mentions and legacy reply fallbacks, and sends the text or attachment through the
   chosen room on the same account. The destination picker separates Rooms (`#` and name)
@@ -242,17 +247,13 @@ see who is typing there.
     Thread, Save on readable messages (a filled bookmark once saved, as in the menu, where
     pressing it unsaves), Edit on the user's own editable text, a rule, then More; content narrower than the whole toolbar keeps only More. More's
     menu is the right click's, every action the toolbar's included, so the two never differ
-    (Add reaction anchors the picker at More when the toolbar has no React). Rising out of its row, the toolbar can lie over the message above, so the
-    pointer can be over two messages at once. The toolbar shows through its row's hover group;
-    a shown toolbar the pointer is on holds it (`MessageHover`, from the toolbar's
-    `on_hover_change`): it stays shown, and the row it lies over (by last frame's layout) shows
-    no hover and no toolbar, its toolbar out of reach (inert, so Tab doesn't stop in it
-    unseen); other rows keep theirs, keyboard focus in them included. Rune hit-tests only what
-    draws, so a hidden toolbar holds nothing and takes no press or right click, and one shown
-    under the pointer hears it arrive (`on_hover_change` reaches only the topmost hit and its
-    ancestors); a press between a shown toolbar's buttons is its own, with no hand cursor.
-    Rune's hover groups are rectangles: joining the toolbar to its row's group lit the next
-    message's hidden toolbar over the bottom of each message.
+    (Add reaction anchors the picker at More when the toolbar has no React). Rising out of its row, the toolbar can lie over the message above.
+    It shows through its row's hover group, which Rune lights from the topmost hit: the pointer
+    on a shown toolbar keeps its own row hovered and the row it lies over not, so that row
+    shows no hover and no toolbar; other rows keep theirs, keyboard focus in them included.
+    Rune hit-tests only what draws, so a hidden toolbar takes no hover, press or right click
+    (the row under it keeps them); a press between a shown toolbar's buttons is its own, with
+    no hand cursor.
 - **Reactions, replies, threads:**
   - `Command::React` toggles the user's reaction (`toggle_reaction`). Messages carry each
     reaction's count, whether the user is among them, and who used it (`Reaction::senders`,
@@ -371,20 +372,35 @@ see who is typing there.
   message then flashes in the accent colour for 2.4 s (`State::flash`, `FLASH`). Opening at the
   message without the history before it (an event-focused timeline) is not done: the timeline
   model is the room's or a thread's, and paging back keeps one history per timeline.
-- **Jump to newest** (desktop, room timeline): a pill over the timeline's top once it is
-  scrolled more than a screen above its end, hidden at or near the bottom
+- **Jump to newest** (desktop, room timeline): a pill near the timeline's top, under the day's
+  divider stuck there, once it is scrolled more than a screen above its end, hidden at or near
+  the bottom
   (`state::newest::NewestJump`). While the "New" divider lies below what shows it reads "Jump
-  to unread" and lands the divider under itself (`Tx::scroll_key_to`); once the divider was
+  to unread" and lands the divider under itself (`Tx::scroll_key_to`, `UNREAD_TOP`); once the divider was
   reached (it fades), the first new message it stood above takes its place until the read boundary
   moves on (`RoomTimeline::reached_new`); pressed again it glides to
   the bottom (`Tx::scroll_to_bottom`), where the viewport follows new messages again. Its cross
   hides it until the timeline is back near its bottom. The distance comes from Rune's
   `on_far_from_bottom_if` (more than the viewport's height above the bottom), which reports only
   changes and can change state, not from the scroll-offset handler, which can't. The same
-  viewport shows every room, so a room switch keeps the last report and resets only the rest;
-  the next room's rows report in its first frame but the viewport only a frame later, so the
-  button waits three frames after a switch (`NewestJump::poll`) rather than flash the last
-  room's.
+  viewport shows every room, and another room opens at its newest message: a switch hides the
+  button, counts the viewport near its bottom and sends it there on the next poll
+  (`NewestJump::poll`, `Tx::scroll_to_bottom_instant`: Rune pins a `stick_bottom` viewport only
+  while it overflows, so one that showed a short room wouldn't follow a longer room down). The
+  viewport then reports only if it stood far from the last room's bottom, and the next room's
+  rows, which report before it, never show the last room's button.
+  - Following new messages at the bottom stops once the "New" divider that stays (not one
+    reached and fading) would scroll off the top: Rune's `stick_bottom_stop_at` with
+    `UNREAD_TOP` holds it near the top, so messages arriving while the window is away wait below
+    where the unread ones began. Scrolling back to the bottom follows again. Rune parks it about
+    a row lower than `Tx::scroll_key_to` with the same offset (a virtual-row quirk), still well
+    inside the top quarter.
+- **Date dividers stick:** the divider of the day scrolled into stays at the top of a
+  timeline, over the messages under it (filled with the timeline's background), until the next
+  day's pushes it out (Rune's `virtual_sticky_headers` over the plan's date dividers,
+  `sticky_top` on each). Dividers are `RULE_HEIGHT` tall; the viewport's `scroll_margin` of one
+  keeps a message scrolled into view (a right click's menu, Tab) out from under the stuck one,
+  and the Jump to newest pill and `UNREAD_TOP` sit below it.
 - **Room events:** `EntryKind::RoomEvent` holds the sender (a `Person`), a `RoomChange` and when
   it happened (`timestamp_ms`), converted from matrix-sdk-ui's membership, profile and state items.
   - Kinds: created; joined, left; invited, invite withdrawn or declined; removed, banned,

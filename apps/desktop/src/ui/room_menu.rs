@@ -3,13 +3,16 @@
 //! then leaving the room (or, for a direct chat, deleting it), which asks for confirmation first.
 
 use matrix_core::{NotificationMode, RoomKind, RoomPriority, RoomSummary};
-use rune::{Align, El, Side, col, icon, text};
+use rune::{Align, El, Side, icon, text};
 
 use super::components::{Tone, divider, menu_action, menu_icon, menu_row, popover_panel, submenu_row};
 use super::icons;
 use super::theme::{Palette, font};
 use crate::i18n::{t, tf};
 use crate::state::{AccountData, ShareCopy, Shared, State};
+
+/// The room menu's "Open in new window".
+pub const OPEN_WINDOW: &str = "room-menu-open-window";
 
 /// The key the notifications submenu anchors to.
 const NOTIFICATIONS_ROW: &str = "room-menu-notifications";
@@ -85,6 +88,13 @@ pub fn room_menu(s: &State, account: &AccountData, room_id: &str, notifications_
             },
         ))
         .children(home_action(account, room, p))
+        // A room window shows its own room already.
+        .children((!s.in_room_window()).then(|| {
+            let id = room.room_id.clone();
+            menu_action(&icons::WINDOW, t!("room_menu.open_window"), Tone::Normal, p)
+                .key(OPEN_WINDOW)
+                .on_press(move |s: &mut State| s.open_room_window(&id))
+        }))
         .child(divider(p))
         .child(
             submenu_row(&icons::BELL, t!("notify.heading"), notifications_open, p)
@@ -121,7 +131,7 @@ pub fn room_menu(s: &State, account: &AccountData, room_id: &str, notifications_
                 .key("room-menu-leave")
                 .on_press(move |s: &mut State| s.ask_to_leave(&leave)),
         );
-    let mut panels = vec![col().child(menu).anchored(format!("room-{room_id}"), Side::Right, Align::Start, 6.0)];
+    let mut panels = vec![super::components::popover(menu, format!("room-{room_id}"), Side::Right, Align::Start, 6.0)];
     if notifications_open {
         panels.push(notifications_menu(account, room, p));
     }
@@ -157,10 +167,10 @@ fn share_actions(room: &RoomSummary, p: &Palette) -> Vec<El> {
     vec![
         menu_action(&icons::LINK, link, Tone::Normal, p)
             .key("room-menu-copy-link")
-            .on_press_tx(move |s: &mut State, tx| s.copy_shared(&copied, ShareCopy::Link, tx)),
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| s.copy_shared(&copied, ShareCopy::Link, tx)),
         menu_action(&icons::COPY, address, Tone::Normal, p)
             .key("room-menu-copy-address")
-            .on_press_tx(move |s: &mut State, tx| s.copy_shared(&shared, ShareCopy::Address, tx)),
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| s.copy_shared(&shared, ShareCopy::Address, tx)),
         divider(p),
     ]
 }
@@ -195,5 +205,5 @@ fn notifications_menu(account: &AccountData, room: &RoomSummary, p: &Palette) ->
         .checked(!room.custom_notifications)
         .on_press(move |s: &mut State| s.set_notification_mode(&id, None)),
     );
-    col().child(panel).anchored(NOTIFICATIONS_ROW, Side::Right, Align::Start, 4.0)
+    super::components::popover(panel, NOTIFICATIONS_ROW, Side::Right, Align::Start, 4.0)
 }

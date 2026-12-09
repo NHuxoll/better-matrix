@@ -183,6 +183,9 @@ impl State {
     /// lists it), and its thread.
     pub fn open_draft(&mut self, key: &TimelineKey) {
         let Some(account) = self.nav.account.clone() else { return };
+        if self.in_window_showing(&account, &key.room_id, |s| s.open_draft(key)) {
+            return;
+        }
         self.open_room(&account, &key.room_id);
         if let Some(root) = &key.thread {
             self.open_thread(root);
@@ -198,11 +201,9 @@ impl State {
     /// Throws a draft away: its text in the store, and the reply and files set aside with it.
     pub(super) fn discard_draft(&mut self, account: AccountId, key: &TimelineKey) {
         let at = (account, key.clone());
-        // A composer writing there keeps what it holds; the page shows with none open.
-        if [ComposerTarget::Room, ComposerTarget::Thread]
-            .iter()
-            .any(|target| self.composer(*target).owner.as_ref() == Some(&at))
-        {
+        // A composer writing there, in any window, keeps what it holds; the page shows with none
+        // open.
+        if self.all_composers().any(|composer| composer.owner.as_ref() == Some(&at)) {
             return;
         }
         self.drafts.remove(&at);
@@ -292,6 +293,11 @@ impl State {
         }
         // The store already holds what was written since this was read.
         if self.kept_drafts.wrote(&at) {
+            return;
+        }
+        // Read for a composer of another window: it comes back there.
+        if let Some(window) = self.composer_window(&at) {
+            self.within(window.as_deref(), |s| s.draft_loaded(at, Some(draft)));
             return;
         }
         let target = [ComposerTarget::Room, ComposerTarget::Thread]

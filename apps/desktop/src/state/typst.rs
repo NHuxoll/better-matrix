@@ -87,6 +87,7 @@ impl State {
         }
         self.popover = None;
         self.modal = Some(Modal::Typst);
+        self.dialog_here();
         self.render_next_typst();
     }
 

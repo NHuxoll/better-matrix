@@ -66,6 +66,14 @@ the user **added to Home**, each tagged with its space's name.
 : Copying the link to a person or room (a matrix.to link), copying their address (Matrix ID, or
 the room's main alias, else its ID), or showing the link as a QR code (`Shared`, `Popover::Share`).
 
+**Share sheet**
+: The system's own sharing panel (macOS), offered as Share… in the message menu: a message's
+words or its file go to another app (`State::share_message`). Not the share menu.
+
+**Shortcut**
+: A window-wide command bound to keys (`Shortcut`: Ctrl+K search, Ctrl+F search in the chat),
+one table read by Rune's keymap and by hints showing the keys. See [ADR 0005](adr/0005-navigation-and-settings.md).
+
 **Space**
 : A Matrix room that groups other rooms and subspaces. Its scope lists its rooms (subspaces
 included) and the direct chats with its members.
@@ -90,6 +98,11 @@ rather than marking existing ones.
 : A newer desktop release offered by an icon above the rail's account avatar. The app checks
 at startup and hourly; only clicking the icon downloads, replaces the install and restarts it.
 Available for installed macOS and Windows release builds.
+
+**Open at login**
+: The General setting that has the system start Better Matrix when the user signs in. The
+system keeps it, not the app's settings (`OpenAtLogin`). See
+[ADR 0005](adr/0005-navigation-and-settings.md).
 
 **Close to tray**
 : Closing the desktop window while Better Matrix keeps running. The system tray icon (menu bar on
@@ -359,6 +372,11 @@ long press. See [ADR 0007](adr/0007-composer-and-media.md).
 groups under one header, with nothing else between them. The attachment preview steps through
 it with a strip of thumbnails, the arrow keys or a swipe (`preview::batch`, `state/gallery.ts`).
 
+**Promised file**
+: An attachment dragged out of the desktop app into another app: the drag carries only its
+name, and the engine saves the original where the other app asked once the drop lands
+(`State::drag_attachment`, `MediaDrops`). See [ADR 0007](adr/0007-composer-and-media.md).
+
 **Upload**
 : A file to send: a path on disk or bytes in memory, such as a pasted screenshot (`Upload`).
 
@@ -592,6 +610,10 @@ interface size and themes.
 Omarchy, or one the user made in the theme editor (`ThemeId`, `CustomTheme`). Light and dark mode
 each choose their own. Desktop only. See [ADR 0005](adr/0005-navigation-and-settings.md).
 
+**System look**
+: What the system asks of the app's look, read from the window each frame (`SystemLook`): its
+accent colour, which the Default theme takes, more contrast, and its text size.
+
 **Theme editor**
 : The dialog for making or changing a theme (`Modal::Theme`, `ThemeEditor`): name, base theme,
 a field per colour in each mode, and custom CSS to paste.
@@ -616,16 +638,16 @@ size. See [ADR 0005](adr/0005-navigation-and-settings.md).
 when it notifies for mentions only or is muted; and any room marked unread.
 
 **Taskbar badge**
-: The count on the app's taskbar button (Windows) or Dock icon (macOS): the messages that want
-attention in every account (at least one per room marked unread), the invitations shown and the
-calls ringing. A
-notification also flashes the taskbar button on Windows. See
+: The count on the app's taskbar button (Windows), Dock icon (macOS) or launcher icon (Linux):
+the messages that want attention in every account (at least one per room marked unread), the
+invitations shown and the calls ringing. A notification, and a call while it rings, also flash
+the window (a Dock bounce on macOS). See
 [ADR 0005](adr/0005-navigation-and-settings.md).
 
 **Tray dot**
 : The red dot in the corner of the tray icon (a menu-bar item on macOS, drawn there in the menu
-bar's colour) while the taskbar badge counts anything, as Discord's does: on Linux, where there
-is no badge, it is the one sign outside the window that something waits. See
+bar's colour) while the taskbar badge counts anything, as Discord's does: on Linux docks
+without a launcher badge, it is the one sign outside the window that something waits. See
 [ADR 0005](adr/0005-navigation-and-settings.md).
 
 **Jump list**
@@ -669,6 +691,11 @@ private rooms, never) keeps back: a placeholder with Show until pressed.
 **Room menu**
 : A room's right-click menu: the Notifications submenu, then Leave room, or Delete chat for a
 direct chat.
+
+**Room window**
+: A room in a desktop window of its own beside the main window, opened with Open in new window
+from the room menu or the room header: its header, timeline, thread and composer, without the
+rail, top bar or sidebar. A room shows in one window at a time; it closes once its room is gone.
 
 **Confirmation**
 : The dialog before an action that can't be undone (`Confirm`): leaving a room, deleting a chat.
@@ -911,20 +938,29 @@ See [ADR 0009](adr/0009-calls.md).
 
 **Call plan**
 : The visible call tiles and their rectangles, computed from the available space, layout and
-page. Both the view and the video watches follow this plan.
+page. Both the view and the video watches follow this plan. A phone's full video stage plans for an upright screen
+(`state/phoneCallPlan`): the other person edge to edge in a one-to-one call, a two-column grid
+for groups, a strip of cards under a shared screen. See [ADR 0010](adr/0010-mobile.md).
 
 **Call tile**
 : One participant's camera (or avatar) or shared screen on the call stage. Its identity follows
 the participant and surface kind, so a camera restarting keeps its pin.
 
 **Participant strip**
-: The smaller call tiles beside or below a focused surface, with a resizable divider and pages.
+: The smaller call tiles beside or below a focused surface, each in its tile shape, with a
+resizable divider and pages.
+
+**Tile shape**
+: The aspect a call tile takes in the gallery and participant strip: its feed's, clamped to
+9:21–21:9, or 16:9 without video. The gallery is a justified grid of rows at one shared height,
+so a phone's portrait camera shows as a portrait tile. See [ADR 0009](adr/0009-calls.md).
 
 **Self-view**
 : The user's own camera preview. Hiding it changes only the local call layout, not what the
 camera publishes to others. In a one-to-one video call it floats in a corner of the other
 person's video (`SelfView`): dragged, it snaps to the nearest corner; dragging its inner corner
-resizes it within limits.
+resizes it within limits. On a phone it floats over the stage in its camera's shape (upright while the
+phone is), clear of the controls, and also with two others on the stage.
 
 **Compact stage**
 : The call stage made small above the room's chat, one video surface at a time with small
@@ -940,6 +976,11 @@ On phones, the strip at the top of the tab screens.
 : A camera the app runs with the system's own API (Camera2, AVFoundation) for the engine, which
 pushes its frames into the call (`calls::PlatformCamera`, `push_camera_frame`): phones, where
 `nokhwa` has no backend. See [ADR 0009](adr/0009-calls.md).
+
+**Video size**
+: A call video's frame size, which the phones' bridge reports with the first frame a video view
+gets and whenever it changes (`BridgeEvent::VideoSize`), so the stage gives each video its own
+shape. See [ADR 0010](adr/0010-mobile.md).
 
 **Video view**
 : A native view on phones that shows one call video (`CallVideoView`, by `VideoId`); the engine
@@ -1025,8 +1066,9 @@ the store with one notification to the views (`Engine.subscribeBatches`). See
 [ADR 0010](adr/0010-mobile.md).
 
 **Launch handoff**
-: The folder where a second desktop launch leaves its permalinks for the running app, which reads
-them when Rune reopens it (`platform::launch`). See [ADR 0001](adr/0001-stack-and-tooling.md).
+: A second desktop launch handing its arguments to the running app: Rune forwards them
+(`App::on_open_url`, `App::on_open_args`), and the app opens the permalinks among them
+(`platform::launch::links`, `State::launched_again`). See [ADR 0001](adr/0001-stack-and-tooling.md).
 
 **Link inbox**
 : On phones, where permalinks the system opened the app with wait until an account can open them
@@ -1038,6 +1080,12 @@ memos), emptied at launch and exit (`Shell::scratch`).
 
 **Purpose**
 : Why the desktop sent a command, so its answer reaches the right place (`Purpose`).
+
+**Window state**
+: What one desktop window keeps of its own (`state::windows::WindowState`): where it is, its
+composers, popover, side panel, scroll flags and focus. Rune's turn scope swaps a room window's
+into `State` for its turns; the dialog and the preview stay shared and show in the window whose
+turn opened them.
 
 **Shell**
 : The desktop's door to the OS: file picker and notifications (`platform::Shell`).

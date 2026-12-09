@@ -205,6 +205,11 @@ impl State {
     /// The server refused a scheduled message: what its composer held comes back, unless the
     /// user wrote something there since.
     pub(super) fn scheduling_failed(&mut self, owner: super::drafts::Owner, draft: super::composer::Draft) {
+        // Sent from a composer of another window: it comes back there.
+        if let Some(window) = self.composer_window(&owner) {
+            self.within(window.as_deref(), |s| s.scheduling_failed(owner, draft));
+            return;
+        }
         let here = [ComposerTarget::Room, ComposerTarget::Thread]
             .into_iter()
             .find(|target| self.composer(*target).owner.as_ref() == Some(&owner));

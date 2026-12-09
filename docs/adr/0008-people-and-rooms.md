@@ -539,8 +539,8 @@ Date: 2026-11-22
 - **Several accounts:** the preview acts for one account; the user can switch it ("Open as"),
   which looks the room or person up again.
 - **Permalinks on the desktop:** `State::open_permalink` handles every matrix.to link and
-  `matrix:` URI, from a message (`open_link`), from the OS (`App::on_open_url`, the launch
-  handoff of [0001](0001-stack-and-tooling.md)) or from launch. A room ID one of the accounts
+  `matrix:` URI, from a message (`open_link`), from the OS (`App::on_open_url`, a later
+  launch's arguments of [0001](0001-stack-and-tooling.md)) or from launch. A room ID one of the accounts
   has joined opens at once, preferring the active account; a link to a message in it then
   jumps to the message ([0006](0006-timelines.md)). Anything else opens `Modal::Link`, stepping through
   `LinkStep`: `Previewing`, then `Preview` (or `NoPreview`, which still offers Join), `Joining`,

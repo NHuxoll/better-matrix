@@ -31,7 +31,7 @@ pub fn room_pane(s: &State, account: &AccountData, p: &Palette, ui: &mut Cx<Stat
         return super::overview::overview(s, account, width, layout.sidebar.is_some(), p);
     };
     let key = TimelineKey::room(&room.room_id);
-    let cx = Context { covered: s.timeline_covered(ComposerTarget::Room), ..Context::new(s, account, room, &key) };
+    let cx = Context::new(s, account, room, &key);
     let mut main = col()
         .key("room")
         .grow(1.0)
@@ -92,7 +92,9 @@ pub fn room_pane(s: &State, account: &AccountData, p: &Palette, ui: &mut Cx<Stat
             .child(body)
             .on_layout_tx(|s: &mut State, rect, tx| {
                 let size = [rect[2], rect[3]];
-                match s.call.as_mut() {
+                // The call's layout follows the room showing it, not another window's.
+                let here = s.call_here().is_some();
+                match s.call.as_mut().filter(|_| here) {
                     Some(call) if call.room_size != size => call.room_size = size,
                     _ => tx.live_only(),
                 }
@@ -157,8 +159,10 @@ fn newest_button(s: &State, p: &Palette) -> Option<El> {
         .child(icon(&icons::ARROW_DOWN, 16.0).color(p.on_accent))
         .child(text(label).font(font::BODY_STRONG).color(p.on_accent))
         .child(hide)
-        .on_press_tx(|s: &mut State, tx| s.jump_to_newest(tx));
-    Some(row().pin(Some(0.0), Some(12.0), Some(0.0), None).center().child(pill))
+        .on_press(|s: &mut State, tx: &mut rune::Tx| s.jump_to_newest(tx));
+    // Under the day's divider stuck at the timeline's top.
+    let top = super::timeline::RULE_HEIGHT + 8.0;
+    Some(row().pin(Some(0.0), Some(top), Some(0.0), None).center().child(pill))
 }
 
 /// The jump to newest button's key, and its cross's.
@@ -256,6 +260,14 @@ fn header(s: &State, account: &AccountData, room: &RoomSummary, p: &Palette, lay
         .children(super::call::header_buttons(s, room, p))
         .children((room.kind == RoomKind::Group).then(|| super::people::members_button(s, account, room, p)))
         .children(pins)
+        // The main window's room can move to a room window of its own (ADR 0005).
+        .children((!s.in_room_window()).then(|| {
+            let id = room.room_id.clone();
+            icon_button(&icons::WINDOW, t!("room_menu.open_window"), false, p.text_muted, p)
+                .key(OPEN_WINDOW)
+                .help(t!("room_menu.open_window"))
+                .on_press(move |s: &mut State| s.open_room_window(&id))
+        }))
         .child(
             icon_button(&icons::INFO, t!("room.info"), info_open, p.text_muted, p)
                 .key(super::people::INFO)
@@ -265,6 +277,8 @@ fn header(s: &State, account: &AccountData, room: &RoomSummary, p: &Palette, lay
 
 /// The header's pinned-messages button, shown while the room has pins.
 pub const PINS: &str = "room-pins";
+/// The header's button moving the room to a room window.
+pub const OPEN_WINDOW: &str = "room-open-window";
 /// How many widgets the room has, once known.
 pub fn widget_count(account: &AccountData, room: &RoomSummary) -> Option<usize> {
     account.widgets.get(&room.room_id).map(|listed| listed.widgets.len())
@@ -304,6 +318,7 @@ pub fn topic_look<'a>(s: &'a State, account: &'a AccountData, room: &'a RoomSumm
         media: &s.media,
         pictures: true,
         names: &s.settings.name_format,
+        copied_code: s.copied_code(),
     }
 }
 

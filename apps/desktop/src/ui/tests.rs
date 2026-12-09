@@ -803,6 +803,22 @@ fn right_clicking_a_preview_should_offer_file_actions_above_the_viewer() {
 }
 
 #[test]
+fn a_downloaded_files_menu_should_show_it_in_its_folder() {
+    let mut rt = runtime(demo::attachment_downloaded);
+    press(&mut rt, "attachment-reveal");
+    let requests = rt.state.shell_path_requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].action, rune::PathAction::Reveal);
+}
+
+#[test]
+fn a_file_not_downloaded_should_offer_no_folder_to_show() {
+    let rt = runtime(demo::attachment_preview);
+    assert!(rt.find("attachment-download").is_some());
+    assert!(rt.find("attachment-reveal").is_none());
+}
+
+#[test]
 fn dismissing_a_preview_menu_should_keep_the_preview_open() {
     let mut rt = runtime(demo::attachment_preview);
     rt.pointer_down(30.0, 500.0);
@@ -863,6 +879,7 @@ fn an_executable_attachment_menu_should_offer_download_without_open() {
                 &AccountId::new(demo::ADA),
                 file,
                 None,
+                false,
                 &super::theme::palette(true),
             ))
         },
@@ -1396,8 +1413,10 @@ fn long_names_words_and_reactions_should_stay_clear_of_the_readers_column_in_the
     let frame = rt.presented("timeline-frame").expect("the timeline").0;
     for key in ["msg-long", "msg-long-poll"] {
         let row = rt.presented(key).expect("the message").0;
+        // The day's divider stuck at the top covers the strip under it.
+        let top = frame[1] + super::timeline::RULE_HEIGHT;
         let inside = rt.elements().into_iter().filter(|e| {
-            e.rect[1] >= row[1].max(frame[1])
+            e.rect[1] >= row[1].max(top)
                 && e.rect[1] + e.rect[3] <= row[1] + row[3]
                 && e.rect[0] < column
                 && e.key.as_deref() != Some(key)
@@ -2028,6 +2047,62 @@ fn a_section_should_count_its_rooms_mentions_while_collapsed() {
     assert!(badge.is_some(), "the section's mention count");
     assert!(elements.iter().any(|element| element.text.as_deref() == Some("3") && element.parent == badge));
     assert!(rt.find("room-!dm-grace:example.org").is_none(), "collapsed, its rooms are hidden");
+}
+
+fn focused_key(rt: &Runtime<State>) -> Option<String> {
+    rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key)
+}
+
+fn key_press(rt: &mut Runtime<State>, key: rune::Key) {
+    rt.key(rune::KeyEvent { key, mods: rune::Mods::default() });
+    rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn a_popover_opened_from_the_keyboard_should_take_focus() {
+    let mut rt = runtime(|_| {});
+    rt.update(|_, tx| tx.focus(super::sidebar::FILTER, true));
+    rt.frame(1.0 / 60.0);
+    key_press(&mut rt, rune::Key::Text(" ".into()));
+    assert_eq!(rt.state.popover, Some(crate::state::Popover::RoomFilter));
+    let focused = focused_key(&rt).unwrap_or_default();
+    assert!(focused.starts_with("sidebar-filter-"), "focus went into the menu: {focused}");
+}
+
+#[test]
+fn escape_should_give_focus_back_to_the_popovers_trigger() {
+    let mut rt = runtime(|_| {});
+    rt.update(|_, tx| tx.focus(super::sidebar::FILTER, true));
+    rt.frame(1.0 / 60.0);
+    key_press(&mut rt, rune::Key::Text(" ".into()));
+    key_press(&mut rt, rune::Key::Escape);
+    assert!(rt.state.popover.is_none());
+    assert_eq!(focused_key(&rt).as_deref(), Some(super::sidebar::FILTER));
+}
+
+#[test]
+fn escape_should_close_a_popover_when_nothing_has_focus() {
+    // No window `on_key`: the popover's scrim takes Escape itself.
+    let mut rt = runtime(|s| s.toggle_room_menu("!lab:example.org"));
+    assert!(rt.state.popover.is_some());
+    key_press(&mut rt, rune::Key::Escape);
+    assert!(rt.state.popover.is_none());
+}
+
+#[test]
+fn escape_should_close_the_status_expiry_choices_before_the_account_menu() {
+    let mut rt = runtime(|_| {});
+    rt.on_key = crate::spec().on_key;
+    press(&mut rt, "account-button");
+    press(&mut rt, "status-message");
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+    press(&mut rt, "status-expiry");
+    assert_ne!(rt.state.status_expiry.picker, crate::state::StatusExpiryPicker::Closed);
+    rt.update(|_, tx| tx.blur());
+    key_press(&mut rt, rune::Key::Escape);
+    assert_eq!(rt.state.status_expiry.picker, crate::state::StatusExpiryPicker::Closed);
+    assert_eq!(rt.state.popover, Some(crate::state::Popover::AccountSwitcher), "the menu stays open");
 }
 
 #[test]
@@ -5137,7 +5212,8 @@ fn holding_one_toolbar_should_leave_keyboard_focus_in_another_messages() {
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
-    assert!(rt.state.message_hover.holds(&(TimelineKey::room(demo::DEMO_THREAD.0), "$short-2".to_owned())));
+    let (_, held) = rt.presented("actions-$short-2").expect("the toolbar under the pointer");
+    assert!(held > 0.99, "the toolbar under the pointer hides: {held}");
     let focused = rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
     assert_eq!(focused.as_deref(), Some("react-$short-0"), "keyboard focus stays where it was");
     let (_, opacity) = rt.presented("actions-$short-0").expect("its toolbar");
@@ -5474,6 +5550,43 @@ fn a_notice_should_go_after_six_seconds() {
     rt.frame(4.0);
     assert!(rt.state.notice.is_some());
     rt.frame(2.0);
+    assert!(rt.state.notice.is_none());
+}
+
+#[test]
+fn a_notice_should_stay_while_the_pointer_is_over_it() {
+    let mut rt = runtime(|s| s.notice = Some(crate::state::Notice::problem("Saved")));
+    let (x, y) = rt.find("notice").expect("the notice");
+    rt.pointer_move(x, y);
+    rt.frame(1.0 / 60.0);
+    rt.frame(10.0);
+    assert!(rt.state.notice.is_some(), "it waits under the pointer");
+}
+
+#[test]
+fn a_notice_should_take_the_rest_of_its_time_once_the_pointer_leaves() {
+    // The scene settles for a second first: five are left.
+    let mut rt = runtime(|s| s.notice = Some(crate::state::Notice::problem("Saved")));
+    let (x, y) = rt.find("notice").expect("the notice");
+    rt.pointer_move(x, y);
+    rt.frame(1.0 / 60.0);
+    rt.frame(10.0);
+    rt.pointer_move(5.0, 700.0);
+    rt.frame(1.0 / 60.0);
+    rt.frame(4.0);
+    assert!(rt.state.notice.is_some());
+    rt.frame(1.5);
+    assert!(rt.state.notice.is_none());
+}
+
+#[test]
+fn another_notice_should_get_its_own_six_seconds() {
+    let mut rt = runtime(|s| s.notice = Some(crate::state::Notice::problem("Saved")));
+    rt.frame(4.0);
+    rt.update(|s, _| s.notice = Some(crate::state::Notice::done("Sent")));
+    rt.frame(4.0);
+    assert_eq!(rt.state.notice.as_deref(), Some("Sent"));
+    rt.frame(2.5);
     assert!(rt.state.notice.is_none());
 }
 
@@ -6140,4 +6253,156 @@ fn picking_a_hashtag_should_write_it_out() {
         s.pick_suggestion(crate::state::ComposerTarget::Room, &crate::state::Suggestion::Tag("release".into()))
     });
     assert_eq!(rt.state.composer.edit.text, "see #release ");
+}
+
+#[test]
+fn a_window_losing_focus_should_hold_its_animated_pictures() {
+    let mut rt = runtime(|_| {});
+    assert!(!rt.animated_images_paused(), "they play in a focused window");
+    rt.update(|s, _| s.focus_changed(false));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.animated_images_paused());
+    rt.update(|s, _| s.focus_changed(true));
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.animated_images_paused());
+}
+
+#[test]
+fn reduced_motion_should_hold_animated_pictures() {
+    let mut rt = runtime(|_| {});
+    rt.set_system_reduced_motion(true);
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.animated_images_paused());
+}
+
+#[test]
+fn pressing_an_image_that_drags_out_should_still_open_it() {
+    let mut rt = runtime(demo::attachment_message);
+    press(&mut rt, "image-better-matrix.png");
+    assert!(rt.state.preview.is_some());
+}
+
+/// Drags `text` in from another app and drops it at `at`.
+fn drop_text(rt: &mut Runtime<State>, text: &str, at: (f32, f32)) {
+    rt.drag_text(Some(at));
+    rt.frame(1.0 / 60.0);
+    rt.drop_text(text, Some(at));
+    rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn text_dropped_on_the_composer_should_go_into_it() {
+    let mut rt = runtime(|s| s.select_room(demo::DEMO_THREAD.0));
+    let at = rt.find("composer-frame").expect("the composer");
+    drop_text(&mut rt, "dropped words", at);
+    assert_eq!(rt.state.composer.edit.text, "dropped words");
+}
+
+#[test]
+fn text_dropped_on_the_composer_should_go_where_it_is_dropped() {
+    let mut rt = runtime(|s| {
+        s.select_room(demo::DEMO_THREAD.0);
+        s.composer.edit = rune::TextEdit::new("world");
+    });
+    rt.update(|s, _| s.composer.edit.set_caret(5));
+    let ([x, y, _, h], _) = rt.presented("composer").expect("the field");
+    drop_text(&mut rt, "hello ", (x + 1.0, y + h / 2.0));
+    assert_eq!(rt.state.composer.edit.text, "hello world");
+}
+
+#[test]
+fn a_file_dropped_on_the_composer_should_attach_not_paste_its_name() {
+    let mut rt = runtime(|s| s.select_room(demo::DEMO_THREAD.0));
+    let at = rt.find("composer-frame").expect("the composer");
+    let path = std::path::PathBuf::from("/tmp/notes.txt");
+    rt.drag_files(vec![path.clone()], Some(at));
+    rt.frame(1.0 / 60.0);
+    rt.drop_files(vec![path], Some(at));
+    rt.frame(1.0 / 60.0);
+    assert_eq!((rt.state.composer.attachments.len(), rt.state.composer.edit.text.as_str()), (1, ""));
+}
+
+/// A room of one message from Grace, written in HTML.
+fn formatted_message(body: &'static str, html: &'static str) -> Runtime<State> {
+    let mut rt = runtime(|s| short_room(s, 1));
+    change_short_message(&mut rt, |message| {
+        message.content = MessageContent::Text { body: body.into(), html: Some(html.into()) };
+    });
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    rt
+}
+
+/// Selects all of the element `key` (a message's text, or the whole timeline) and copies it,
+/// giving the clipboard's text and HTML.
+fn copied(rt: &mut Runtime<State>, key: &str) -> (String, Option<String>) {
+    let key = key.to_owned();
+    rt.update(move |_, tx| tx.select_all_text(key));
+    rt.frame(1.0 / 60.0);
+    let mut job = rt.begin_selection_copy().expect("a selection");
+    loop {
+        match rt.step_selection_copy(&mut job, rune::SelectionCopyBudget::default()) {
+            rune::SelectionCopyStep::Complete(copy) => return copy.into_parts(),
+            rune::SelectionCopyStep::Pending(_) => {}
+            rune::SelectionCopyStep::Invalidated(why) => panic!("copy invalidated: {why:?}"),
+        }
+    }
+}
+
+const MENTION_BODY: &str = "Ada Lovelace: see #design, **now**";
+const MENTION_HTML: &str = "<a href=\"https://matrix.to/#/@ada:example.org\">Ada Lovelace</a>: see #design, \
+                            <strong>now</strong>";
+
+#[test]
+fn a_copied_mention_should_leave_its_chips_padding_behind() {
+    let mut rt = formatted_message(MENTION_BODY, MENTION_HTML);
+    let (text, _) = copied(&mut rt, "rich-$short-0");
+    assert_eq!(text, "Ada Lovelace: see #design, now");
+}
+
+#[test]
+fn messages_copied_together_should_leave_their_chips_padding_behind() {
+    let mut rt = formatted_message(MENTION_BODY, MENTION_HTML);
+    let (text, _) = copied(&mut rt, "timeline");
+    assert!(text.contains("Ada Lovelace: see #design, now"), "{text:?}");
+    assert!(!text.contains(['\u{202f}', '\u{2060}']), "{text:?}");
+}
+
+#[test]
+fn copied_messages_should_keep_their_formatting_as_html() {
+    let mut rt = formatted_message(MENTION_BODY, MENTION_HTML);
+    let (_, html) = copied(&mut rt, "rich-$short-0");
+    let html = html.expect("HTML beside the text");
+    assert!(html.contains("<strong>now</strong>"), "{html}");
+    assert!(html.contains("href=\"https://matrix.to/#/@ada:example.org\""), "{html}");
+}
+
+#[test]
+fn a_link_the_app_wont_open_should_read_as_plain_words() {
+    let rt = formatted_message(
+        "[hosts](file:///etc/hosts) and [site](https://example.org)",
+        "<a href=\"file:///etc/hosts\">hosts</a> and <a href=\"https://example.org\">site</a>",
+    );
+    assert!(rt.find("https://example.org").is_some(), "the web address is a link");
+    assert!(rt.find("file:///etc/hosts").is_none(), "the file is words");
+}
+
+#[test]
+fn a_code_blocks_copy_button_should_copy_its_code_and_say_so_a_moment() {
+    let mut rt = formatted_message("```sh\nls -la\n```", "<pre><code class=\"language-sh\">ls -la</code></pre>");
+    let clipboard = rune::clipboard::memory();
+    rt.use_clipboard(&clipboard);
+    let key = "rich-$short-0-code-0-copy";
+    let label =
+        |rt: &Runtime<State>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).and_then(|e| e.label);
+    assert_eq!(label(&rt).as_deref(), Some(crate::i18n::t!("actions.copy_code")));
+    press(&mut rt, key);
+    assert_eq!(clipboard.text().as_deref().map(String::as_str), Some("ls -la"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(label(&rt).as_deref(), Some(crate::i18n::t!("actions.code_copied")));
+    rt.frame(crate::state::CODE_COPIED_FOR);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(label(&rt).as_deref(), Some(crate::i18n::t!("actions.copy_code")));
 }

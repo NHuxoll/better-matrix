@@ -24,7 +24,10 @@ import {
   ALAN,
   batchEvents,
   callGallery,
+  callGroup,
   callInfo,
+  callOneToOne,
+  callScreenShare,
   callShares,
   DEMO_BATCH,
   DEMO_THREAD,
@@ -869,6 +872,21 @@ export const scenes = {
   'call-direct': {
     about: 'A one-to-one video call with a small self-view',
     events: [{ type: 'CallUpdated', data: callGallery(2) }],
+    routes: [routes.call()],
+  },
+  'call-one-to-one': {
+    about: 'A one-to-one video call on phones: her upright video fills the stage, yours floats',
+    events: callOneToOne(),
+    routes: [routes.call()],
+  },
+  'call-group': {
+    about: 'A video call of four, upright and lying-down cameras and one off, in a two-by-two grid',
+    events: callGroup(),
+    routes: [routes.call()],
+  },
+  'call-screen-share': {
+    about: 'A shared desktop on top of the stage, everyone’s camera in a strip below',
+    events: callScreenShare(),
     routes: [routes.call()],
   },
   'call-shares': {

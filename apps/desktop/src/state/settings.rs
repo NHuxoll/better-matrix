@@ -173,6 +173,9 @@ pub struct Settings {
     pub themes: Vec<CustomTheme>,
     pub message_layout: MessageLayout,
     pub zoom: Zoom,
+    /// The Default theme takes the accent colour chosen in the system's settings, when it has
+    /// one ([`SystemLook::accent`](super::SystemLook::accent)).
+    pub system_accent: bool,
     /// How people's display names show on this device: as they set them, reordered, or
     /// rewritten by the user's own pattern.
     pub name_format: NameFormat,
@@ -255,6 +258,7 @@ impl Default for Settings {
             themes: Vec::new(),
             message_layout: MessageLayout::default(),
             zoom: Zoom::default(),
+            system_accent: true,
             name_format: NameFormat::AsSet,
             custom_names: CustomNameFormat::default(),
             close_to_tray: true,

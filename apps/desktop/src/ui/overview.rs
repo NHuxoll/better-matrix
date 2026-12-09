@@ -265,7 +265,7 @@ fn room_card(
         .children(time)
         .children(counts)
         .child(icon(&icons::CHEVRON_RIGHT, 14.0).color(p.text_muted))
-        .on_press_tx(crate::state::navigate(move |s| s.select_room(&room_id)))
+        .on_press(crate::state::navigate(move |s| s.select_room(&room_id)))
 }
 
 pub(super) fn room_mark(content: El, p: &Palette) -> El {

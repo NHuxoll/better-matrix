@@ -7,9 +7,11 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 
 use matrix_core::{Command, EngineHandle, VideoId, VideoSink};
+
+use crate::events::{BridgeEvent, Outgoing};
 
 /// How a frame fills a view of another shape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,10 +51,28 @@ struct View {
     scratch: Vec<u8>,
 }
 
+/// Where the frame sizes of the videos shown go: the bridge's event thread, while the bridge runs.
+static SIZES: Mutex<Option<mpsc::Sender<Outgoing>>> = Mutex::new(None);
+
 /// Lets views ask `engine` for video (`None` when the bridge stops).
 pub(crate) fn set_engine(engine: Option<EngineHandle>) {
     if let Ok(mut current) = ENGINE.lock() {
         *current = engine;
+    }
+}
+
+/// Reports the frame size of every video shown to `events` (`None` when the bridge stops).
+pub(crate) fn set_sizes(events: Option<mpsc::Sender<Outgoing>>) {
+    if let Ok(mut current) = SIZES.lock() {
+        *current = events;
+    }
+}
+
+/// Tells the app `video`'s frames are now `width` × `height` (`BridgeEvent::VideoSize`).
+fn report_size(video: VideoId, width: u32, height: u32) {
+    if let Some(events) = SIZES.lock().ok().and_then(|events| events.clone()) {
+        // The bridge stopping drops the receiver; nothing is waiting for the size then.
+        let _ = events.send(Outgoing::Bridge(BridgeEvent::VideoSize { video, width, height }));
     }
 }
 
@@ -76,7 +96,7 @@ pub(crate) fn attach(video: VideoId, fit: Fit, target: Box<dyn Target>) -> u64 {
             list.push(view);
         }
         if first {
-            send(Command::WatchVideo { video, sink: sink(Arc::clone(views)) });
+            send(Command::WatchVideo { video, sink: sink(video, Arc::clone(views)) });
         }
     }
     if let Ok(mut tokens) = TOKENS.lock() {
@@ -118,9 +138,17 @@ fn with_view(token: u64, change: impl FnOnce(&mut View)) {
     }
 }
 
-/// The sink the engine feeds one video's frames to: every view showing it draws them.
-fn sink(views: Views) -> VideoSink {
+/// The sink the engine feeds one video's frames to: every view showing it draws them. The first
+/// frame's size, and every change of it, goes to the app (`BridgeEvent::VideoSize`).
+fn sink(video: VideoId, views: Views) -> VideoSink {
+    let seen = Mutex::new((0, 0));
     VideoSink(Arc::new(move |width, height, rgba: Vec<u8>| {
+        if let Ok(mut last) = seen.lock()
+            && *last != (width, height)
+        {
+            *last = (width, height);
+            report_size(video, width, height);
+        }
         let Ok(mut list) = views.lock() else { return };
         for view in list.iter_mut() {
             let placed = place((width, height), view.size, view.fit);
@@ -269,7 +297,7 @@ mod tests {
         let a = attach(video, Fit::Cover, Box::new(Recorder(Arc::clone(&first))));
         let b = attach(video, Fit::Cover, Box::new(Recorder(Arc::clone(&second))));
         let views = SHOWN.lock().unwrap().as_ref().unwrap().get(&video).cloned().unwrap();
-        let feed = sink(Arc::clone(&views));
+        let feed = sink(video, Arc::clone(&views));
         (feed.0)(4, 2, vec![0; 32]);
         detach(a);
         (feed.0)(4, 2, vec![0; 32]);
@@ -285,8 +313,29 @@ mod tests {
         let token = attach(video, Fit::Cover, Box::new(Recorder(Arc::clone(&frames))));
         resize(token, 1, 1);
         let views = SHOWN.lock().unwrap().as_ref().unwrap().get(&video).cloned().unwrap();
-        (sink(views).0)(4, 2, vec![0; 32]);
+        (sink(video, views).0)(4, 2, vec![0; 32]);
         detach(token);
         assert_eq!(*frames.lock().unwrap(), [(2, 2)]);
+    }
+
+    #[test]
+    fn a_video_should_report_its_size_once_and_again_when_it_changes() {
+        let (sender, sizes) = mpsc::channel();
+        set_sizes(Some(sender));
+        let feed = sink(VideoId(9003), Arc::new(Mutex::new(Vec::new())));
+        (feed.0)(2, 4, vec![0; 32]);
+        (feed.0)(2, 4, vec![0; 32]);
+        (feed.0)(4, 2, vec![0; 32]);
+        set_sizes(None);
+        let reported: Vec<_> = sizes
+            .try_iter()
+            .filter_map(|event| match event {
+                Outgoing::Bridge(BridgeEvent::VideoSize { video: VideoId(9003), width, height }) => {
+                    Some((width, height))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reported, [(2, 4), (4, 2)]);
     }
 }

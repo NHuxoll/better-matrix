@@ -16,7 +16,7 @@ import type {
 } from '@better-matrix/matrix-native/types';
 
 import { t } from '../i18n';
-import { initialCallView, reconcileView } from './callView';
+import { initialCallView, keptAspects, reconcileView } from './callView';
 import { keepUnchanged } from './json';
 import { DEFAULT_SAFETY, hiddenEntry, withChange } from './safety';
 import { failureReason, newlyFailed } from './schedule';
@@ -61,6 +61,7 @@ export function initialState(settings: Settings = DEFAULT_SETTINGS): State {
       devices: null,
       mediaError: null,
       view: initialCallView(),
+      aspects: {},
     },
     verifications: [],
     recoveryKey: null,
@@ -737,6 +738,20 @@ export function apply(state: State, event: EngineEvent, now: number = Date.now()
       };
     case 'GifFile':
       return { ...state, gifs: { ...state.gifs, [event.data.url]: event.data.path } };
+    case 'VideoSize': {
+      const { video, width, height } = event.data;
+      const aspect = width / height;
+
+      // Shapes of a call that is over, or of nothing (an empty frame), change nothing.
+      if (!state.call.current || !(width > 0 && height > 0) || state.call.aspects[video] === aspect)
+        return state;
+
+      return {
+        ...state,
+        call: { ...state.call, aspects: { ...state.call.aspects, [video]: aspect } },
+      };
+    }
+
     case 'Notification':
       // Shown by the system (`engine/notifications.ts`); the app keeps no list of them.
       return state;
@@ -749,10 +764,15 @@ export function apply(state: State, event: EngineEvent, now: number = Date.now()
       );
     case 'CallUpdated': {
       // A new call starts with the default view; the same call keeps it, minus what went.
+      // A new call numbers its videos afresh, so the shapes measured go with the old one.
       const same = state.call.current?.call === event.data.call;
       const view = reconcileView(same ? state.call.view : initialCallView(), event.data);
+      const aspects = same ? keptAspects(state.call.aspects, event.data) : {};
 
-      return { ...state, call: { ...state.call, current: event.data, ended: null, view } };
+      return {
+        ...state,
+        call: { ...state.call, current: event.data, ended: null, view, aspects },
+      };
     }
 
     case 'CallEnded': {
@@ -767,6 +787,7 @@ export function apply(state: State, event: EngineEvent, now: number = Date.now()
           current,
           levels: current ? state.call.levels : {},
           view,
+          aspects: current ? state.call.aspects : {},
           ended: { account, roomId, reason },
         },
       };

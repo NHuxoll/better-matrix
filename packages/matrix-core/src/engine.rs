@@ -1082,6 +1082,11 @@ pub enum Command {
     },
     /// Leave the call under way.
     HangUp,
+    /// The device woke from sleep (or came back online): every account's sync that waits to
+    /// try again after a failure tries now, its waits started over. A sync under way carries on.
+    /// Its timers don't count the time asleep, so without this a wait begun before sleeping
+    /// would still run its whole length (up to a minute) after waking.
+    Resync,
     /// Leave the call under way if it is the one in this room: a call screen's End, which
     /// leaves a newer call elsewhere alone.
     HangUpIn {
@@ -1852,6 +1857,49 @@ pub enum Event {
     },
 }
 
+impl Event {
+    /// The command this event answers, if it answers one: the app hands it to whatever asked.
+    pub fn request(&self) -> Option<RequestId> {
+        match self {
+            Self::ContactCodeSent { request, .. }
+            | Self::DirectChat { request, .. }
+            | Self::DirectoryFound { request, .. }
+            | Self::DraftLoaded { request, .. }
+            | Self::EventSource { request, .. }
+            | Self::Finished { request, .. }
+            | Self::GifsFound { request, .. }
+            | Self::HomeserverDiscovered { request, .. }
+            | Self::ImagePackEdited { request, .. }
+            | Self::IntegrationTerms { request, .. }
+            | Self::KeysImported { request, .. }
+            | Self::LiveLocationStarted { request, .. }
+            | Self::MediaLoaded { request, .. }
+            | Self::MessageLocated { request, .. }
+            | Self::MessagesFound { request, .. }
+            | Self::OpenUrl { request, .. }
+            | Self::PasswordNeeded { request, .. }
+            | Self::PeopleFound { request, .. }
+            | Self::PlacesFound { request, .. }
+            | Self::PositionFound { request, .. }
+            | Self::PublicRooms { request, .. }
+            | Self::PushContent { request, .. }
+            | Self::QrCodeRead { request, .. }
+            | Self::QrLogin { request, .. }
+            | Self::Registration { request, .. }
+            | Self::RoomCreated { request, .. }
+            | Self::RoomJoined { request, .. }
+            | Self::RoomPreview { request, .. }
+            | Self::SignedIn { request, .. }
+            | Self::VerificationRequested { request, .. }
+            | Self::WidgetAccess { request, .. }
+            | Self::WidgetMessage { request, .. }
+            | Self::WidgetPage { request, .. }
+            | Self::WidgetPermissions { request, .. } => Some(*request),
+            Self::Members { request, .. } => *request,
+            _ => None,
+        }
+    }
+}
 /// Receives the engine's events. Called from the engine's threads, so it must hand them to the
 /// UI thread itself (a channel, a UI framework's update handle).
 pub trait EventSink: Send + Sync + 'static {
@@ -2080,6 +2128,7 @@ impl Engine {
             scans_qr: config.scans_qr,
             sliding_sync,
             pause_for_watch,
+            resync: Arc::default(),
             sink: Arc::new(sink),
             accounts: HashMap::new(),
             tasks: JoinSet::new(),
@@ -2337,6 +2386,8 @@ struct State {
     scans_qr: bool,
     sliding_sync: bool,
     pause_for_watch: bool,
+    /// Wakes every account's sync waiting to try again ([`Command::Resync`]).
+    resync: Arc<tokio::sync::Notify>,
     sink: Arc<dyn EventSink>,
     accounts: HashMap<AccountId, Running>,
     tasks: JoinSet<Completion>,
@@ -2979,6 +3030,11 @@ impl State {
             | Command::ListCallDevices
             | Command::ChooseCallDevice { .. }
             | Command::UnwatchVideo(_) => Box::pin(async { Err(Error::Unsupported("calls")) }),
+            Command::Resync => {
+                self.resync.notify_waiters();
+                self.sink.emit(Event::Finished { request, result: Ok(()) });
+                return;
+            }
             Command::CloseTimeline { account, key } => {
                 if let Some(running) = self.accounts.get_mut(&account) {
                     running.close_timeline(&key);
@@ -3677,10 +3733,13 @@ impl State {
                     Ok(Outcome::Done)
                 })
             }
-            Command::OpenDirectChat { account, user_id } => {
-                let account = self.account(&account);
+            Command::OpenDirectChat { account: id, user_id } => {
+                let (account, feed) = (self.account(&id), self.feed(&id));
                 Box::pin(async move {
-                    let room_id = account?.direct_chat(&user_id).await?;
+                    let (account, feed) = (account?, feed?);
+                    let room_id = account.direct_chat(&user_id).await?;
+                    // The app opens the chat at once: the list it reads must have it already.
+                    feed.refresh(Some(&HashSet::from([room_id.clone()]))).await;
                     sink.emit(Event::DirectChat { request, room_id });
                     Ok(Outcome::Done)
                 })
@@ -4403,6 +4462,7 @@ impl State {
                 // The rest waits on the server, so it runs beside the engine rather than holding
                 // up every account's commands. The account shows before anything about it.
                 let sliding_sync = self.sliding_sync;
+                let resync = Arc::clone(&self.resync);
                 let watch_ready = self.pause_for_watch.then(|| Arc::new(WatchSync::new()));
                 // The terminal's watch waits on it too.
                 #[cfg(feature = "command-line")]
@@ -4505,7 +4565,14 @@ impl State {
                             calls,
                             meetings,
                             crate::security::watch(account.clone(), Arc::clone(&sink)),
-                            sync_loop(account.clone(), Arc::clone(&sink), feed, sliding_sync, watch_ready.clone()),
+                            sync_loop(
+                                account.clone(),
+                                Arc::clone(&sink),
+                                feed,
+                                sliding_sync,
+                                watch_ready.clone(),
+                                resync,
+                            ),
                         );
                     })
                 };
@@ -4639,6 +4706,7 @@ async fn sync_loop(
     feed: RoomFeed,
     sliding_sync: bool,
     watch_ready: Option<Arc<WatchSync>>,
+    resync: Arc<tokio::sync::Notify>,
 ) {
     // Waits between failed syncs: from a few seconds, doubling, to a minute.
     const FIRST_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
@@ -4747,8 +4815,11 @@ async fn sync_loop(
             retry = FIRST_RETRY;
         }
         eprintln!("matrix-engine: sync of {} failed, retrying in {retry:?}: {error}", account.id());
-        tokio::time::sleep(retry).await;
-        retry = (retry * 2).min(LAST_RETRY);
+        tokio::select! {
+            () = tokio::time::sleep(retry) => retry = (retry * 2).min(LAST_RETRY),
+            // Woken (or back online): try now, and wait from the start if it fails again.
+            () = resync.notified() => retry = FIRST_RETRY,
+        }
     }
 }
 
@@ -6225,6 +6296,59 @@ mod tests {
         assert_eq!(listed, Ok(true), "the room the sliding sync brought is listed");
     }
 
+    #[test]
+    fn an_answer_should_name_the_command_it_answers() {
+        let finished = Event::Finished { request: RequestId(3), result: Ok(()) };
+        let room = Event::DirectChat { request: RequestId(4), room_id: "!a:x".into() };
+        assert_eq!((finished.request(), room.request()), (Some(RequestId(3)), Some(RequestId(4))));
+    }
+
+    #[test]
+    fn news_nobody_asked_for_should_answer_no_command() {
+        assert_eq!(Event::AccountRemoved(AccountId::new("@a:x")).request(), None);
+    }
+
+    #[tokio::test]
+    async fn a_resync_should_retry_a_failed_sync_without_waiting() {
+        let (syncs, synced) = std::sync::mpsc::channel();
+        let server = crate::test_server::Server::new(move |request| {
+            if !request.contains("/sync?") {
+                return serde_json::json!({});
+            }
+            let _ = syncs.send(std::time::Instant::now());
+            // No `next_batch`: every sync fails, and the loop waits before the next.
+            serde_json::json!({})
+        });
+        let account = Account::for_test(&server.url()).await;
+        let sink: Arc<dyn EventSink> = Arc::new(|_| {});
+        let feed = RoomFeed { account: account.clone(), sink: Arc::clone(&sink), cache: Arc::default() };
+        let resync = Arc::new(tokio::sync::Notify::new());
+        let sync = tokio::spawn(sync_loop(account, sink, feed, false, None, Arc::clone(&resync)));
+        let _sync = AbortOnDrop(sync.abort_handle());
+        let next = |synced: &std::sync::mpsc::Receiver<std::time::Instant>| {
+            synced.recv_timeout(Duration::from_secs(10)).expect("a sync came")
+        };
+        let synced = tokio::task::spawn_blocking(move || {
+            let failed = next(&synced);
+            (failed, synced)
+        })
+        .await
+        .expect("first sync");
+        let (failed, synced) = synced;
+        // Woken in its first wait: nudged until it retries, as a nudge before it waits (the
+        // failed answer still being read) wakes nothing.
+        let nudge = tokio::spawn(async move {
+            loop {
+                resync.notify_waiters();
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+        let _nudge = AbortOnDrop(nudge.abort_handle());
+        let again = tokio::task::spawn_blocking(move || next(&synced)).await.expect("second sync");
+        // Sooner than its first wait (two seconds) would have ended.
+        assert!(again - failed < Duration::from_secs(2), "retried at once, not after the wait");
+    }
+
     #[tokio::test]
     async fn a_brief_offline_report_should_not_interrupt_a_presence_refresh() {
         let server = crate::test_server::Server::new(|request| {
@@ -6254,7 +6378,7 @@ mod tests {
             let _ = events.send(event);
         });
         let feed = RoomFeed { account: account.clone(), sink: Arc::clone(&sink), cache: Arc::default() };
-        let sync = tokio::spawn(sync_loop(account, sink, feed, false, None));
+        let sync = tokio::spawn(sync_loop(account, sink, feed, false, None, Arc::default()));
         let _sync = AbortOnDrop(sync.abort_handle());
         let seen = tokio::time::timeout(Duration::from_secs(10), async {
             let mut seen = Vec::new();

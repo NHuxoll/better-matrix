@@ -1,209 +1,70 @@
-//! Register only when a StatusNotifier host can show the icon. Keep checking the host while
-//! closed in case the user disables the extension or restarts their panel.
+//! What Rune's StatusNotifier tray doesn't check: that a host can actually show the icon, and
+//! that the watcher lists this process's item. Rune trusts the watcher's
+//! `IsStatusNotifierHostRegistered`, which stays true where nothing shows the icon: Plasma's
+//! host outlives the panel's tray widget, and KDE's watcher in KDED reports a host with no panel
+//! tray at all.
 
 use std::future::Future;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use async_channel::{Receiver, Sender};
 use futures_lite::future::{block_on, race};
-use ksni::TrayMethods;
-use ksni::menu::StandardItem;
-use zbus::{Connection, Proxy, fdo::DBusProxy, names::OwnedBusName, proxy};
+use zbus::names::{BusName, OwnedBusName};
+use zbus::{Connection, Proxy, fdo::DBusProxy, proxy};
 
-use super::{AppHandle, State, TITLE, icon, t};
+use super::Seen;
 
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 const PLASMA_SHELL: &str = "org.kde.plasmashell";
 const PLASMA_HAS_TRAY: &str = r#"print(panels().concat(desktops()).some(function (container) {
     return container.screen >= 0 && container.widgets("org.kde.plasma.systemtray").length > 0;
 }));"#;
-const REGISTER_TIMEOUT: Duration = Duration::from_secs(3);
 const RPC_TIMEOUT: Duration = Duration::from_secs(1);
-const HOST_CHECK_INTERVAL: Duration = Duration::from_secs(2);
-const HOST_CHECK_ATTEMPTS: u8 = 5;
 
-enum Availability {
-    MissingHost,
-    MissingItem,
-    Ready,
+/// The session bus, asked on the tray's watcher thread.
+pub struct Host {
+    connection: Connection,
 }
 
-pub struct Tray {
-    // Dropped on reopen to stop the worker. The worker closes the channel if there is no tray.
-    service: Sender<()>,
-    /// Whether the icon shows its attention dot, read when the host asks for the picture.
-    attention: Arc<AtomicBool>,
-    /// Tells the worker the picture changed, so the host asks again.
-    changed: Sender<()>,
-}
-
-impl Tray {
-    pub fn show(app: AppHandle<State>, attention: bool) -> std::io::Result<Self> {
-        let (stop, cancelled) = async_channel::bounded(1);
-        let (changed, changes) = async_channel::bounded(1);
-        let shown = Arc::new(AtomicBool::new(attention));
-        let labels = (t!("tray.open"), t!("tray.quit"));
-        let item_attention = shown.clone();
-        std::thread::Builder::new().name("system-tray".into()).spawn(move || {
-            if let (Ok(pixels), Ok(marked)) = (icon(false), icon(true)) {
-                let item = Item { app: app.clone(), labels, pixels, marked, attention: item_attention };
-                block_on(register(item, &cancelled, &changes));
-            }
-            if cancelled.close() {
-                app.wake();
-            }
-        })?;
-        Ok(Self { service: stop, attention: shown, changed })
+impl Host {
+    /// Connects to the session bus; none without one (Rune's tray then has none either).
+    pub fn connect() -> Option<Self> {
+        let connection = block_on(timed(RPC_TIMEOUT, Connection::session()))?.ok()?;
+        Some(Self { connection })
     }
 
-    pub fn unavailable(&self) -> bool {
-        self.service.is_closed()
-    }
-
-    /// Shows the attention dot, or takes it away.
-    pub fn set_attention(&self, attention: bool) {
-        if self.attention.swap(attention, Ordering::Relaxed) != attention {
-            // One change waiting is enough: the host reads the latest when it asks.
-            let _ = self.changed.try_send(());
+    /// Whether a host shows this process's icon.
+    pub fn check(&mut self) -> Seen {
+        let checked = block_on(timed(RPC_TIMEOUT, async {
+            let watcher = host_watcher(&self.connection).await?;
+            let bus = DBusProxy::new(&self.connection).await?;
+            availability(&watcher, &bus).await
+        }));
+        match checked {
+            Some(Ok(seen)) => seen,
+            Some(Err(_)) | None => Seen::Unsure,
         }
     }
 }
 
-struct Item {
-    app: AppHandle<State>,
-    labels: (&'static str, &'static str),
-    pixels: image::RgbaImage,
-    /// `pixels` with the attention dot.
-    marked: image::RgbaImage,
-    attention: Arc<AtomicBool>,
-}
-
-impl Item {
-    fn open(&self) {
-        if let Some(token) = ksni::current_xdg_activation_token() {
-            self.app.activate(token);
-        } else {
-            self.app.open();
-        }
-    }
-}
-
-impl ksni::Tray for Item {
-    fn id(&self) -> String {
-        crate::APP_ID.into()
-    }
-
-    fn title(&self) -> String {
-        TITLE.into()
-    }
-
-    fn activate(&mut self, _x: i32, _y: i32) {
-        self.open();
-    }
-
-    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        let shown = if self.attention.load(Ordering::Relaxed) { &self.marked } else { &self.pixels };
-        let mut pixels = shown.as_raw().clone();
-        for pixel in pixels.as_chunks_mut::<4>().0 {
-            pixel.rotate_right(1);
-        }
-        vec![ksni::Icon { width: 32, height: 32, data: pixels }]
-    }
-
-    fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
-        vec![
-            StandardItem {
-                label: self.labels.0.into(),
-                activate: Box::new(|item: &mut Self| item.open()),
-                ..Default::default()
-            }
-            .into(),
-            StandardItem {
-                label: self.labels.1.into(),
-                activate: Box::new(|item: &mut Self| item.app.quit()),
-                ..Default::default()
-            }
-            .into(),
-        ]
-    }
-}
-
-async fn register(item: Item, cancelled: &Receiver<()>, changes: &Receiver<()>) {
-    let Some(Ok(tray)) = race(
-        async {
-            let _ = cancelled.recv().await;
-            None
-        },
-        timed(REGISTER_TIMEOUT, item.spawn()),
-    )
-    .await
-    else {
-        return;
-    };
-    // ksni checks the host on registration and watches the watcher's bus name. A watcher can
-    // keep its name while its last host disappears, so also check the live host property.
-    let redraw = async {
-        // The host reads the new picture once told the item changed.
-        while changes.recv().await.is_ok() {
-            if tray.update(|_| ()).await.is_none() {
-                return;
-            }
-        }
-    };
-    let cancel = async {
-        let _ = cancelled.recv().await;
-    };
-    race(race(cancel, redraw), async {
-        let Some(Ok(connection)) = timed(RPC_TIMEOUT, Connection::session()).await else { return };
-        let Ok(watcher) = host_watcher(&connection).await else { return };
-        let Ok(bus) = DBusProxy::new(&connection).await else { return };
-        let item_prefix = format!("org.kde.StatusNotifierItem-{}-", std::process::id());
-        let mut failures = 0;
-        let mut was_available = false;
-        while !tray.is_closed() {
-            match timed(RPC_TIMEOUT, availability(&watcher, &bus, &item_prefix)).await {
-                Some(Ok(Availability::Ready)) => {
-                    failures = 0;
-                    was_available = true;
-                }
-                Some(Ok(Availability::MissingHost)) if !was_available => break,
-                // A working panel may briefly go away during a restart. ksni registers
-                // the existing icon again when a new watcher takes over.
-                _ => {
-                    failures += 1;
-                    if failures == HOST_CHECK_ATTEMPTS {
-                        break;
-                    }
-                }
-            }
-            async_io::Timer::after(HOST_CHECK_INTERVAL).await;
-        }
-    })
-    .await;
-    let _ = timed(RPC_TIMEOUT, tray.shutdown()).await;
-}
-
-async fn availability(watcher: &Proxy<'_>, bus: &DBusProxy<'_>, item_prefix: &str) -> zbus::Result<Availability> {
+async fn availability(watcher: &Proxy<'_>, bus: &DBusProxy<'_>) -> zbus::Result<Seen> {
     if !watcher.get_property::<bool>("IsStatusNotifierHostRegistered").await? {
-        return Ok(Availability::MissingHost);
+        return Ok(Seen::Absent);
     }
     let names = bus.list_names().await?;
     if !host_available(watcher.connection(), bus, &names).await? {
-        return Ok(Availability::MissingHost);
+        return Ok(Seen::Absent);
     }
     let registered: Vec<String> = watcher.get_property("RegisteredStatusNotifierItems").await?;
-    // Watchers may publish the well-known or unique name, optionally followed by an object path.
-    let registered: Vec<_> = registered.iter().map(|item| item.split('/').next().unwrap_or_default()).collect();
-    for name in names.into_iter().filter(|name| name.starts_with(item_prefix)) {
-        if registered.contains(&name.as_str())
-            || registered.contains(&bus.get_name_owner(name.into_inner()).await?.as_str())
-        {
-            return Ok(Availability::Ready);
+    // Watchers list the item's bus name (Rune's tray registers its connection's unique name),
+    // optionally followed by an object path.
+    let me = std::process::id();
+    for item in &registered {
+        let Ok(name) = BusName::try_from(item.split('/').next().unwrap_or_default()) else { continue };
+        if bus.get_connection_unix_process_id(name).await.is_ok_and(|pid| pid == me) {
+            return Ok(Seen::Shown);
         }
     }
-    Ok(Availability::MissingItem)
+    Ok(Seen::Unsure)
 }
 
 async fn host_available(connection: &Connection, bus: &DBusProxy<'_>, names: &[OwnedBusName]) -> zbus::Result<bool> {

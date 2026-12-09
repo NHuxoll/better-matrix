@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc;
 
-use matrix_core::{Event, EventSink, MediaRef, MediaSize, RequestId};
+use matrix_core::{Event, EventSink, MediaRef, MediaSize, RequestId, VideoId};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -41,22 +41,45 @@ pub enum BridgeEvent {
         /// Why.
         error: String,
     },
+    /// A call video's frames have this size, in pixels, upright: sent with the first frame a
+    /// video view gets and again whenever the size changes (a phone turning, a share resized),
+    /// so the stage gives the video its own shape. The frames themselves never cross as JSON.
+    VideoSize {
+        /// Which video.
+        video: VideoId,
+        /// Its frames' width.
+        width: u32,
+        /// Its frames' height.
+        height: u32,
+    },
+}
+
+/// What the forwarding thread passes on: the engine's events, and the bridge's own.
+#[derive(Debug)]
+pub(crate) enum Outgoing {
+    Engine(Event),
+    Bridge(BridgeEvent),
 }
 
 /// The engine's sink: hands events to the forwarding thread.
-pub(crate) struct Forwarder(mpsc::Sender<Event>);
+pub(crate) struct Forwarder(mpsc::Sender<Outgoing>);
 
 impl EventSink for Forwarder {
     fn emit(&self, event: Event) {
         // The thread only stops with the process; a send can't fail before that.
-        let _ = self.0.send(event);
+        let _ = self.0.send(Outgoing::Engine(event));
     }
 }
 
 impl Forwarder {
+    /// A way for the bridge's own parts (video views) to send events after the engine's.
+    pub(crate) fn bridge_events(&self) -> mpsc::Sender<Outgoing> {
+        self.0.clone()
+    }
+
     /// Starts the thread that turns events into JSON for `listener`.
     pub(crate) fn start(cache_dir: PathBuf, listener: Arc<dyn EventListener>) -> std::io::Result<Self> {
-        let (sender, events) = mpsc::channel::<Event>();
+        let (sender, events) = mpsc::channel::<Outgoing>();
         std::thread::Builder::new().name("bridge-events".into()).spawn(move || {
             while let Ok(first) = events.recv() {
                 if let Some(json) = next_batch(&cache_dir, first, &events) {
@@ -77,12 +100,12 @@ const BATCH_BYTES: usize = 1 << 20;
 /// as an array in the engine's order. Waits for nothing: what isn't queued yet goes next time.
 /// Each call into JavaScript is a task of its own there, so a burst (a sync, a page of history)
 /// costs one store update instead of one per event.
-pub(crate) fn next_batch(cache_dir: &Path, first: Event, queued: &mpsc::Receiver<Event>) -> Option<String> {
-    let mut batch: Vec<String> = to_json(cache_dir, first).into_iter().collect();
+pub(crate) fn next_batch(cache_dir: &Path, first: Outgoing, queued: &mpsc::Receiver<Outgoing>) -> Option<String> {
+    let mut batch: Vec<String> = outgoing_json(cache_dir, first).into_iter().collect();
     let mut bytes = batch.iter().map(String::len).sum::<usize>();
     while batch.len() < BATCH_EVENTS && bytes < BATCH_BYTES {
         let Ok(event) = queued.try_recv() else { break };
-        if let Some(json) = to_json(cache_dir, event) {
+        if let Some(json) = outgoing_json(cache_dir, event) {
             bytes += json.len() + 1;
             batch.push(json);
         }
@@ -91,6 +114,16 @@ pub(crate) fn next_batch(cache_dir: &Path, first: Event, queued: &mpsc::Receiver
         0 => None,
         1 => batch.pop(),
         _ => Some(format!("[{}]", batch.join(","))),
+    }
+}
+
+/// One event, the engine's or the bridge's, as the app receives it.
+fn outgoing_json(cache_dir: &Path, event: Outgoing) -> Option<String> {
+    match event {
+        Outgoing::Engine(event) => to_json(cache_dir, event),
+        Outgoing::Bridge(event) => serde_json::to_string(&event)
+            .inspect_err(|error| tracing::error!("a bridge event didn't serialise: {error}"))
+            .ok(),
     }
 }
 
@@ -236,7 +269,7 @@ mod tests {
         );
     }
 
-    fn queue(events: impl IntoIterator<Item = Event>) -> mpsc::Receiver<Event> {
+    fn queue(events: impl IntoIterator<Item = Outgoing>) -> mpsc::Receiver<Outgoing> {
         let (sender, receiver) = mpsc::channel();
         for event in events {
             sender.send(event).unwrap();
@@ -244,8 +277,22 @@ mod tests {
         receiver
     }
 
-    fn removed(n: usize) -> Event {
-        Event::AccountRemoved(AccountId::new(format!("@{n}:example.org")))
+    fn removed(n: usize) -> Outgoing {
+        Outgoing::Engine(Event::AccountRemoved(AccountId::new(format!("@{n}:example.org"))))
+    }
+
+    #[test]
+    fn a_video_size_should_reach_the_app_after_the_engines_events() {
+        let cache = tempfile::tempdir().unwrap();
+        let size = Outgoing::Bridge(BridgeEvent::VideoSize { video: VideoId(3), width: 720, height: 1280 });
+        let json = next_batch(cache.path(), removed(1), &queue([size])).unwrap();
+        assert_eq!(
+            json,
+            concat!(
+                r#"[{"type":"AccountRemoved","data":"@1:example.org"},"#,
+                r#"{"type":"VideoSize","data":{"video":3,"width":720,"height":1280}}]"#,
+            )
+        );
     }
 
     #[test]
@@ -285,12 +332,12 @@ mod tests {
     #[test]
     fn media_in_a_batch_should_be_written_to_its_file() {
         let cache = tempfile::tempdir().unwrap();
-        let media = Event::MediaLoaded {
+        let media = Outgoing::Engine(Event::MediaLoaded {
             request: RequestId(4),
             media: MediaRef::opaque("mxc://example.org/a"),
             size: MediaSize::Original,
             bytes: png(),
-        };
+        });
         let json = next_batch(cache.path(), removed(1), &queue([media])).unwrap();
         let batch: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
         assert_eq!(batch[1]["type"], "MediaFile");

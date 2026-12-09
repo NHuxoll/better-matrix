@@ -44,8 +44,8 @@ fn shown(source: &EventSource, p: &Palette) -> El {
 
 fn copy_button(source: &EventSource, p: &Palette) -> El {
     let json = source.json.clone();
-    button(t!("source.copy"), ButtonKind::Secondary, true, p).key("source-copy").on_press_tx(
-        move |s: &mut State, tx| {
+    button(t!("source.copy"), ButtonKind::Secondary, true, p).key("source-copy").on_press(
+        move |s: &mut State, tx: &mut rune::Tx| {
             tx.copy(json.clone());
             s.notice = Some(crate::state::Notice::done(t!("source.copied").to_owned()));
         },
@@ -219,7 +219,7 @@ pub fn widgets_menu(account: &AccountData, room: &RoomSummary, p: &Palette) -> E
                 .key("widget-add")
                 .on_press(move |s: &mut State| s.start_add_widget(&room_id))
         }));
-    col().child(panel).anchored(WIDGETS_MENU, rune::Side::Bottom, rune::Align::End, 6.0)
+    super::components::popover(panel, WIDGETS_MENU, rune::Side::Bottom, rune::Align::End, 6.0)
 }
 
 /// One widget's row, as plain as a member's: its picture, name and host, then `trailing`. The

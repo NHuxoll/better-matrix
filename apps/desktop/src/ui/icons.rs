@@ -37,6 +37,7 @@ icons! {
     UNBOOKMARK = "unbookmark": r#"<path d="M19 13.5V5a2 2 0 0 0-2-2H8.5M5 5v16l7-5 7 5v-2M3 3l18 18"/>"#;
     COPY = "copy": r#"<rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V3H3v13h5"/>"#;
     FORWARD = "forward": r#"<path d="m15 17 5-5-5-5M20 12H9a5 5 0 0 0-5 5v2"/>"#;
+    WINDOW = "window": r#"<rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 8h20M6 4v4M10 4v4"/>"#;
     LAYOUT = "layout": r#"<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18M15 12h6"/>"#;
     SIDEBAR = "sidebar": r#"<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/>"#;
     BOLD = "bold": r#"<path d="M7 5h6a3.5 3.5 0 0 1 0 7H7zM7 12h7a3.5 3.5 0 0 1 0 7H7z"/>"#;
@@ -98,6 +99,7 @@ icons! {
     // A speech bubble of halftone dots, three typing dots at its heart; the app icon in one colour.
     LOGO = "logo": r#"<g fill="currentColor" stroke="none"><circle cx="6.20" cy="4.98" r="0.59"/><circle cx="9.10" cy="4.98" r="0.67"/><circle cx="12.00" cy="4.98" r="0.70"/><circle cx="14.90" cy="4.98" r="0.67"/><circle cx="17.80" cy="4.98" r="0.59"/><circle cx="4.75" cy="7.49" r="0.62"/><circle cx="7.65" cy="7.49" r="0.74"/><circle cx="10.55" cy="7.49" r="0.82"/><circle cx="13.45" cy="7.49" r="0.82"/><circle cx="16.35" cy="7.49" r="0.74"/><circle cx="19.25" cy="7.49" r="0.62"/><circle cx="3.30" cy="10.00" r="0.58"/><circle cx="6.20" cy="10.00" r="0.72"/><circle cx="9.10" cy="10.00" r="1.25"/><circle cx="12.00" cy="10.00" r="1.25"/><circle cx="14.90" cy="10.00" r="1.25"/><circle cx="17.80" cy="10.00" r="0.72"/><circle cx="20.70" cy="10.00" r="0.58"/><circle cx="4.75" cy="12.51" r="0.62"/><circle cx="7.65" cy="12.51" r="0.74"/><circle cx="10.55" cy="12.51" r="0.82"/><circle cx="13.45" cy="12.51" r="0.82"/><circle cx="16.35" cy="12.51" r="0.74"/><circle cx="19.25" cy="12.51" r="0.62"/><circle cx="6.20" cy="15.02" r="0.59"/><circle cx="9.10" cy="15.02" r="0.67"/><circle cx="12.00" cy="15.02" r="0.70"/><circle cx="14.90" cy="15.02" r="0.67"/><circle cx="17.80" cy="15.02" r="0.59"/><circle cx="6.9" cy="17.4" r="1.05"/><circle cx="5.3" cy="19.3" r=".7"/></g>"#;
     DOWNLOAD = "download": r#"<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>"#;
+    FOLDER = "folder": r#"<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>"#;
     MIC = "mic": r#"<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>"#;
     MIC_OFF = "mic-off": r#"<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M3 3l18 18"/>"#;
     VIDEO_OFF = "video-off": r#"<rect x="2" y="6" width="14" height="12" rx="2"/><path d="m16 10 6-3v10l-6-3M3 3l18 18"/>"#;

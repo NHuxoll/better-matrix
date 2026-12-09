@@ -325,12 +325,6 @@ impl State {
         }
     }
 
-    /// Whether the user is looking at `room_id`, through whichever account: another account in
-    /// the room hears the same messages the user is reading.
-    fn looking_at(&self, room_id: &str) -> bool {
-        self.window_focused && self.active_room_id() == Some(room_id)
-    }
-
     /// Shows `toast`, unless it announces a message in the room the user is looking at by now
     /// (opened while it waited). It takes the place of a conversation's earlier notification,
     /// which goes first where the system allows ([`Shell::replace_notification`]), so the new
@@ -578,6 +572,9 @@ impl State {
     /// as that edit.
     fn compose_from_toast(&mut self, account: &AccountId, room_id: &str, thread: Option<&str>) {
         if !self.free_to_navigate() {
+            return;
+        }
+        if self.in_window_showing(account, room_id, |s| s.compose_from_toast(account, room_id, thread)) {
             return;
         }
         self.open_room(account, room_id);

@@ -1,6 +1,7 @@
 //! Session-local pane widths, constrained to leave room for the conversation.
 
 use rune::{Drag, Phase};
+use rune_kit::headless::split_drag::{SplitDragConfig, SplitDragEffect, SplitDragEvent, SplitDragState};
 
 const ROOM_MIN: f32 = 320.0;
 
@@ -19,11 +20,10 @@ impl Pane {
         }
     }
 
-    fn direction(self) -> f32 {
-        match self {
-            Self::Sidebar => 1.0,
-            Self::SidePanel | Self::Thread => -1.0,
-        }
+    /// How its edge drags: the sidebar's right edge widens it moving right, a right-hand
+    /// panel's left edge moving left.
+    fn drag_config(self) -> SplitDragConfig {
+        SplitDragConfig::points().reversed(self != Self::Sidebar)
     }
 }
 
@@ -54,15 +54,21 @@ pub struct PaneLayout {
     pub right: Option<(Pane, PaneSize)>,
 }
 
+/// A pane's edge being dragged: Rune's clamped splitter machine for the width shown, and which
+/// pane it is, the width it showed and its preferred width from before. A drag that ends where
+/// it began (a click, a drag against a limit, a cancel) keeps that preferred width rather than
+/// the clamped one shown.
 #[derive(Debug, Default)]
-enum Resize {
-    #[default]
-    Idle,
-    Dragging {
-        pane: Pane,
-        start: f32,
-        previous: f32,
-    },
+struct Resize {
+    held: Option<Held>,
+    drag: SplitDragState,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Held {
+    pane: Pane,
+    start: f32,
+    previous: f32,
 }
 
 #[derive(Debug)]
@@ -75,7 +81,7 @@ pub struct PaneWidths {
 
 impl Default for PaneWidths {
     fn default() -> Self {
-        Self { sidebar: 260.0, side: 320.0, thread: 420.0, resize: Resize::Idle }
+        Self { sidebar: 260.0, side: 320.0, thread: 420.0, resize: Resize::default() }
     }
 }
 
@@ -121,22 +127,27 @@ impl PaneWidths {
     }
 
     pub fn drag(&mut self, pane: Pane, size: PaneSize, drag: &Drag) {
-        match drag.phase {
-            Phase::Down => {
-                self.resize = Resize::Dragging { pane, start: size.width, previous: self.preferred(pane) };
-            }
-            Phase::Move | Phase::Up => {
-                if let Resize::Dragging { pane: active, start, previous } = self.resize
-                    && active == pane
-                {
-                    let resized = size.clamp(start + pane.direction() * drag.dx);
-                    let width = if drag.cancelled() || resized == start { previous } else { resized };
-                    self.set(pane, width);
+        let config = pane.drag_config();
+        if drag.phase == Phase::Down {
+            self.resize.held = Some(Held { pane, start: size.width, previous: self.preferred(pane) });
+            self.resize.drag.step(SplitDragEvent::press(0.0, size.width, size.min, size.max), &config);
+            return;
+        }
+        let Some(Held { pane, start, previous }) = self.resize.held.filter(|held| held.pane == pane) else { return };
+        let moved = self.resize.drag.step(SplitDragEvent::Moved { position: drag.dx }, &config).effect;
+        let ended = (drag.phase == Phase::Up).then(|| {
+            self.resize.held = None;
+            let end = if drag.cancelled() { SplitDragEvent::Cancel } else { SplitDragEvent::Release };
+            self.resize.drag.step(end, &config).effect
+        });
+        for effect in [moved, ended.flatten()].into_iter().flatten() {
+            let width = match effect {
+                SplitDragEffect::UpdateLive(width) | SplitDragEffect::Commit { value: width, .. } if width != start => {
+                    width
                 }
-                if drag.phase == Phase::Up {
-                    self.resize = Resize::Idle;
-                }
-            }
+                _ => previous,
+            };
+            self.set(pane, width);
         }
     }
 }

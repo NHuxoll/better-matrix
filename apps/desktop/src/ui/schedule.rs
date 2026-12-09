@@ -40,7 +40,7 @@ pub fn menu(target: ComposerTarget, p: &Palette) -> El {
         );
     }
     panel = panel.child(text(t!("schedule.hint")).font(font::META).color(p.text_muted).px(12.0).py(6.0).wrap());
-    col().child(panel).anchored(schedule_button(target), Side::Top, Align::End, 6.0)
+    super::components::popover(panel, schedule_button(target), Side::Top, Align::End, 6.0)
 }
 
 /// The room's scheduled messages, soonest first: when each goes, what it says, and ways to send
@@ -96,5 +96,5 @@ pub fn list(s: &State, p: &Palette) -> El {
         .w(360.0)
         .child(text(t!("schedule.list_title")).font(font::SECTION).color(p.text_muted).px(12.0).pt(2.0).pb(4.0))
         .child(col().w_full().max_h(320.0).scroll(ScrollSpec { stick_bottom: false }).child(rows));
-    col().child(panel).anchored(SCHEDULED_BAR, Side::Top, Align::Start, 6.0)
+    super::components::popover(panel, SCHEDULED_BAR, Side::Top, Align::Start, 6.0)
 }

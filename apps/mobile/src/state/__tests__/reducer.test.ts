@@ -477,6 +477,49 @@ describe('apply', () => {
   });
 });
 
+describe('video shapes', () => {
+  const info = (call: number) => ({
+    call,
+    account: ADA,
+    room_id: '!a:x',
+    via: 'Rtc' as const,
+    phase: 'Connected' as const,
+    video: true,
+    microphone: true,
+    camera: 4,
+    screen: null,
+    participants: [],
+  });
+
+  const frameSize = (video: number, width: number, height: number) =>
+    ({ type: 'VideoSize', data: { video, width, height } }) as const;
+
+  it('a video’s first frame should keep its shape for the stage', () => {
+    const state = apply(
+      apply(initialState(), { type: 'CallUpdated', data: info(1) }),
+      frameSize(4, 720, 1280),
+    );
+
+    expect(state.call.aspects).toEqual({ 4: 0.5625 });
+  });
+
+  it('a shape without a call should change nothing', () => {
+    const state = initialState();
+    expect(apply(state, frameSize(4, 720, 1280))).toBe(state);
+  });
+
+  it('an empty frame should change nothing', () => {
+    const state = apply(initialState(), { type: 'CallUpdated', data: info(1) });
+    expect(apply(state, frameSize(4, 0, 0))).toBe(state);
+  });
+
+  it('a new call should forget the last call’s shapes', () => {
+    let state = apply(initialState(), { type: 'CallUpdated', data: info(1) });
+    state = apply(state, frameSize(4, 720, 1280));
+    expect(apply(state, { type: 'CallUpdated', data: info(2) }).call.aspects).toEqual({});
+  });
+});
+
 describe('pushers', () => {
   it('a removed account should take its pusher registration with it', () => {
     let state = apply(initialState(), { type: 'AccountAdded', data: summary(ADA) });

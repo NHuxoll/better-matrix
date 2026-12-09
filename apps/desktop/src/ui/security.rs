@@ -259,7 +259,7 @@ fn new_recovery_key(key: &str, p: &Palette) -> El {
         vec![
             button(t!("recovery.copy"), ButtonKind::Secondary, true, p)
                 .key("recovery-copy")
-                .on_press_tx(State::copy_recovery_key),
+                .on_press(State::copy_recovery_key),
             button(t!("recovery.saved"), ButtonKind::Primary, true, p)
                 .key("recovery-saved")
                 .on_press(State::close_modal),
@@ -354,7 +354,7 @@ fn reset_identity(step: &ResetStep, p: &Palette) -> El {
             vec![
                 button(t!("reset.open_again"), ButtonKind::Secondary, true, p)
                     .key("reset-reopen")
-                    .on_press_tx(State::reopen_reset_approval),
+                    .on_press(State::reopen_reset_approval),
                 cancel(t!("common.cancel")),
             ],
         ),
@@ -396,7 +396,7 @@ fn session_ended(account: &str, kept: bool, p: &Palette) -> El {
     buttons.push(
         button(t!("session_ended.sign_in"), ButtonKind::Primary, true, p)
             .key("session-ended-sign-in")
-            .on_press_tx(crate::state::navigate(State::sign_in_again)),
+            .on_press(crate::state::navigate(State::sign_in_again)),
     );
     let hint = if kept { t!("session_ended.kept_hint") } else { t!("session_ended.hint") };
     dialog("session-ended-dialog", &tf!("session_ended.title", account = account), muted(hint, p), buttons, p)

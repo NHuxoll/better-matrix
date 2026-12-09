@@ -2,6 +2,7 @@
 import type { MediaRef } from "./MediaRef";
 import type { MediaSize } from "./MediaSize";
 import type { RequestId } from "./RequestId";
+import type { VideoId } from "./VideoId";
 
 /**
  * The bridge's own events: what it reports in place of an engine event it can't pass as JSON.
@@ -38,4 +39,16 @@ request: RequestId | null,
 /**
  * Why.
  */
-error: string, } };
+error: string, } } | { "type": "VideoSize", "data": { 
+/**
+ * Which video.
+ */
+video: VideoId, 
+/**
+ * Its frames' width.
+ */
+width: number, 
+/**
+ * Its frames' height.
+ */
+height: number, } };

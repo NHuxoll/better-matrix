@@ -42,9 +42,8 @@ fn list(s: &State, target: ComposerTarget, p: &Palette) -> Option<El> {
         ComposerTarget::Room => "suggestion",
         ComposerTarget::Thread => "thread-suggestion",
     };
-    // No wider than its composer, so it doesn't reach over the other pane's timeline, which
-    // stays live under it (`State::timeline_covered`), unless the composer is too slim to read
-    // a name in.
+    // No wider than its composer, so it doesn't reach over the other pane's timeline, unless
+    // the composer is too slim to read a name in.
     let width = rune::memo::layout_size(&frame_key(target)).map_or(WIDTH, |[frame, _]| frame.clamp(MIN_WIDTH, WIDTH));
     let mut panel = col()
         .key(format!("{prefix}s"))

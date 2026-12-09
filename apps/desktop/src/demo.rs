@@ -124,6 +124,14 @@ pub fn attachment_preview(s: &mut State) {
     s.popover = Some(crate::state::Popover::AttachmentMenu { at: (700, 350) });
 }
 
+/// The preview's menu on a picture the user downloaded: it offers to show the file in its folder.
+pub fn attachment_downloaded(s: &mut State) {
+    attachment_preview(s);
+    if let Some(media) = demo_attachment().media {
+        s.download_saved(media, std::path::PathBuf::from("/home/ada/Downloads/launch.png"));
+    }
+}
+
 /// The attachments Grace dropped into #general at once: a picture, a video, a recording and a
 /// PDF, each its own message, as Matrix sends them.
 pub fn batch_attachments() -> Vec<Attachment> {
@@ -246,6 +254,17 @@ pub fn preview_video(s: &mut State) {
 /// The batch's recording, ready to play.
 pub fn preview_audio(s: &mut State) {
     open_batch(s, 2);
+}
+
+/// A room opening before its first page has come: the timeline draws placeholder messages.
+pub fn opening(s: &mut State) {
+    seed(s);
+    s.select_room(DEMO_THREAD.0);
+    if let Some(timeline) = s.accounts.timeline_mut(&AccountId::new(ADA), &TimelineKey::room(DEMO_THREAD.0)) {
+        timeline.apply(vec![TimelineDiff::Reset(Vec::new())]);
+        timeline.loading = true;
+        timeline.reached_start = false;
+    }
 }
 
 /// A divider between the last few messages, for inspecting its fade in place.
@@ -750,15 +769,26 @@ pub fn call_shares(s: &mut State) {
     paint_call(s);
 }
 
+/// A video call from phones and desks: portrait phone cameras beside landscape webcams.
+pub fn call_phones(s: &mut State) {
+    call_gallery(s, 6);
+    paint_videos(s, |id| if id % 2 == 1 { (180, 320) } else { (320, 180) });
+}
+
 fn paint_call(s: &mut State) {
+    paint_videos(s, |id| match id {
+        2 => (640, 400),
+        5 => (180, 320),
+        _ => (320, 180),
+    });
+}
+
+/// Painted frames in place of cameras, each video `size(id)` large: a soft gradient in each
+/// tile's own hue.
+fn paint_videos(s: &mut State, size: impl Fn(u64) -> (u32, u32)) {
     if let Some(call) = s.call.as_mut() {
-        // Painted frames in place of cameras: a soft gradient in each tile's own hue.
         for (id, pixels) in &call.videos {
-            let (w, h) = match id.0 {
-                2 => (640u32, 400u32),
-                5 => (180, 320),
-                _ => (320, 180),
-            };
+            let (w, h) = size(id.0);
             let hue = (id.0 as f32 * 0.23).fract();
             let mut rgba = Vec::with_capacity((w * h * 4) as usize);
             for y in 0..h {
@@ -2290,6 +2320,49 @@ pub fn gif_picker(s: &mut State) {
         .collect();
     s.picker.gifs.next = Some(24);
     s.load_giphy_mark();
+}
+
+/// #general with only Grace's GIPHY link, playing: a GIF of colour bands, drawn by Rune's player as
+/// the downloaded one would be.
+pub fn linked_gif(s: &mut State) {
+    seed(s);
+    s.select_room(DEMO_THREAD.0);
+    let url = "https://giphy.com/gifs/ship-it-l0MYC0LajbaPoEADu";
+    let entry = TimelineEntry {
+        id: "linked-gif".into(),
+        kind: EntryKind::Message(Box::new(Message {
+            event_id: "$linked-gif".into(),
+            sender_id: GRACE.into(),
+            sender_name: "Grace Hopper".into(),
+            timestamp_ms: DEMO_DAY_MS,
+            content: text(url),
+            ..Message::default()
+        })),
+    };
+    apply(
+        s,
+        Event::TimelineChanged {
+            account: AccountId::new(ADA),
+            key: TimelineKey::room(DEMO_THREAD.0),
+            diffs: vec![TimelineDiff::Reset(vec![entry])],
+        },
+    );
+    let band = |shade: u8| {
+        image::Frame::new(image::RgbaImage::from_fn(240, 160, |x, _| {
+            image::Rgba([shade, (x * 255 / 240) as u8, 255 - shade, 255])
+        }))
+    };
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+        if encoder.encode_frames([band(40), band(140), band(240)]).is_err() {
+            return;
+        }
+    }
+    // As the engine would answer a fetch.
+    s.gifs.fetching(url, matrix_core::RequestId(0));
+    s.gifs.loaded(url.into(), bytes.into());
+    s.gifs.wait();
 }
 
 /// The picker's GIF tab before the user gave a GIPHY key.

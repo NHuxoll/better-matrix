@@ -99,7 +99,7 @@ fn draft_row(s: &State, draft: &KeptDraft, room: &RoomSummary, p: &Palette) -> E
         .cursor(rune::Cursor::Pointer)
         .focusable(true)
         .label(tf!("drafts.open", room = name))
-        .on_press_tx(crate::state::navigate(move |s| s.open_draft(&open)))
+        .on_press(crate::state::navigate(move |s| s.open_draft(&open)))
         .child(mark)
         .child(
             col().grow(1.0).min_w(0.0).gap(4.0).child(place).child(

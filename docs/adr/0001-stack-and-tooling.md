@@ -244,14 +244,15 @@ Date: 2026-11-14
     domain's consent, so those links open the browser, and matrix.to's page offers clients.
   - The app runs as one process per user (`rune::single_instance`, before the engine starts, so
     two never share the stores; `rune::release_instance` once it stops). Rune hands a later
-    launch's `scheme://` arguments to `App::on_open_url` (and macOS every link), but not an
-    opaque `matrix:r/…` URI, after which it only reopens the app. So `platform::launch` writes
-    the permalinks Rune won't pass into a private handoff folder (`<cache>/links`, one file per
-    link, written whole then renamed) before asking for the instance; the running process takes
-    them in `App::on_reopen` (on a worker) and lets Rune bring its window forward, and a launch
-    that becomes the running process takes them itself. Links older than a minute are dropped.
-    Every link reaches `State::open_permalink`, which waits for the first room list when no
-    account is ready.
+    launch's `scheme://` arguments to `App::on_open_url` (and macOS every link), and every later
+    launch's raw arguments to `App::on_open_args` (Linux, Windows, an unbundled macOS binary).
+    An opaque `matrix:r/…` URI isn't a link to Rune, so `platform::launch::links` picks the
+    permalinks Rune won't pass on out of those arguments, and `State::launched_again` opens them
+    and brings the window forward in the same turn (a hook that handles a launch replaces Rune's
+    reopen; `AppHandle::open` uses the launch's activation token). A launch that becomes the
+    running process opens its own. No `rune::url_schemes`: it narrows only `scheme://` links,
+    and the app has no flags that take a URL. Every link reaches `State::open_permalink`, which
+    waits for the first room list when no account is ready.
 - **Translations:**
   - Each **catalog** is flat JSON, `apps/desktop/i18n/app/<locale>.json`, listed in
     `i18n/locales.json`. English is the source and the fallback.
@@ -279,6 +280,6 @@ Date: 2026-11-14
 - SDK error messages show in English inside translated sentences.
 - Monospace text, the backdrop included, depends on the system's font.
 - A second desktop launch no longer runs beside the first; links are verified only by the unit
-  tests of the handoff folder and the state: the scheme registration on each OS and Rune's
+  tests of `platform::launch::links` and the state: the scheme registration on each OS and Rune's
   instance handoff were not exercised here (Linux needs `update-desktop-database`; the AppImage
   installs no desktop entry, so it claims nothing).

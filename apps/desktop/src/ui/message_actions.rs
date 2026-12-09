@@ -5,7 +5,8 @@ use matrix_core::{MessageContent, RoomKind, TimelineKey};
 use rune::{El, col, row, text};
 
 use super::components::{
-    ButtonKind, Tone, at_point, button, dialog as frame, divider, field_input, media_avatar, menu_action, popover_panel,
+    ButtonKind, Tone, at_point, button, dialog as frame, divider, field_input, media_avatar, menu_action,
+    modal_popover, popover_panel,
 };
 use super::{
     icons,
@@ -43,7 +44,9 @@ pub fn menu(
     if let MessageContent::Attachment(file) = &message.content
         && !account.hides_listed_media(&key.room_id, event_id, file, &s.revealed_media)
     {
-        let mut actions = super::attachments::actions(&account.summary.id, file, Some((&key.room_id, event_id)), p);
+        let downloaded = s.downloaded(file).is_some();
+        let mut actions =
+            super::attachments::actions(&account.summary.id, file, Some((&key.room_id, event_id)), downloaded, p);
         // A sticker or picture someone sent can join the user's own stickers.
         if file.kind == matrix_core::AttachmentKind::Image
             && let Some(media) = file.media.clone()
@@ -66,8 +69,8 @@ pub fn menu(
                 s.popover = Some(Popover::Emoji(EmojiFor::Reaction { key: react_key.clone(), event_id: id.clone() }));
             }));
         let reply = message.clone();
-        panel = panel.child(action(&icons::REPLY, t!("actions.reply"), "message-reply").on_press_tx(
-            move |s: &mut State, tx| {
+        panel = panel.child(action(&icons::REPLY, t!("actions.reply"), "message-reply").on_press(
+            move |s: &mut State, tx: &mut rune::Tx| {
                 s.popover = None;
                 s.start_reply(target, &reply, tx);
             },
@@ -95,18 +98,29 @@ pub fn menu(
             let edited = message.clone();
             panel = panel.child(
                 action(&icons::PENCIL, t!("actions.edit"), "message-edit")
-                    .on_press_tx(move |s: &mut State, tx| s.start_edit(target, &edited, tx)),
+                    .on_press(move |s: &mut State, tx: &mut rune::Tx| s.start_edit(target, &edited, tx)),
             );
         }
     }
     panel = panel.child(divider(p));
     let link = matrix_core::permalinks::message_link(&key.room_id, event_id, account.summary.id.as_str());
-    panel = panel.child(action(&icons::LINK, t!("actions.copy_link"), "message-copy-link").on_press_tx(
-        move |s: &mut State, tx| {
+    panel = panel.child(action(&icons::LINK, t!("actions.copy_link"), "message-copy-link").on_press(
+        move |s: &mut State, tx: &mut rune::Tx| {
             tx.copy(link.clone());
             s.popover = None;
         },
     ));
+    // macOS's share sheet takes the message's words or file, as it shows them: not a file held
+    // back (ADR 0011).
+    let held = matches!(&message.content, MessageContent::Attachment(file)
+        if account.hides_listed_media(&key.room_id, event_id, file, &s.revealed_media));
+    if crate::state::SHARE_SHEET && crate::state::shareable(&message.content) && !held {
+        let (key, id) = (key.clone(), event_id.to_owned());
+        panel = panel.child(
+            action(&icons::SHARE, t!("actions.share"), "message-share")
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| s.share_message(&key, &id, tx)),
+        );
+    }
     if let Some(room) = account.room(&key.room_id)
         && room.can_pin
         && readable
@@ -142,8 +156,8 @@ pub fn menu(
     };
     if let Some(body) = body {
         let copied = body.clone();
-        panel = panel.child(action(&icons::COPY, t!("actions.copy_text"), "message-copy").on_press_tx(
-            move |s: &mut State, tx| {
+        panel = panel.child(action(&icons::COPY, t!("actions.copy_text"), "message-copy").on_press(
+            move |s: &mut State, tx: &mut rune::Tx| {
                 tx.copy(copied.clone());
                 s.popover = None;
             },
@@ -199,11 +213,7 @@ pub fn menu(
     }
     // The panel shrinks to the room `anchored_fit` leaves it and scrolls the rest.
     let panel = panel.max_h((window[1] - 16.0).max(100.0)).shrink().min_h(0.0);
-    let menu = col()
-        .key("message-menu-layer")
-        .role("menu")
-        .focus_group()
-        .modal(true, State::close_popover)
+    let menu = modal_popover(col().key("message-menu-layer").role("menu").focus_group())
         .min_h(0.0)
         .child(panel.scroll(rune::ScrollSpec { stick_bottom: false }));
     match at {
@@ -235,7 +245,7 @@ pub fn dialog(s: &State, p: &Palette) -> Option<El> {
                     cancel,
                     button(t!("actions.translate"), ButtonKind::Primary, true, p)
                         .key("message-translate-confirm")
-                        .on_press_tx(move |s: &mut State, tx| {
+                        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                             s.open_link(&url, tx);
                             s.modal = None;
                         }),

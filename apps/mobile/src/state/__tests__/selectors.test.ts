@@ -5,6 +5,7 @@ import { shallow } from '../react';
 import {
   activeRoomList,
   avatarId,
+  callStageTitle,
   identityOf,
   knownPerson,
   memberPresence,
@@ -418,5 +419,50 @@ describe('the room log', () => {
     const state = withEvents();
 
     expect(roomLogOf(state, ADA, '!r:x')).toBe(roomLogOf(state, ADA, '!r:x'));
+  });
+});
+
+describe('callStageTitle', () => {
+  it('should be empty without a call', () => {
+    expect(callStageTitle(initialState())).toBe('');
+  });
+
+  it('should name the person in a direct call', () => {
+    let state = apply(initialState(), { type: 'AccountAdded', data: summary(ADA) });
+    state = apply(state, {
+      type: 'RoomsUpdated',
+      data: {
+        account: ADA,
+        list: {
+          rooms: [{ ...roomSummary('!dm:x', 'Grace', 'Direct'), dm_users: [GRACE] }],
+          spaces: [],
+          invitations: [],
+        },
+      },
+    });
+    state = apply(state, {
+      type: 'CallUpdated',
+      data: {
+        call: 1,
+        account: ADA,
+        room_id: '!dm:x',
+        via: 'Rtc',
+        phase: 'Calling',
+        video: true,
+        microphone: true,
+        camera: null,
+        screen: null,
+        participants: [
+          {
+            key: GRACE,
+            person: person(GRACE, 'Grace Hopper'),
+            muted: false,
+            camera: null,
+            screen: null,
+          },
+        ],
+      },
+    });
+    expect(callStageTitle(state)).toBe('Grace Hopper');
   });
 });

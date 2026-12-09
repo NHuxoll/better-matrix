@@ -19,8 +19,11 @@ use livekit::webrtc::desktop_capturer::{
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use livekit::webrtc::native::yuv_helper;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-use livekit::webrtc::prelude::{I420Buffer, VideoFrame, VideoRotation};
-use livekit::webrtc::prelude::{RtcVideoSource, RtcVideoTrack, VideoBuffer, VideoFormatType, VideoResolution};
+use livekit::webrtc::prelude::VideoFrame;
+use livekit::webrtc::prelude::VideoRotation;
+use livekit::webrtc::prelude::{
+    I420Buffer, RtcVideoSource, RtcVideoTrack, VideoBuffer, VideoFormatType, VideoResolution,
+};
 use livekit::webrtc::video_source::native::NativeVideoSource;
 use livekit::webrtc::video_stream::native::NativeVideoStream;
 
@@ -87,6 +90,11 @@ impl Sinks {
         if let Ok(mut sinks) = self.sinks.lock() {
             sinks.remove(&id);
         }
+    }
+
+    /// Whether the app watches `id`: frames nobody watches aren't worked on.
+    pub(super) fn watched(&self, id: VideoId) -> bool {
+        self.sinks.lock().is_ok_and(|sinks| sinks.contains_key(&id))
     }
 
     fn sink(&self, id: VideoId) -> Option<VideoSink> {
@@ -366,8 +374,26 @@ fn speaker_index(audio: &livekit::PlatformAudio, choice: &super::DeviceChoice) -
 pub(crate) async fn watch_remote(track: RtcVideoTrack, id: VideoId, sinks: Sinks) {
     let mut stream = NativeVideoStream::new(track);
     while let Some(frame) = stream.next().await {
-        sinks.send(id, frame.buffer.as_ref(), None);
+        if !sinks.watched(id) {
+            continue;
+        }
+        match upright(frame.buffer.as_ref(), frame.rotation) {
+            Some(turned) => sinks.send(id, &turned, None),
+            None => sinks.send(id, frame.buffer.as_ref(), None),
+        }
     }
+}
+
+/// A frame sent sideways stood upright, if it was: phones send their camera as the sensor sees it,
+/// with how far to turn it, so a portrait feed shows as one.
+fn upright(buffer: &dyn VideoBuffer, rotation: VideoRotation) -> Option<I420Buffer> {
+    let degrees = match rotation {
+        VideoRotation::VideoRotation0 => return None,
+        VideoRotation::VideoRotation90 => 90,
+        VideoRotation::VideoRotation180 => 180,
+        VideoRotation::VideoRotation270 => 270,
+    };
+    Some(platform::rotate(&buffer.to_i420(), degrees))
 }
 
 /// Runs device work (opening a camera waits for its first frame) on a blocking thread.
@@ -397,6 +423,17 @@ pub(crate) async fn release(captures: impl IntoIterator<Item = Capture> + Send +
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sideways_frame_should_be_shown_upright() {
+        let turned = upright(&I420Buffer::new(1280, 720), VideoRotation::VideoRotation90).expect("turned");
+        assert_eq!((turned.width(), turned.height()), (720, 1280));
+    }
+
+    #[test]
+    fn an_upright_frame_should_be_shown_as_it_came() {
+        assert!(upright(&I420Buffer::new(720, 1280), VideoRotation::VideoRotation0).is_none());
+    }
 
     #[test]
     fn a_preview_should_fit_the_width_and_keep_the_aspect() {

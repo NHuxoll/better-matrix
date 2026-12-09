@@ -54,7 +54,7 @@ fn bar(s: &State, list: &SavedList, p: &Palette) -> El {
         .border(1.0, if list.filter.active() { p.accent } else { p.divider })
         .expanded(open)
         .help(t!("saved.filters"))
-        .on_press_tx(|s: &mut State, tx| {
+        .on_press(|s: &mut State, tx: &mut rune::Tx| {
             s.toggle_saved_filters();
             // The menu opens on the chosen time span, which a short window may leave below its
             // fold.
@@ -202,7 +202,7 @@ fn entry(s: &State, owner: &matrix_core::AccountId, account: &AccountData, saved
             .focusable(true)
             .cursor(rune::Cursor::Pointer)
             .hover(p.hover)
-            .on_press_tx(crate::state::navigate(move |s| {
+            .on_press(crate::state::navigate(move |s| {
                 s.open_saved_message(&opened, &room_id, thread.as_deref(), &event_id);
             }));
     }
@@ -234,7 +234,7 @@ pub fn filters(s: &State, list: &SavedList, window: [f32; 2], p: &Palette) -> Op
                 .key(since_key(since))
                 .focus_selected(filter.since == since)
                 .focus_highlight(p.hover.alpha(p.hover.a * 2.0))
-                .on_press_tx(move |s: &mut State, tx| {
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     s.filter_saved_since(since);
                     tx.scroll_into_view_in(CHOICES, since_key(since));
                 })
@@ -270,7 +270,7 @@ pub fn filters(s: &State, list: &SavedList, window: [f32; 2], p: &Palette) -> Op
                 .key(key.clone())
                 .focus_selected(selected)
                 .focus_highlight(p.hover.alpha(p.hover.a * 2.0))
-                .on_press_tx(move |s: &mut State, tx| {
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     s.filter_saved_in(place.clone());
                     tx.scroll_into_view_in(CHOICES, key.clone());
                 })

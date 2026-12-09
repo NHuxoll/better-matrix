@@ -97,8 +97,6 @@ embed-resource = "3"
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 rune-notify.workspace = true
-# AppKit status items and a Windows tray that re-registers after Explorer restarts.
-tray-icon = { version = "0.27", default-features = false }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 webview2-com = "0.39"
@@ -121,8 +119,7 @@ objc2-web-kit = { version = "0.3", default-features = false, features = [
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# Tray registration must report whether there is a host that can actually show the item.
-ksni = { version = "0.3.8", default-features = false, features = ["async-io"] }
+# Timeouts for the tray's checks that a host can actually show its icon.
 async-io = "2"
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]

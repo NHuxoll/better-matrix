@@ -8,7 +8,9 @@ use super::components::{ButtonKind, button, closable_dialog, field_input, icon_b
 use super::icons;
 use super::theme::{Palette, font};
 use crate::i18n::{t, tf, tp};
-use crate::state::{Appearance, EditMode, Popover, Role, SelectFor, State, ThemeEditor, ThemeField, ThemeId};
+use crate::state::{
+    Appearance, EditMode, Popover, Role, SelectFor, State, SystemLook, ThemeEditor, ThemeField, ThemeId,
+};
 
 /// The most cards that share a row.
 const COLUMNS: usize = 3;
@@ -20,8 +22,8 @@ const PREVIEW_HEIGHT: f32 = 118.0;
 const SWATCH: f32 = 52.0;
 
 /// The colour mode: System, Light and Dark, each a little window in the colours it shows.
-pub fn color_mode(s: &State, columns: usize, p: &Palette) -> El {
-    let (light, dark) = (Palette::new(&s.mode_colors(false)), Palette::new(&s.mode_colors(true)));
+pub fn color_mode(s: &State, columns: usize, look: &SystemLook, p: &Palette) -> El {
+    let (light, dark) = (Palette::new(&s.mode_colors(false, look)), Palette::new(&s.mode_colors(true, look)));
     let cards = Appearance::ALL.map(|appearance| {
         let preview = match appearance {
             Appearance::System => split_preview(&light, &dark),
@@ -121,19 +123,27 @@ fn split_preview(light: &Palette, dark: &Palette) -> El {
 
 /// The themes: each with a light and a dark swatch choosing it for that mode, then a card to make
 /// a new one; Import beside the heading.
-pub fn themes(s: &State, columns: usize, p: &Palette) -> El {
-    let mut cards: Vec<El> = s.themes().into_iter().map(|id| theme_card(s, id, p)).collect();
+pub fn themes(s: &State, columns: usize, look: &SystemLook, p: &Palette) -> El {
+    let mut cards: Vec<El> = s.themes().into_iter().map(|id| theme_card(s, id, look, p)).collect();
     cards.push(create_card(p));
     let import =
         button(t!("theme.import"), ButtonKind::Secondary, true, p).key("theme-import").on_press(State::import_theme);
-    section(t!("theme.themes"), Some(import), grid(cards, columns), p)
+    let on = s.settings.system_accent;
+    let accent = switch_row(t!("theme.system_accent"), Some(t!("theme.system_accent_hint")), on, p)
+        .key("theme-system-accent")
+        .on_press(move |s: &mut State| s.set_system_accent(!on));
+    section(t!("theme.themes"), Some(import), col().w_full().gap(GAP).child(grid(cards, columns)).child(accent), p)
 }
 
-fn theme_card(s: &State, id: ThemeId, p: &Palette) -> El {
+fn theme_card(s: &State, id: ThemeId, look: &SystemLook, p: &Palette) -> El {
     let key = id.id();
     let name = s.theme_name(id);
-    let swatches =
-        row().w_full().gap(14.0).center().child(swatch(s, id, false, &name, p)).child(swatch(s, id, true, &name, p));
+    let swatches = row()
+        .w_full()
+        .gap(14.0)
+        .center()
+        .child(swatch(s, id, false, &name, look, p))
+        .child(swatch(s, id, true, &name, look, p));
     let mut actions = row().gap(2.0).center_y();
     if let ThemeId::Custom(custom) = id {
         actions = actions.child(
@@ -167,8 +177,8 @@ fn theme_card(s: &State, id: ThemeId, p: &Palette) -> El {
 
 /// A round swatch of a theme in one mode: its background with its accent glowing in it. Chosen
 /// for that mode, it has a ring and the mode's sun or moon.
-fn swatch(s: &State, id: ThemeId, dark: bool, name: &str, p: &Palette) -> El {
-    let c = Palette::new(&s.colors_of(id, dark));
+fn swatch(s: &State, id: ThemeId, dark: bool, name: &str, look: &SystemLook, p: &Palette) -> El {
+    let c = Palette::new(&s.look_of(id, dark, look));
     // A theme chosen but gone (Omarchy not read, settings from another machine) paints as
     // Default, so Default wears its ring.
     let theme = if dark { s.settings.dark_theme } else { s.settings.light_theme };
@@ -469,3 +479,6 @@ fn css(editor: &ThemeEditor, p: &Palette) -> El {
     );
     section
 }
+
+#[cfg(test)]
+mod tests;

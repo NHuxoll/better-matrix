@@ -91,3 +91,95 @@ fn showing_the_code_should_open_it_with_the_address() {
     assert_eq!(address, "#design:example.org");
     assert_eq!(code, &QrImage::encode(b"https://matrix.to/#/#design:example.org").expect("encodes"));
 }
+
+/// A runtime over `scene`, with an engine whose commands the test reads.
+fn sheet_runtime(scene: fn(&mut State)) -> (rune::Runtime<State>, matrix_core::DetachedCommands) {
+    let (engine, commands) = matrix_core::EngineHandle::detached();
+    let mut s = State::new(engine, crate::platform::Shell::headless(), super::super::Settings::fixed_english());
+    scene(&mut s);
+    let mut rt = rune::Runtime::new(s, crate::ui::view, (1200.0, 760.0), rune::Env::new(true, 1.0));
+    rt.poll = crate::spec().poll;
+    rt.frame(0.0);
+    (rt, commands)
+}
+
+/// The file save the share asked for, past what the scene asked of the engine.
+fn saving(commands: &mut matrix_core::DetachedCommands) -> matrix_core::RequestId {
+    std::iter::from_fn(|| commands.try_next())
+        .find_map(|(request, command)| matches!(command, Command::SaveMedia { .. }).then_some(request))
+        .expect("the file saved first")
+}
+
+fn share(rt: &mut rune::Runtime<State>, event_id: &'static str) {
+    rt.update(move |s, tx| s.share_message(&TimelineKey::room(demo::DEMO_THREAD.0), event_id, tx));
+    rt.frame(0.0);
+}
+
+#[test]
+fn sharing_a_text_message_should_show_the_share_sheet() {
+    let (mut rt, _) = sheet_runtime(|s| {
+        demo::seed(s);
+        s.select_room(demo::DEMO_THREAD.0);
+    });
+    share(&mut rt, demo::DEMO_THREAD.1);
+    assert!(rt.resolve_share(Ok(Some("Mail".into()))).is_ok(), "a sheet was asked for");
+    rt.frame(0.0);
+    assert!(rt.state.notice.is_none());
+}
+
+#[test]
+fn sharing_a_file_should_save_it_before_showing_the_share_sheet() {
+    let (mut rt, mut commands) = sheet_runtime(demo::attachment_message);
+    share(&mut rt, "$attachment");
+    assert!(rt.resolve_share(Ok(None)).is_err(), "no sheet before the file is saved");
+    let request = saving(&mut commands);
+    rt.update(move |s, tx| s.apply(matrix_core::Event::Finished { request, result: Ok(()) }, tx));
+    rt.frame(0.0);
+    assert!(rt.resolve_share(Ok(None)).is_ok(), "the sheet once saved");
+}
+
+#[test]
+fn a_share_that_fails_should_say_why() {
+    let (mut rt, _) = sheet_runtime(|s| {
+        demo::seed(s);
+        s.select_room(demo::DEMO_THREAD.0);
+    });
+    share(&mut rt, demo::DEMO_THREAD.1);
+    assert!(rt.resolve_share(Err(rune::ShareError::Failed("no service".into()))).is_ok());
+    rt.frame(0.0);
+    assert!(rt.state.notice.as_deref().is_some_and(|notice| notice.contains("no service")), "{:?}", rt.state.notice);
+}
+
+#[test]
+fn a_file_that_failed_to_save_should_say_so_and_share_nothing() {
+    let (mut rt, mut commands) = sheet_runtime(demo::attachment_message);
+    share(&mut rt, "$attachment");
+    let request = saving(&mut commands);
+    rt.update(move |s, tx| s.apply(matrix_core::Event::Finished { request, result: Err("offline".into()) }, tx));
+    rt.frame(0.0);
+    assert!(rt.resolve_share(Ok(None)).is_err());
+    assert!(rt.state.notice.as_deref().is_some_and(|notice| notice.contains("offline")));
+}
+
+#[test]
+fn only_words_and_files_should_be_shareable() {
+    assert!(shareable(&MessageContent::Text { body: "hi".into(), html: None }));
+    assert!(!shareable(&MessageContent::Text { body: "  ".into(), html: None }));
+    assert!(!shareable(&MessageContent::Redacted));
+}
+
+#[test]
+fn the_message_menu_should_offer_the_share_sheet_only_where_the_system_has_one() {
+    let (mut rt, _) = sheet_runtime(|s| {
+        demo::seed(s);
+        s.select_room(demo::DEMO_THREAD.0);
+        s.popover = Some(Popover::MessageMenu {
+            key: TimelineKey::room(demo::DEMO_THREAD.0),
+            event_id: demo::DEMO_THREAD.1.into(),
+            at: Some((600, 300)),
+        });
+    });
+    rt.frame(0.0);
+    assert!(rt.find("message-copy-link").is_some(), "the menu is open");
+    assert_eq!(rt.find("message-share").is_some(), SHARE_SHEET);
+}

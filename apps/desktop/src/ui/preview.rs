@@ -53,12 +53,15 @@ pub fn preview(s: &State, preview: &Preview, window: [f32; 2], p: &Palette) -> E
             };
             let mut content = col().items_center();
             if let Some(image) = image {
+                let (account, dragged) = (preview.account.clone(), preview.attachment.clone());
                 content = content.size(width, height).child(
                     el().key("preview-image")
                         .size(width, height)
                         .role("img")
                         .label(preview.attachment.name.clone())
-                        .pixels_fit(image.pixels(), SurfaceFit::Fit),
+                        .pixels_fit(image.pixels(), SurfaceFit::Fit)
+                        // Dragged out, the original goes to another app.
+                        .drag_out(move |s: &State| s.drag_attachment(&account, &dragged)),
                 );
             }
             let message = match state {
@@ -184,7 +187,7 @@ fn bar(preview: &Preview) -> El {
     // A held-back file can't be downloaded until shown.
     if !matches!(preview.content, PreviewContent::Held) {
         bar = bar.child(
-            action(&icons::DOWNLOAD, t!("preview.download"), "preview-download").on_press_tx(State::download_preview),
+            action(&icons::DOWNLOAD, t!("preview.download"), "preview-download").on_press(State::download_preview),
         );
     }
     bar.child(action(&icons::CLOSE, t!("preview.close"), "preview-close").on_press(State::close_preview))

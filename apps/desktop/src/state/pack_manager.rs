@@ -93,6 +93,7 @@ impl State {
             creating: None,
         });
         self.modal = Some(Modal::Packs);
+        self.dialog_here();
         self.list_image_packs(account, room_id.unwrap_or_default());
         self.select_pack("user");
     }

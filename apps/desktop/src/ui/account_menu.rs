@@ -25,9 +25,8 @@ pub fn account_menu(s: &State, window: [f32; 2], p: &Palette) -> El {
         // Writing a status message, the menu is only that: it stays short and on screen.
         if s.status_draft.as_ref() == Some(&account.summary.id) {
             let editor = panel.w(360.0).child(status_message(s, account, p));
-            return col()
-                .child(editor.max_h((window[1] - 16.0).max(100.0)).scroll(rune::ScrollSpec { stick_bottom: false }))
-                .anchored(ACCOUNT_BUTTON, Side::Right, Align::End, 10.0);
+            let editor = editor.max_h((window[1] - 16.0).max(100.0)).scroll(rune::ScrollSpec { stick_bottom: false });
+            return super::components::popover(editor, ACCOUNT_BUTTON, Side::Right, Align::End, 10.0);
         }
         panel = panel.child(status_message(s, account, p)).child(divider(p));
         panel = status_rows(panel, &account.summary.id, account.status, p).child(divider(p));
@@ -51,7 +50,7 @@ pub fn account_menu(s: &State, window: [f32; 2], p: &Palette) -> El {
             p,
         );
         panel = panel
-            .child(row.key(format!("switch-{id}")).on_press_tx(crate::state::navigate(move |s| s.switch_account(&id))));
+            .child(row.key(format!("switch-{id}")).on_press(crate::state::navigate(move |s| s.switch_account(&id))));
     }
     // Accounts signed out softly: their data waits here; pressing one signs in again.
     for id in &s.suspended {
@@ -62,14 +61,14 @@ pub fn account_menu(s: &State, window: [f32; 2], p: &Palette) -> El {
         panel = panel.child(
             menu_row(menu_icon(&icons::USER, p), id.as_str(), Some(t!("accounts.signed_out")), Some(remove), p)
                 .key(format!("resume-{id}"))
-                .on_press_tx(crate::state::navigate(move |s| s.sign_in_as(&resume))),
+                .on_press(crate::state::navigate(move |s| s.sign_in_as(&resume))),
         );
     }
     panel = panel
         .child(
             menu_row(menu_icon(&icons::PLUS, p), t!("accounts.add"), None, None, p)
                 .key("menu-add-account")
-                .on_press_tx(crate::state::navigate(State::start_adding_account)),
+                .on_press(crate::state::navigate(State::start_adding_account)),
         )
         .child(divider(p))
         .children(s.active_account().map(|_| {
@@ -92,7 +91,7 @@ pub fn account_menu(s: &State, window: [f32; 2], p: &Palette) -> El {
         );
     }
     let panel = panel.max_h((window[1] - 16.0).max(100.0)).scroll(rune::ScrollSpec { stick_bottom: false });
-    col().child(panel).anchored(ACCOUNT_BUTTON, Side::Right, Align::End, 10.0)
+    super::components::popover(panel, ACCOUNT_BUTTON, Side::Right, Align::End, 10.0)
 }
 
 /// The status message of the account on screen: the one set (pressed, it is written again; ×
@@ -253,8 +252,16 @@ fn status_message(s: &State, account: &AccountData, p: &Palette) -> El {
 fn expiry_picker(s: &State, choice: StatusExpiry, ready: bool, p: &Palette) -> El {
     let expiry = &s.status_expiry;
     let label = text(t!("status_message.expiry_label")).font(font::SECTION).color(p.text).px(6.0).grow(1.0);
-    let picker =
-        col().key("status-expiry-picker").w_full().gap(6.0).padding(6.0).radius(8.0).fill(p.bg).border(1.0, p.divider);
+    // Escape closes the choices before the menu around them, wherever focus is.
+    let picker = col()
+        .key("status-expiry-picker")
+        .w_full()
+        .gap(6.0)
+        .padding(6.0)
+        .radius(8.0)
+        .fill(p.bg)
+        .border(1.0, p.divider)
+        .on_escape(|s: &mut State, _: &mut rune::Tx| s.close_status_expiry());
     if expiry.picker == StatusExpiryPicker::Choices {
         picker.child(label.py(4.0)).child(
             col().w_full().focus_group().role("listbox").label(t!("status_message.expiry_label")).children(

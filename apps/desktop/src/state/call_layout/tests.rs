@@ -239,3 +239,155 @@ fn hiding_self_view_should_keep_two_remote_participants_in_a_gallery() {
     let result = plan(&cameras(2), [800.0, 450.0], &CallLayout::Auto, None, 0, Proportions::default(), false);
     assert!(result.divider.is_none() && result.tiles[0].rect[2..] == result.tiles[1].rect[2..]);
 }
+
+const PORTRAIT: f32 = 9.0 / 16.0;
+
+fn feeds(aspects: &[f32]) -> Vec<TileGeometry> {
+    aspects
+        .iter()
+        .enumerate()
+        .map(|(i, aspect)| TileGeometry { key: CallTile::Camera(i.to_string()), aspect: *aspect })
+        .collect()
+}
+
+fn shape(rect: [f32; 4]) -> f32 {
+    rect[2] / rect[3]
+}
+
+fn apart(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[0] + a[2] <= b[0] + 0.01 || b[0] + b[2] <= a[0] + 0.01 || a[1] + a[3] <= b[1] + 0.01 || b[1] + b[3] <= a[1] + 0.01
+}
+
+#[test]
+fn a_portrait_feed_should_get_a_portrait_tile_in_the_grid() {
+    let tiles = feeds(&[ASPECT, PORTRAIT, ASPECT]);
+    let result = plan(&tiles, [1200.0, 600.0], &CallLayout::Grid, None, 0, Proportions::default(), false);
+    assert!((shape(result.tiles[1].rect) - PORTRAIT).abs() < 0.001, "{:?}", result.tiles[1].rect);
+}
+
+#[test]
+fn mixed_portrait_and_landscape_feeds_should_share_rows_inside_the_stage_without_overlapping() {
+    let tiles = feeds(&[PORTRAIT, ASPECT, PORTRAIT, 4.0 / 3.0, ASPECT, PORTRAIT, PORTRAIT]);
+    let size = [1200.0, 700.0];
+    let result = plan(&tiles, size, &CallLayout::Grid, None, 0, Proportions::default(), false);
+    let rects: Vec<_> = result.tiles.iter().map(|tile| tile.rect).collect();
+    assert_eq!(rects.len(), tiles.len());
+    assert!(rects.iter().all(|rect| inside(*rect, [0.0, 0.0, size[0], size[1]])), "{rects:?}");
+    assert!(rects.iter().enumerate().all(|(i, a)| rects[i + 1..].iter().all(|b| apart(*a, *b))), "{rects:?}");
+    // Portrait and landscape tiles sit in the same row, at the same height.
+    let row = rects.iter().filter(|rect| (rect[1] - rects[0][1]).abs() < 0.01).collect::<Vec<_>>();
+    assert!(row.iter().any(|rect| shape(**rect) > 1.0) && row.iter().any(|rect| shape(**rect) < 1.0), "{rects:?}");
+}
+
+#[test]
+fn a_justified_grid_should_fill_more_of_the_stage_than_letterboxed_cells() {
+    // Three phones side by side fill the stage's height; as 16:9 cells they'd be letterboxed.
+    let tiles = feeds(&[PORTRAIT; 3]);
+    let result = plan(&tiles, [1200.0, 600.0], &CallLayout::Grid, None, 0, Proportions::default(), false);
+    assert!(result.tiles.iter().all(|tile| (tile.rect[3] - 600.0).abs() < 0.01), "{:?}", result.tiles);
+}
+
+#[test]
+fn the_strip_below_should_size_a_portrait_feed_as_portrait_at_its_height() {
+    let mut tiles = feeds(&[ASPECT, PORTRAIT, ASPECT]);
+    tiles.push(TileGeometry { key: CallTile::Screen("share".into()), aspect: ASPECT });
+    let result = plan(&tiles, [500.0, 700.0], &CallLayout::Auto, None, 0, Proportions::default(), false);
+    let portrait = result.tiles.iter().find(|tile| tile.key == CallTile::Camera("1".into())).map(|tile| tile.rect);
+    let landscape = result.tiles.iter().find(|tile| tile.key == CallTile::Camera("0".into())).map(|tile| tile.rect);
+    let (Some(portrait), Some(landscape)) = (portrait, landscape) else { panic!("{:?}", result.tiles) };
+    assert!(!result.strip_beside && (shape(portrait) - PORTRAIT).abs() < 0.001 && portrait[3] == landscape[3]);
+}
+
+#[test]
+fn the_strip_beside_should_size_a_portrait_feed_as_portrait() {
+    let mut tiles = feeds(&[ASPECT, PORTRAIT]);
+    tiles.push(TileGeometry { key: CallTile::Screen("share".into()), aspect: ASPECT });
+    let result = plan(&tiles, [1400.0, 800.0], &CallLayout::Auto, None, 0, Proportions::default(), false);
+    let portrait = result.tiles.iter().find(|tile| tile.key == CallTile::Camera("1".into())).map(|tile| tile.rect);
+    let Some(portrait) = portrait else { panic!("{:?}", result.tiles) };
+    assert!(result.strip_beside && (shape(portrait) - PORTRAIT).abs() < 0.001, "{portrait:?}");
+}
+
+#[test]
+fn portrait_feeds_in_the_strip_beside_should_pair_up_rather_than_page() {
+    let mut tiles = feeds(&[ASPECT, PORTRAIT, PORTRAIT, ASPECT, ASPECT]);
+    tiles.push(TileGeometry { key: CallTile::Screen("share".into()), aspect: ASPECT });
+    let result = plan(&tiles, [860.0, 475.0], &CallLayout::Auto, None, 0, Proportions::default(), false);
+    let [_, _, first, second, ..] = result.tiles.as_slice() else { panic!("{:?}", result.tiles) };
+    assert!(result.strip_beside && result.pages == 1 && first.rect[1] == second.rect[1], "{:?}", result.tiles);
+}
+
+#[test]
+fn a_crowded_strip_should_page_before_its_tiles_become_unreadable() {
+    let mut tiles = feeds(&[PORTRAIT; 30]);
+    tiles.push(TileGeometry { key: CallTile::Screen("share".into()), aspect: ASPECT });
+    let size = [1400.0, 500.0];
+    let result = plan(&tiles, size, &CallLayout::Auto, None, 0, Proportions::default(), false);
+    let strip = &result.tiles[1..];
+    assert!(
+        result.pages > 1
+            && strip.iter().all(|tile| tile.rect[3] >= MIN_HEIGHT && inside(tile.rect, [0.0, 0.0, size[0], size[1]]))
+    );
+}
+
+#[test]
+fn tiles_without_video_should_keep_the_default_shape() {
+    // The call hands the planner 16:9 for a camera that's off.
+    let tiles = feeds(&[PORTRAIT, ASPECT, PORTRAIT]);
+    let result = plan(&tiles, [1200.0, 600.0], &CallLayout::Grid, None, 0, Proportions::default(), false);
+    assert!((shape(result.tiles[1].rect) - ASPECT).abs() < 0.001, "{:?}", result.tiles[1].rect);
+}
+
+#[test]
+fn voice_faces_should_all_share_one_shape_whatever_the_feeds() {
+    let tiles = feeds(&[PORTRAIT, ASPECT]);
+    let result = plan(&tiles, [800.0, 400.0], &CallLayout::Auto, None, 0, Proportions::default(), true);
+    assert!(result.tiles.iter().all(|tile| (shape(tile.rect) - 1.2).abs() < 0.001), "{:?}", result.tiles);
+}
+
+#[test]
+fn an_oddly_shaped_feed_should_be_clamped_so_the_others_stay_large() {
+    let tiles = feeds(&[ASPECT, 1.0 / 20.0, 20.0]);
+    let result = plan(&tiles, [1200.0, 600.0], &CallLayout::Grid, None, 0, Proportions::default(), false);
+    let (tall, wide) = (shape(result.tiles[1].rect), shape(result.tiles[2].rect));
+    assert!((tall - TILE_SHAPES.start()).abs() < 0.001 && (wide - TILE_SHAPES.end()).abs() < 0.001, "{tall} {wide}");
+}
+
+#[test]
+fn a_crowded_portrait_grid_should_page_before_faces_become_unreadable() {
+    let result =
+        plan(&feeds(&[PORTRAIT; 40]), [800.0, 450.0], &CallLayout::Grid, None, 0, Proportions::default(), false);
+    assert!(result.pages > 1 && result.tiles.iter().all(|tile| tile.rect[3] >= MIN_HEIGHT));
+}
+
+#[test]
+fn mixed_feeds_should_stay_inside_the_viewport_and_apart_in_every_layout() {
+    let shapes = [PORTRAIT, ASPECT, 4.0 / 3.0, PORTRAIT, 1.0, 30.0, 0.01, f32::NAN];
+    for size in [[1.0, 1.0], [200.0, 120.0], [360.0, 400.0], [1000.0, 300.0], [1800.0, 900.0]] {
+        for count in [1, 2, 3, 5, 9, 50] {
+            let mut tiles: Vec<_> = (0..count)
+                .map(|i| TileGeometry { key: CallTile::Camera(i.to_string()), aspect: shapes[i % shapes.len()] })
+                .collect();
+            tiles.push(TileGeometry { key: CallTile::Screen("share".into()), aspect: PORTRAIT });
+            for layout in [CallLayout::Auto, CallLayout::Grid, CallLayout::Focus(None)] {
+                for page in [0, 1, 100] {
+                    let result = plan(&tiles, size, &layout, None, page, Proportions::default(), false);
+                    let rects: Vec<_> = result.tiles.iter().filter(|tile| !tile.inset).map(|tile| tile.rect).collect();
+                    let bounds = [0.0, 0.0, size[0], size[1]];
+                    let visible = |rect: &[f32; 4]| rect[2] > 0.0 && rect[3] > 0.0;
+                    assert!(
+                        rects.iter().all(|rect| inside(*rect, bounds) && rect.iter().all(|v| v.is_finite())),
+                        "{size:?} {count} {layout:?}: {rects:?}"
+                    );
+                    assert!(
+                        rects
+                            .iter()
+                            .enumerate()
+                            .all(|(i, a)| rects[i + 1..].iter().all(|b| !visible(a) || !visible(b) || apart(*a, *b))),
+                        "{size:?} {count} {layout:?}: {rects:?}"
+                    );
+                }
+            }
+        }
+    }
+}

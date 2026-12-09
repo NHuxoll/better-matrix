@@ -127,17 +127,60 @@ describe('roomName', () => {
 });
 
 describe('callTitle', () => {
-  it('should title a call with its room name', () => {
-    expect(callTitle(roomSummary('!r:x', 'Design'), '!r:x', AS_SET)).toBe('Design');
+  const call = (...names: string[]) => ({
+    room_id: '!dm:x',
+    participants: names.map((name, i) => ({
+      key: `@p${i}:x`,
+      person: { id: `@p${i}:x`, name, avatar: null },
+      muted: false,
+      camera: null,
+      screen: null,
+    })),
   });
 
-  it('should title a call in an unnamed direct chat with the other person', () => {
-    const room = { ...roomSummary('!dm:x', '', 'Direct'), dm_users: ['@grace:x'] };
-    expect(callTitle(room, '!dm:x', AS_SET)).toBe('@grace:x');
+  const direct = { ...roomSummary('!dm:x', 'Grace Hopper', 'Direct'), dm_users: ['@grace:x'] };
+
+  it('should title a group call with its room name', () => {
+    expect(callTitle(roomSummary('!r:x', 'Design'), call('Grace Hopper'), AS_SET)).toBe('Design');
+  });
+
+  it('should title a direct call with the person in it', () => {
+    expect(callTitle({ ...direct, name: 'Our chat' }, call('Grace Hopper'), AS_SET)).toBe(
+      'Grace Hopper',
+    );
+  });
+
+  it('should show the person’s name in the user’s name format', () => {
+    expect(callTitle(direct, call('Hopper, Grace'), COMMA_SWAP)).toBe('Grace, Hopper');
+  });
+
+  it('should name someone in the call from two devices once', () => {
+    const twice = call('Grace', 'Grace');
+    const [first, second] = twice.participants;
+    const participants = first && second ? [first, { ...second, person: first.person }] : [];
+    expect(callTitle(direct, { ...twice, participants }, AS_SET)).toBe('Grace');
+  });
+
+  it('should title a direct call with two people in it with both names', () => {
+    expect(callTitle(direct, call('Grace', 'Alan'), AS_SET)).toBe('Grace and Alan');
+  });
+
+  it('should title a direct call with many people in it with two names and a count', () => {
+    expect(callTitle(direct, call('Grace', 'Alan', 'Kai', 'Ada'), AS_SET)).toBe(
+      'Grace, Alan and 2 more',
+    );
+  });
+
+  it('should title a direct call nobody joined yet with the chat’s name', () => {
+    expect(callTitle(direct, call(), AS_SET)).toBe('Grace Hopper');
+  });
+
+  it('should title a call in an unnamed direct chat with the other person’s ID', () => {
+    expect(callTitle({ ...direct, name: '' }, call(), AS_SET)).toBe('@grace:x');
   });
 
   it('should title a call in a room not yet known with its ID', () => {
-    expect(callTitle(undefined, '!r:x', AS_SET)).toBe('!r:x');
+    expect(callTitle(undefined, call(), AS_SET)).toBe('!dm:x');
   });
 });
 

@@ -2,7 +2,8 @@
 // and its page, self-view, Full video / Fill tile per camera, the participant strip's share,
 // whether the call's room shows its chat, and who has speaker focus. Pure: the reducer keeps a
 // `CallView` beside the engine's `CallInfo`, the stage follows the levels with `hearCall`, and
-// both stages plan with `planCall` (ADR 0009, ADR 0010).
+// both stages plan with `planCall` (ADR 0009, ADR 0010): a phone's full video stage with
+// `planPhoneCall`, everything else with the desktop's planner.
 
 import type { CallInfo, CallParticipant } from '@better-matrix/matrix-native/types';
 
@@ -19,6 +20,14 @@ import {
   type TileGeometry,
   tileId,
 } from './callLayout';
+import {
+  type Corner,
+  DEFAULT_CORNER,
+  ownAspect,
+  type PhoneTile,
+  planPhoneCall,
+  type Reserve,
+} from './phoneCallPlan';
 
 export const DEFAULT_STRIP = 0.24;
 
@@ -37,6 +46,8 @@ export interface CallView {
   strip: number;
   /** The call's room shows its conversation under a compact stage. */
   chat: boolean;
+  /** Where the self-view floats over a phone's one-to-one video. */
+  selfCorner: Corner;
 }
 
 export function initialCallView(): CallView {
@@ -47,10 +58,11 @@ export function initialCallView(): CallView {
     fullVideo: {},
     strip: DEFAULT_STRIP,
     chat: false,
+    selfCorner: DEFAULT_CORNER,
   };
 }
 
-/** Each video's source width over height, by `VideoId`, where known. */
+/** Each video's source width over height, by `VideoId`, where known (`VideoSize`). */
 export type Aspects = Readonly<Record<number, number>>;
 
 /** A video call shows video tiles: started with video, or anyone's camera or screen is on. */
@@ -78,9 +90,27 @@ export function videoOf(info: CallInfo, tile: CallTile): number | null {
 }
 
 export function aspectOf(info: CallInfo, tile: CallTile, aspects: Aspects): number {
+  return knownAspect(info, tile, aspects) ?? ASPECT;
+}
+
+/** A tile's video shape, as measured; `null` while it has no video or no frame came yet. */
+export function knownAspect(info: CallInfo, tile: CallTile, aspects: Aspects): number | null {
   const video = videoOf(info, tile);
 
-  return (video !== null ? aspects[video] : undefined) ?? ASPECT;
+  return (video !== null ? aspects[video] : undefined) ?? null;
+}
+
+/** The videos still shown in `info`, with their shapes; the same object when none went. */
+export function keptAspects(aspects: Aspects, info: CallInfo): Aspects {
+  const shown = new Set(
+    [info.camera, info.screen, ...info.participants.flatMap((p) => [p.camera, p.screen])].filter(
+      (video): video is number => video !== null,
+    ),
+  );
+
+  const kept = Object.entries(aspects).filter(([video]) => shown.has(Number(video)));
+
+  return kept.length === Object.keys(aspects).length ? aspects : Object.fromEntries(kept);
 }
 
 /** Every surface: screens (everyone's, then the user's), then cameras (the user's last). */
@@ -100,7 +130,9 @@ export function callTiles(info: CallInfo, view: CallView, aspects: Aspects = {})
 
 /**
  * The call plan for a viewport of `size` points. `compact` is the stage above the chat: a video
- * call shows one surface at a time there, paging through every one of them.
+ * call shows one surface at a time there, paging through every one of them. `phone` is a phone's
+ * full stage, with what its self-view keeps clear of: a video call there follows
+ * `planPhoneCall`.
  */
 export function planCall(
   info: CallInfo,
@@ -109,9 +141,25 @@ export function planCall(
   speaker: string | null,
   compact: boolean,
   aspects: Aspects = {},
+  phone: Reserve | null = null,
 ): CallPlan {
   const tiles = callTiles(info, view, aspects);
   const video = callVideo(info);
+
+  if (phone && !compact && video) {
+    const own = info.camera !== null ? aspects[info.camera] : undefined;
+
+    const onPhone = tiles.map((tile): PhoneTile => ({
+      key: tile.key,
+      aspect:
+        !tile.key.screen && tile.key.participant === ''
+          ? ownAspect(own, size)
+          : knownAspect(info, tile.key, aspects),
+    }));
+
+    return planPhoneCall(onPhone, size, view.layout, speaker, view.page, view.selfCorner, phone);
+  }
+
   const single = compact && video;
 
   const planned = plan(
@@ -200,16 +248,21 @@ export function toggledSelf(view: CallView): CallView {
   };
 }
 
-/** Screens always show their full image; portrait cameras default to it, others fill their tile. */
+/**
+ * Screens always show their full image. Cameras fill their tile on a phone's full stage, whose
+ * tiles take the video's shape or the stage's; elsewhere portrait cameras default to their full
+ * image in the desktop's wide tiles.
+ */
 export function showsFullVideo(
   info: CallInfo,
   view: CallView,
   tile: CallTile,
   aspects: Aspects = {},
+  phone = false,
 ): boolean {
   if (tile.screen) return true;
 
-  return view.fullVideo[tileId(tile)] ?? aspectOf(info, tile, aspects) < 1;
+  return view.fullVideo[tileId(tile)] ?? (!phone && aspectOf(info, tile, aspects) < 1);
 }
 
 export function toggledFit(
@@ -217,11 +270,16 @@ export function toggledFit(
   view: CallView,
   tile: CallTile,
   aspects: Aspects = {},
+  phone = false,
 ): CallView {
-  return {
-    ...view,
-    fullVideo: { ...view.fullVideo, [tileId(tile)]: !showsFullVideo(info, view, tile, aspects) },
-  };
+  const full = showsFullVideo(info, view, tile, aspects, phone);
+
+  return { ...view, fullVideo: { ...view.fullVideo, [tileId(tile)]: !full } };
+}
+
+/** Moves the self-view to the corner it was dropped nearest to. */
+export function withSelfCorner(view: CallView, corner: Corner): CallView {
+  return view.selfCorner === corner ? view : { ...view, selfCorner: corner };
 }
 
 /** The participant strip's share, kept within 18–40% of the stage. */

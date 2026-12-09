@@ -1181,7 +1181,7 @@ account: AccountId,
 /**
  * Where it rings.
  */
-room_id: string, } } | { "type": "HangUp" } | { "type": "HangUpIn", "data": { 
+room_id: string, } } | { "type": "HangUp" } | { "type": "Resync" } | { "type": "HangUpIn", "data": { 
 /**
  * Whose.
  */

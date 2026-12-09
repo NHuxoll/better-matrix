@@ -289,8 +289,11 @@ impl State {
         }
         match (&self.modal, self.widget_prompts.first()) {
             (None, Some(next)) => {
+                let key = next.key();
                 self.popover = None;
-                self.modal = Some(Modal::WidgetPrompt(next.key()));
+                self.modal = Some(Modal::WidgetPrompt(key));
+                // A prompt that waited shows where its run was asked for, not where it came up.
+                self.dialog_for(key.request);
                 true
             }
             _ => false,

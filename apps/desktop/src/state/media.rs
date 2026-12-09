@@ -1,6 +1,6 @@
 //! Decoded media for the timeline, bounded by the bytes its decoded images hold. Rune decodes
 //! on its own worker and wakes the window when an image is ready; this tracks what was asked
-//! for, counts each image at an estimate until it is decoded and at its exact size after
+//! for, counts each image at an estimate until it is decoded and at what Rune holds for it after
 //! ([`MediaCache::measure`]), and evicts the oldest entries past the budget. A failed download
 //! is tried again after a wait ([`Retries`]).
 
@@ -8,14 +8,15 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
 
 use matrix_core::{MediaRef, Upload};
-use rune::{Image, ImageCache, Waker};
+use rune::{Image, ImageCache, ImageLimits, Waker};
 
 use super::retry::Retries;
 
 /// 64 MiB of decoded pixels.
 const BUDGET_BYTES: usize = 64 << 20;
-/// The most an animation's frames may hold before Rune keeps only its first (its own limit).
-const ANIMATION_BYTES: usize = 256 << 20;
+/// The most an animation's decoded frames may hold before Rune streams it: past this it keeps
+/// the first frame and the file, and decodes the others as they show, two at a time.
+const ANIMATION_BYTES: u64 = 16 << 20;
 /// The most failed downloads remembered; past it, the longest ago go first.
 const FAILURES_KEPT: usize = 512;
 
@@ -24,10 +25,8 @@ enum Entry {
     Loading,
     Ready {
         image: Image,
-        /// What it counts for in the budget: an estimate until decoded, then exact.
+        /// What it counts for in the budget: an estimate until decoded, then what Rune holds.
         bytes: usize,
-        /// The frames in the file, for an animation's size once decoded.
-        frames: usize,
         measured: bool,
         /// When it was last used, as a place in [`MediaCache::used`].
         used: u64,
@@ -61,7 +60,8 @@ impl std::fmt::Debug for MediaCache {
 }
 
 /// The bytes Rune holds for a decoded still image of `width` by `height`: RGBA at full size and
-/// at every halving down to one pixel (its mip chain).
+/// at every halving down to one pixel (its mip chain). The estimate an image counts at until
+/// Rune has decoded it.
 pub fn decoded_bytes(width: u32, height: u32) -> usize {
     let (mut w, mut h, mut total) = (width.max(1) as usize, height.max(1) as usize, 0);
     loop {
@@ -71,96 +71,6 @@ pub fn decoded_bytes(width: u32, height: u32) -> usize {
         }
         (w, h) = ((w / 2).max(1), (h / 2).max(1));
     }
-}
-
-/// The bytes Rune holds for an image of `frames` frames: every frame's mip chain, or the first
-/// frame's alone when Rune drops the rest. Rune decides that by its own estimate of a frame
-/// (`width * height * 16 / 3`), not by the exact chain, so this decides by the same rule.
-fn animation_bytes(width: u32, height: u32, frames: usize) -> usize {
-    let one = decoded_bytes(width, height);
-    let estimate = (width as usize).saturating_mul(height as usize).saturating_mul(16) / 3;
-    if frames > 1 && frames.saturating_mul(estimate) > ANIMATION_BYTES {
-        one
-    } else {
-        one.saturating_mul(frames.max(1))
-    }
-}
-
-/// How many frames an image file holds, read from its structure without decoding pixels: a
-/// GIF's image blocks, an APNG's frame count, an animated WebP's frame chunks. Anything else
-/// (or anything malformed) is one frame.
-pub fn frame_count(bytes: &[u8]) -> usize {
-    let frames = if bytes.starts_with(b"GIF8") {
-        gif_frames(bytes)
-    } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        png_frames(bytes)
-    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        webp_frames(bytes)
-    } else {
-        None
-    };
-    frames.unwrap_or(1).max(1)
-}
-
-/// Walks a GIF's blocks, skipping their data sub-blocks, counting image descriptors.
-fn gif_frames(bytes: &[u8]) -> Option<usize> {
-    // Skips a run of data sub-blocks (a length byte, then that many bytes) ending in an empty one.
-    let sub_blocks = |mut at: usize| -> Option<usize> {
-        loop {
-            let length = usize::from(*bytes.get(at)?);
-            at += 1 + length;
-            if length == 0 {
-                return Some(at);
-            }
-        }
-    };
-    let color_table = |packed: u8| if packed & 0x80 != 0 { 3 << ((packed & 7) + 1) } else { 0 };
-    let mut at = 13 + color_table(*bytes.get(10)?);
-    let mut frames = 0;
-    loop {
-        // A file cut short plays the frames it has whole.
-        let next = match bytes.get(at) {
-            Some(0x21) => sub_blocks(at + 2),
-            Some(0x2C) => {
-                // The descriptor, its colour table, the LZW code size, then the pixel data.
-                let next = bytes.get(at + 9).and_then(|packed| sub_blocks(at + 10 + color_table(*packed) + 1));
-                frames += usize::from(next.is_some());
-                next
-            }
-            _ => None,
-        };
-        match next {
-            Some(next) => at = next,
-            None => return Some(frames),
-        }
-    }
-}
-
-/// An APNG's frame count from its `acTL` chunk, which comes before the image data.
-fn png_frames(bytes: &[u8]) -> Option<usize> {
-    let mut at = 8;
-    loop {
-        let length = u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?) as usize;
-        match bytes.get(at + 4..at + 8)? {
-            b"acTL" => return Some(u32::from_be_bytes(bytes.get(at + 8..at + 12)?.try_into().ok()?) as usize),
-            b"IDAT" => return Some(1),
-            _ => at += 12 + length,
-        }
-    }
-}
-
-/// An animated WebP's `ANMF` chunks; a still WebP has none.
-fn webp_frames(bytes: &[u8]) -> Option<usize> {
-    let mut at = 12;
-    let mut frames = 0;
-    while let Some(header) = bytes.get(at..at + 8) {
-        let length = u32::from_le_bytes(header[4..8].try_into().ok()?) as usize;
-        if &header[..4] == b"ANMF" {
-            frames += 1;
-        }
-        at += 8 + length + (length & 1);
-    }
-    Some(frames)
 }
 
 /// The size of the image a fetch of `size` brings, for an original of `dimensions`: a thumbnail
@@ -231,15 +141,15 @@ impl MediaCache {
         self.retries.next_after(now)
     }
 
-    /// Decodes downloaded bytes. `dimensions` sizes the estimate it counts at until decoded.
+    /// Decodes downloaded bytes. `dimensions` sizes the estimate it counts at until decoded: one
+    /// frame, as an animation's are counted once Rune has read them.
     pub fn loaded(&mut self, media: MediaRef, encoded: std::sync::Arc<[u8]>, dimensions: Option<(u32, u32)>) {
         let Some(decoder) = &self.decoder else { return };
         self.retries.succeeded(&media);
-        let frames = frame_count(&encoded);
-        let bytes = dimensions.map_or(encoded.len() * 4, |(w, h)| animation_bytes(w, h, frames));
-        let image = decoder.load(encoded);
+        let bytes = dimensions.map_or(encoded.len() * 4, |(w, h)| decoded_bytes(w, h));
+        let image = decoder.load_with_limits(encoded, ImageLimits::new().with_stream_animations_over(ANIMATION_BYTES));
         let used = self.next_use();
-        let replaced = self.entries.insert(media.clone(), Entry::Ready { image, bytes, frames, measured: false, used });
+        let replaced = self.entries.insert(media.clone(), Entry::Ready { image, bytes, measured: false, used });
         if let Some(Entry::Ready { bytes, used, .. }) = replaced {
             self.bytes -= bytes;
             self.used.remove(&used);
@@ -250,8 +160,9 @@ impl MediaCache {
         self.evict();
     }
 
-    /// Counts the images decoded since the last call at their exact size, and drops the ones
-    /// that could not be decoded. Cheap when nothing is waiting; call after every wake.
+    /// Counts the images decoded since the last call at what Rune holds for them (every mip
+    /// level of every frame it keeps), and drops the ones that could not be decoded. Cheap when
+    /// nothing is waiting; call after every wake.
     pub fn measure(&mut self) -> bool {
         if self.unmeasured.is_empty() {
             return false;
@@ -261,21 +172,20 @@ impl MediaCache {
         let mut total = self.bytes;
         let mut broken = Vec::new();
         self.unmeasured.retain(|media| {
-            let Some(Entry::Ready { image, bytes, frames, measured, .. }) = entries.get_mut(media) else {
+            let Some(Entry::Ready { image, bytes, measured, .. }) = entries.get_mut(media) else {
                 return false;
             };
             if !image.is_ready() {
                 return true;
             }
             changed = true;
-            match image.size() {
-                Some([width, height]) => {
-                    let exact = animation_bytes(width, height, *frames);
-                    total = total - *bytes + exact;
-                    *bytes = exact;
-                    *measured = true;
-                }
-                None => broken.push(media.clone()),
+            if image.error().is_some() {
+                broken.push(media.clone());
+            } else {
+                let held = image.decoded_bytes();
+                total = total - *bytes + held;
+                *bytes = held;
+                *measured = true;
             }
             false
         });
@@ -330,6 +240,14 @@ impl MediaCache {
     /// Decodes an image without keeping it here: for one shown on its own, like a preview.
     pub fn decode(&self, encoded: std::sync::Arc<[u8]>) -> Option<Image> {
         self.decoder.as_ref().map(|decoder| decoder.load(encoded))
+    }
+
+    /// Waits for Rune to decode `media`'s image, as loaded.
+    #[cfg(test)]
+    pub fn wait_decoded(&self, media: &MediaRef) {
+        if let Some(Entry::Ready { image, .. }) = self.entries.get(media) {
+            let _ = image.wait();
+        }
     }
 
     /// The image, once decoded.
@@ -699,12 +617,18 @@ mod tests {
     fn an_svg_rune_cannot_draw_should_turn_into_a_file() {
         let (media, mut thumbnails, broken) = (cache(), UploadThumbnails::default(), upload("shape.svg", b"<svg"));
         thumbnails.sync(&media, [&broken].into_iter());
-        let finished = thumbnails.done.recv_timeout(std::time::Duration::from_secs(10)).expect("the worker read it");
-        thumbnails.land(&media, finished);
+        // A quick worker's answer is taken in by that `sync` already.
+        while matches!(thumbnails.shown[0].look, Look::Shrinking) {
+            let finished =
+                thumbnails.done.recv_timeout(std::time::Duration::from_secs(10)).expect("the worker read it");
+            thumbnails.land(&media, finished);
+        }
+        // Still waiting for Rune's answer, the sync that hears the refusal says so; a quick
+        // refusal was heard by the first sync already.
         if let Look::Rasterizing(image) = &thumbnails.shown[0].look {
             let _ = image.wait();
+            assert!(thumbnails.sync(&media, [&broken].into_iter()), "Rune refusing it is a change to draw");
         }
-        assert!(thumbnails.sync(&media, [&broken].into_iter()), "Rune refusing it is a change to draw");
         assert!(thumbnails.get(&broken).is_none());
     }
 
@@ -807,69 +731,51 @@ mod tests {
         assert_eq!(decoded_bytes(4, 2), (8 + 2 + 1) * 4);
     }
 
-    #[test]
-    fn an_animation_should_count_every_frame() {
-        assert_eq!(animation_bytes(10, 10, 3), decoded_bytes(10, 10) * 3);
-    }
-
-    #[test]
-    fn an_animation_past_runes_limit_should_count_one_frame() {
-        assert_eq!(animation_bytes(4000, 4000, 100), decoded_bytes(4000, 4000));
-    }
-
-    #[test]
-    fn a_thin_animation_within_runes_limit_should_count_every_frame() {
-        // Rune's estimate of a 1×8192 frame is 43,690 bytes, so 5,000 of them stay in memory,
-        // though their exact chains add up to far more.
-        assert_eq!(animation_bytes(1, 8192, 5000), decoded_bytes(1, 8192) * 5000);
-    }
-
-    /// A GIF of `frames` 1×1 frames, each behind a graphic control extension.
-    fn gif(frames: usize) -> Vec<u8> {
-        let mut bytes = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff".to_vec();
-        for _ in 0..frames {
-            bytes.extend_from_slice(b"\x21\xf9\x04\x00\x0a\x00\x00\x00");
-            bytes.extend_from_slice(b"\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00");
+    /// A GIF of `frames` `side`-pixel squares.
+    fn gif(side: u32, frames: u8) -> std::sync::Arc<[u8]> {
+        let frame =
+            |shade| image::Frame::new(image::RgbaImage::from_pixel(side, side, image::Rgba([shade, 0, 0, 255])));
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+            encoder.encode_frames((0..frames).map(|index| frame(index.wrapping_mul(40)))).expect("a GIF");
         }
-        bytes.push(0x3b);
-        bytes
+        std::sync::Arc::from(bytes)
     }
 
-    #[test]
-    fn a_gifs_frames_should_be_counted_without_decoding_it() {
-        assert_eq!(frame_count(&gif(3)), 3);
-    }
-
-    #[test]
-    fn a_gif_cut_short_should_count_the_frames_it_has() {
-        let mut bytes = gif(2);
-        bytes.truncate(bytes.len() - 5);
-        assert_eq!(frame_count(&bytes), 1);
-    }
-
-    #[test]
-    fn an_apngs_frames_should_come_from_its_animation_chunk() {
-        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
-        bytes.extend_from_slice(&[0, 0, 0, 13]);
-        bytes.extend_from_slice(b"IHDR");
-        bytes.extend_from_slice(&[0; 17]);
-        bytes.extend_from_slice(&[0, 0, 0, 8]);
-        bytes.extend_from_slice(b"acTL");
-        bytes.extend_from_slice(&[0, 0, 0, 12, 0, 0, 0, 0]);
-        assert_eq!(frame_count(&bytes), 12);
-    }
-
-    #[test]
-    fn an_animated_webps_frames_should_be_its_frame_chunks() {
-        let mut bytes = b"RIFF\0\0\0\0WEBP".to_vec();
-        for _ in 0..4 {
-            bytes.extend_from_slice(b"ANMF\x01\0\0\0\0\0");
+    /// Loads `bytes` as `id`, waits for Rune to decode it and measures it.
+    fn decoded(cache: &mut MediaCache, id: &str, bytes: std::sync::Arc<[u8]>) -> usize {
+        let media = MediaRef::opaque(id);
+        cache.loaded(media.clone(), bytes, Some((1, 1)));
+        if let Some(Entry::Ready { image, .. }) = cache.entries.get(&media) {
+            let _ = image.wait();
         }
-        assert_eq!(frame_count(&bytes), 4);
+        cache.measure();
+        match cache.entries.get(&media) {
+            Some(Entry::Ready { bytes, measured: true, .. }) => *bytes,
+            _ => 0,
+        }
     }
 
     #[test]
-    fn anything_else_should_be_one_frame() {
-        assert_eq!(frame_count(b"\xff\xd8\xff\xe0 a jpeg"), 1);
+    fn an_animation_should_count_every_frame_rune_holds() {
+        let mut cache = cache();
+        assert_eq!(decoded(&mut cache, "a", gif(8, 3)), decoded_bytes(8, 8) * 3);
+    }
+
+    #[test]
+    fn an_animation_past_its_budget_should_count_what_rune_streams() {
+        // 5 frames of 1024² with their mips: about 28 MiB, past the 16 MiB an animation keeps.
+        let mut cache = cache();
+        let file = gif(1024, 5);
+        let streamed = decoded(&mut cache, "a", std::sync::Arc::clone(&file));
+        assert!(streamed > 0 && streamed <= decoded_bytes(1024, 1024) * 3 + file.len(), "{streamed}");
+    }
+
+    #[test]
+    fn a_file_rune_cannot_decode_should_not_be_fetched_again() {
+        let mut cache = cache();
+        decoded(&mut cache, "a", std::sync::Arc::from(&b"not an image"[..]));
+        assert!(cache.has_failed(&MediaRef::opaque("a")) && !cache.wants(&MediaRef::opaque("a"), Instant::now()));
     }
 }

@@ -47,6 +47,7 @@ fn spec() -> AppSpec<State> {
                 });
             }),
             ("demo-attachment-preview", demo::attachment_preview),
+            ("demo-attachment-downloaded", demo::attachment_downloaded),
             ("demo-preview-batch", demo::preview_batch),
             ("demo-preview-video", demo::preview_video),
             ("demo-preview-audio", demo::preview_audio),
@@ -97,6 +98,12 @@ fn spec() -> AppSpec<State> {
                 s.popover = Some(Popover::Stickers(state::ComposerTarget::Room));
             }),
             ("demo-gifs", demo::gif_picker),
+            // A GIF reached from the keyboard, its ring showing: the arrows move from it.
+            ("demo-gifs-focus", |s| {
+                demo::gif_picker(s);
+                rune::scene_focus("gif-demo2", true);
+            }),
+            ("demo-linked-gif", demo::linked_gif),
             ("demo-gif-key", demo::gif_key),
             ("demo-packs", |s| demo::pack_manager(s, false)),
             ("demo-pack-image", |s| demo::pack_manager(s, true)),
@@ -150,7 +157,8 @@ fn spec() -> AppSpec<State> {
                     at: Some((600, 280)),
                 });
             }),
-            // A saved message's toolbar, held by the pointer: Save is filled.
+            // A saved message: its toolbar shows Save filled once the pointer is on it (a
+            // `--script` moving onto `msg-<its event ID>`).
             ("demo-saved-toolbar", |s| {
                 demo::seed(s);
                 s.select_room(demo::DEMO_THREAD.0);
@@ -167,10 +175,9 @@ fn spec() -> AppSpec<State> {
                 };
                 let (mut rooms, spaces) = (account.rooms.clone(), account.spaces.clone());
                 if let Some(room) = rooms.iter_mut().find(|room| room.room_id == key.room_id) {
-                    room.saved.push(event_id.clone());
+                    room.saved.push(event_id);
                 }
                 s.accounts.set_room_list(&id, matrix_core::RoomList { rooms, spaces, ..Default::default() });
-                s.message_hover.toolbar(&(key, event_id), true);
             }),
             ("demo-forward", |s| {
                 demo::seed(s);
@@ -828,6 +835,11 @@ fn spec() -> AppSpec<State> {
                 s.open_call_layout();
             }),
             ("demo-call-shares", demo::call_shares),
+            ("demo-call-phones", demo::call_phones),
+            ("demo-call-phones-focus", |s| {
+                demo::call_phones(s);
+                s.set_call_layout(state::CallLayout::Focus(None));
+            }),
             ("demo-call-focus", |s| {
                 demo::call_gallery(s, 6);
                 s.set_call_layout(state::CallLayout::Focus(None));
@@ -983,6 +995,7 @@ fn spec() -> AppSpec<State> {
                 s.ask_to_leave_space(demo::WORK_SPACE);
                 s.toggle_leave_with("!design:example.org");
             }),
+            ("demo-room-opening", demo::opening),
             ("demo-stress", demo::stress),
             ("demo-toast", |s| {
                 demo::seed(s);
@@ -1018,81 +1031,91 @@ fn spec() -> AppSpec<State> {
                 s.ask_to_leave("!lab:example.org");
             }),
             ("demo-link-preview", demo::link_preview),
+            // The demo's busiest room in a room window (`--window room-window-0`), its thread
+            // open; the main window goes on in another room.
+            ("demo-room-window", |s| {
+                demo::seed(s);
+                s.select_room(demo::DEMO_THREAD.0);
+                s.open_thread(demo::DEMO_THREAD.1);
+                s.open_room_window(demo::DEMO_THREAD.0);
+                s.select_room("!lab:example.org");
+                for state::WindowRequest::Open { key, title } in s.take_window_requests() {
+                    rune::scene_window(room_window(key, title));
+                }
+            }),
             ("demo-link-person", demo::link_person),
         ],
         // Inter for text; the system's monospace font for code, recovery keys and the sign-in backdrop.
         families: ("Inter", "ui-monospace"),
         setup: Some(|s, waker| s.media.attach(waker)),
-        poll: Some(|s, clock, tx| {
-            let moved = s.animate(clock, tx);
-            s.poll(tx) || moved
-        }),
+        poll: Some(poll),
         on_key: Some(on_key),
         ..AppSpec::new("Better Matrix", (1200.0, 760.0), State::detached, ui::view)
     }
 }
 
-/// Window-wide keys the focused element left unhandled.
+/// Every window's poll: the state's, then the room windows it asks to open.
+fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
+    let moved = s.animate(clock, tx);
+    let changed = s.poll(tx) || moved;
+    for request in s.take_window_requests() {
+        match request {
+            state::WindowRequest::Open { key, title } => {
+                tx.open_shared_window(room_window(key, title));
+            }
+        }
+    }
+    changed
+}
+
+/// A room window (ADR 0005): the main window's view, keys and poll, over the room window's own
+/// state, which its turns swap in ([`window_turns`]).
+fn room_window(key: String, title: String) -> rune::SharedWindowSpec<State> {
+    rune::SharedWindowSpec::new(key, title, (900.0, 720.0), ui::view)
+        .min_size((420.0, 360.0))
+        .poll(poll)
+        .on_key(on_key)
+        .on_focus(|s, focused, _| s.focus_changed(focused))
+        .on_close(|s, _| s.room_window_closed())
+}
+
+/// Each window's own state moves into the shared state for its turns, and out after; the tray
+/// settles at the end of every turn.
+fn window_turns(app: App<State>) -> App<State> {
+    app.turn_scope_with_key(State::enter_window, |s, key| {
+        s.leave_window(key);
+        s.settle_tray();
+    })
+}
+
+/// Window-wide keys the focused element left unhandled: closing one layer, stepping the preview.
+/// The app's shortcuts are the keymap's (`state::shortcuts`).
 fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
-    if rune::Keybind::new("mod+k").matches_tx(key, tx)
-        && s.screen() == state::Screen::Chat
-        && s.nav.account.is_some()
-        && s.modal.is_none()
-        && s.preview.is_none()
-    {
-        s.open_search();
-        return true;
-    }
-    // Find in the open chat: the search, limited to it.
-    if rune::Keybind::new("mod+f").matches_tx(key, tx)
-        && s.screen() == state::Screen::Chat
-        && s.nav.account.is_some()
-        && s.modal.is_none()
-        && s.preview.is_none()
-    {
-        s.search_in_chat();
-        return true;
-    }
     match key.key {
         // One press closes one layer: a held Escape's repeats close nothing more, as Rune's own
         // modals ignore them.
+        // A popover closes itself (its scrim's `El::on_escape`), before any of these.
         Key::Escape if tx.key_repeat() => true,
-        Key::Escape if matches!(s.popover, Some(Popover::Select(_) | Popover::AttachmentMenu { .. })) => {
-            s.close_popover();
-            true
-        }
-        Key::Escape if s.preview.is_some() => {
+        Key::Escape if s.preview_here().is_some() => {
             s.close_preview();
             true
         }
         // The preview's batch, round from either end; a focused scrubber took them already.
-        Key::Left | Key::Right if s.popover.is_none() && s.preview.as_ref().is_some_and(|p| p.batch.len() > 1) => {
+        Key::Left | Key::Right if s.popover.is_none() && s.preview_here().is_some_and(|p| p.batch.len() > 1) => {
             s.step_preview(if key.key == Key::Left { -1 } else { 1 });
             true
         }
-        Key::Text(ref typed) if typed == " " && s.popover.is_none() && s.preview.is_some() => {
+        Key::Text(ref typed) if typed == " " && s.popover.is_none() && s.preview_here().is_some() => {
             s.toggle_preview_playback();
             true
         }
         // The saved messages' filter menu goes before its dialog, whatever keys are held.
-        Key::Escape if s.saved_list().is_some_and(|list| list.filters_open) => {
+        Key::Escape if s.modal_here().is_some() && s.saved_list().is_some_and(|list| list.filters_open) => {
             s.close_saved_filters();
             true
         }
-        Key::Escape if s.modal.is_some() => {
+        Key::Escape if s.modal_here().is_some() => {
             s.close_modal();
-            true
-        }
-        Key::Escape
-            if s.popover == Some(Popover::AccountSwitcher)
-                && s.status_draft.is_some()
-                && s.status_expiry.picker != state::StatusExpiryPicker::Closed =>
-        {
-            s.close_status_expiry();
-            true
-        }
-        Key::Escape if s.popover.is_some() => {
-            s.close_popover();
             true
         }
         _ => false,
@@ -1125,8 +1148,10 @@ fn run_app() {
     // native window made shows the count again.
     let taskbar = platform::Taskbar::default();
     let app = App::new(spec())
+        .keymap(state::shortcuts::keymap())
         .on_focus(|s, focused, _| s.focus_changed(focused))
         .on_visibility(|s, visible, _| s.visibility_changed(visible))
+        .on_power(|s, event, _| s.power_changed(event))
         .on_window({
             let taskbar = taskbar.clone();
             move |window| taskbar.attach(window)
@@ -1134,19 +1159,18 @@ fn run_app() {
         // Permalinks the system opens with the app: every link on macOS, `scheme://` ones from a
         // later launch on Linux and Windows.
         .on_open_url(|s, url, tx| state::navigate_now(s, tx, |s| s.open_system_link(url)))
-        // A later launch on Linux or Windows: the links it handed on open, and Rune brings the
-        // window forward.
-        .on_reopen(|s, _, tx| {
-            state::navigate_now(s, tx, |s| {
-                s.take_handed_links();
-            });
+        // A later launch on Linux or Windows: its window comes forward and the opaque
+        // `matrix:` links it brings open.
+        .on_open_args(|s, launch, tx| state::navigate_now(s, tx, |s| s.launched_again(launch.args())))
+        // The Dock icon clicked (macOS) or the app activated over D-Bus (Linux).
+        .on_reopen(|s, _, _| {
             // The tray settles at the end of this turn. Open in this turn so
             // a lost tray can't quit just before the default reopen restores the window.
-            let requested = cfg!(any(target_os = "linux", target_os = "windows")) && s.reopen_window();
-            // Windows also runs Rune's foreground activation for a later launch.
+            let requested = cfg!(target_os = "linux") && s.reopen_window();
+            // Linux's default would bring the window forward a second time.
             cfg!(target_os = "linux") && requested
         });
-    let app = app.turn_scope(|_| {}, State::settle_tray);
+    let app = window_turns(app);
     // Renders, scripts and traces run on the detached demo state: no engine, no keychain, and
     // nothing they change reaches the user's saved settings.
     if rune::is_headless() {
@@ -1171,25 +1195,13 @@ fn run_app() {
         eprintln!("better-matrix: no home folder to keep data in; running without an engine");
         return app.run();
     };
-    // One process per user: a later launch leaves its permalinks for the running one and goes
+    // One process per user: a later launch hands its arguments to this one and goes
     // (`platform::launch`). Before the engine starts, so two never share the stores.
-    let handoff = dirs.cache().join("links");
-    let launched = platform::launch::links(std::env::args().skip(1));
-    if !launched.is_empty()
-        && let Err(error) = platform::launch::hand_on(&handoff, &launched)
-    {
-        eprintln!("better-matrix: could not hand the link on: {error}");
-    }
     if !rune::single_instance(APP_ID) {
         return;
     }
-    // This is the app's process: what this launch (or one racing it) left is its own to open.
-    let mut links = platform::launch::take(&handoff);
-    for link in launched {
-        if !links.contains(&link) {
-            links.push(link);
-        }
-    }
+    // This is the app's process: the permalinks it was launched with are its own to open.
+    let links = platform::launch::links(std::env::args_os().skip(1));
     let handle = app.handle();
     let config = match CLIENT_URI.parse() {
         Ok(uri) => EngineConfig {
@@ -1207,9 +1219,16 @@ fn run_app() {
             return app.run();
         }
     };
+    // Drops into other apps wait for the engine's saves off the UI thread: their answers are
+    // taken before the rest reach the state.
+    let drops = state::MediaDrops::default();
     let sink = {
-        let handle = handle.clone();
-        move |event| handle.update(move |s: &mut State, tx| s.apply(event, tx))
+        let (handle, drops) = (handle.clone(), drops.clone());
+        move |event| {
+            if let Some(event) = drops.claim(event) {
+                handle.update(move |s: &mut State, tx| s.apply(event, tx));
+            }
+        }
     };
     match Engine::start(config, sink) {
         Ok(engine) => {
@@ -1222,6 +1241,10 @@ fn run_app() {
             let stopped = engine.stopped();
             app.keep_running()
                 .on_quit(|s, _| s.quitting())
+                // During a call, quitting asks first: ⌘Q and the Dock's Quit (macOS), and
+                // closing the window when the app doesn't stay in the tray.
+                .on_quit_request(|s, _| s.quit_requested())
+                .on_close_request(|s, _| s.close_requested())
                 .on_close(|s, tx| {
                     if !rune::quitting() {
                         s.close_window(tx);
@@ -1229,11 +1252,11 @@ fn run_app() {
                 })
                 .init(move || {
                     let shell = Shell::native(handle, prefs, shell_scratch, taskbar)
-                        .with_handoff(handoff)
                         // The GIPHY key lives in the keychain only, never in files.
                         .with_secrets(platform::system_keychain());
                     let mut state = State::new(engine, shell, settings);
                     state.omarchy = omarchy;
+                    state.media_drops = drops;
                     // They wait for the first account's rooms.
                     links.iter().for_each(|link| state.open_permalink(link));
                     state
@@ -1393,6 +1416,20 @@ mod tests {
         rt.update(|_, tx| tx.scroll_to_instant("timeline", 0.0, 20_000.0));
         frames(&mut rt, 60);
         assert_eq!(rt.state.newest_jump.button, state::JumpButton::Newest);
+    }
+
+    #[test]
+    fn a_long_room_opened_after_a_short_one_should_open_at_its_newest_without_the_button() {
+        let mut rt = runtime(demo::stress);
+        rt.settle_all();
+        rt.update(|s, _| s.select_room("!stress-1:example.org"));
+        frames(&mut rt, 30);
+        rt.update(|s, _| s.select_room("!big:example.org"));
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+            assert!(rt.find("jump-newest").is_none(), "no flash of the button");
+        }
+        assert_eq!(rt.scroll_at_bottom("timeline"), Some(true));
     }
 
     #[test]
@@ -1942,6 +1979,48 @@ mod tests {
     }
 
     #[test]
+    fn following_new_messages_while_away_should_stop_before_the_new_line_scrolls_off() {
+        use matrix_core::{EntryKind, Event, Message, TimelineDiff, TimelineEntry};
+        let mut rt = runtime(|s| history_with_new_line(s, 60, 0));
+        rt.update(|s, _| {
+            let account = matrix_core::AccountId::new(demo::ADA);
+            let key = matrix_core::TimelineKey::room(demo::DEMO_THREAD.0);
+            s.accounts.timeline_mut(&account, &key).expect("the room's timeline").see_current_read_marker();
+        });
+        frames(&mut rt, 240);
+        rt.update(|s, _| s.focus_changed(false));
+        rt.update(incoming_boundary);
+        frames(&mut rt, 60);
+        let message = |i: usize| TimelineEntry {
+            id: format!("later-{i}"),
+            kind: EntryKind::Message(Box::new(Message {
+                event_id: format!("$later-{i}"),
+                sender_id: "@grace:example.org".into(),
+                sender_name: "Grace".into(),
+                content: matrix_core::MessageContent::Text { body: "And another".into(), html: None },
+                ..Default::default()
+            })),
+        };
+        for i in 0..40 {
+            rt.update(|s, tx| {
+                let diffs = vec![TimelineDiff::PushBack(message(i))];
+                let (account, key) =
+                    (matrix_core::AccountId::new(demo::ADA), matrix_core::TimelineKey::room(demo::DEMO_THREAD.0));
+                s.apply(Event::TimelineChanged { account, key, diffs }, tx);
+            });
+            frames(&mut rt, 4);
+        }
+        frames(&mut rt, 60);
+        let viewport = rt.presented("timeline").expect("the timeline").0;
+        let marker = rt.presented("incoming-marker").expect("the new line on screen").0;
+        // Below the jump to newest button, near the top: Rune holds it a row lower than
+        // `scroll_key_to` lands it.
+        let top = marker[1] - viewport[1];
+        assert!(top >= state::UNREAD_TOP - 1.0 && top < viewport[3] / 4.0, "the new line is {top} below the top");
+        assert_eq!(rt.scroll_at_bottom("timeline"), Some(false), "the newest messages wait below");
+    }
+
+    #[test]
     fn loaded_members_should_correct_a_stale_zero_in_the_room_header() {
         let rt = runtime(|s| {
             demo::seed(s);
@@ -2449,8 +2528,23 @@ mod tests {
     }
 
     #[test]
+    fn a_tile_in_its_feeds_shape_should_offer_no_fit_button() {
+        let rt = runtime(|s| demo::call(s, true));
+        assert!(rt.find("call-tile-alan").is_some() && rt.find("call-tile-alan-fit").is_none());
+    }
+
+    /// The demo call with Alan's camera taller than any tile may be, so his tile crops it.
+    fn oddly_shaped_camera(s: &mut State) {
+        demo::call(s, true);
+        if let Some(call) = s.call.as_mut() {
+            call.videos[&matrix_core::VideoId(3)].set(16, 64, vec![0; 16 * 64 * 4]);
+            call.measure_videos();
+        }
+    }
+
+    #[test]
     fn showing_the_full_video_should_not_pin_the_tile() {
-        let mut rt = runtime(|s| demo::call(s, true));
+        let mut rt = runtime(oddly_shaped_camera);
         press(&mut rt, "call-tile-alan-fit");
         let call = rt.state.call.as_ref().unwrap();
         assert!(
@@ -2735,6 +2829,16 @@ mod tests {
         });
         press(&mut rt, "close-to-tray");
         assert!(!rt.state.settings.close_to_tray);
+    }
+
+    #[test]
+    fn the_general_switch_should_have_the_system_open_the_app_at_login() {
+        let mut rt = runtime(|s| {
+            demo::seed(s);
+            s.open_settings();
+        });
+        press(&mut rt, "open-at-login");
+        assert_eq!(rt.state.open_at_login.shown(), Some(true));
     }
 
     #[test]
@@ -3049,5 +3153,115 @@ mod tests {
         assert!(rt.find("format-bold").is_none());
         press(&mut rt, "formatting");
         assert!(rt.find("format-bold").is_some());
+    }
+
+    /// The app as it runs, headless, with `scene` set up: each window's turns swap its own state
+    /// in, and room windows open beside the main one.
+    fn windowed(scene: fn(&mut State)) -> Runtime<State> {
+        let mut rt =
+            window_turns(App::new(spec())).headless_runtime((1200.0, 760.0), Env { system_dark: true, scale: 1.0 });
+        scene(&mut rt.state);
+        rt.frame(0.0);
+        rt.frame(1.0 / 60.0);
+        rt
+    }
+
+    const LAB: &str = "!lab:example.org";
+
+    /// Draws the room window and reads it with `f`.
+    fn in_room_window<R>(rt: &mut Runtime<State>, f: impl FnOnce(&mut Runtime<State>) -> R) -> R {
+        rt.with_window("room-window-0", |window| {
+            window.frame(1.0 / 60.0);
+            f(window)
+        })
+        .unwrap_or_else(|| panic!("no room window"))
+    }
+
+    #[test]
+    fn the_room_menus_open_in_new_window_should_open_the_room_in_a_window_of_its_own() {
+        let mut rt = windowed(|s| {
+            demo::seed(s);
+            s.toggle_room_menu(LAB);
+        });
+        press(&mut rt, "room-menu-open-window");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.shared_window_keys(), ["room-window-0"]);
+        let shown = in_room_window(&mut rt, |window| {
+            (
+                window.find("room-name").is_some(),
+                window.find("composer").is_some(),
+                window.find("account-button").is_some(),
+            )
+        });
+        assert_eq!(shown, (true, true, false));
+    }
+
+    #[test]
+    fn the_room_headers_open_in_new_window_should_move_the_room_there() {
+        let mut rt = windowed(|s| {
+            demo::seed(s);
+            s.select_room(LAB);
+        });
+        press(&mut rt, "room-open-window");
+        rt.frame(1.0 / 60.0);
+        assert_eq!((rt.find("room-header").is_some(), rt.state.active_room_id()), (false, None));
+        // Its header there offers no window of its own again.
+        let shown = in_room_window(&mut rt, |window| {
+            (window.find("room-header").is_some(), window.find("room-open-window").is_some())
+        });
+        assert_eq!(shown, (true, false));
+    }
+
+    #[test]
+    fn a_room_window_should_close_once_its_room_is_left() {
+        let mut rt = windowed(|s| {
+            demo::seed(s);
+            s.open_room_window(LAB);
+        });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.shared_window_keys(), ["room-window-0"]);
+        rt.update(|s, tx| {
+            let account = matrix_core::AccountId::new(demo::ADA);
+            let rooms = s.active_account().map(|a| a.rooms.iter().filter(|r| r.room_id != LAB).cloned().collect());
+            let list =
+                matrix_core::RoomList { rooms: rooms.unwrap_or_default(), spaces: Vec::new(), invitations: Vec::new() };
+            s.apply(matrix_core::Event::RoomsUpdated { account, list }, tx);
+        });
+        rt.frame(1.0 / 60.0);
+        in_room_window(&mut rt, |_| {});
+        rt.frame(1.0 / 60.0);
+        assert!(rt.shared_window_keys().is_empty());
+    }
+
+    #[test]
+    fn closing_a_room_window_should_leave_its_draft_for_the_main_window() {
+        let mut rt = windowed(|s| {
+            demo::seed(s);
+            s.select_room(LAB);
+            s.composer.edit.insert("half written");
+            s.open_room_window(LAB);
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(rt.request_close_window("room-window-0"));
+        rt.frame(1.0 / 60.0);
+        rt.update(|s, _| s.select_room(LAB));
+        rt.frame(1.0 / 60.0);
+        assert_eq!((rt.shared_window_keys().len(), rt.state.composer.edit.text.as_str()), (0, "half written"));
+    }
+
+    #[test]
+    fn a_call_should_pop_out_with_its_room_and_keep_its_videos_watched() {
+        let mut rt = windowed(|s| {
+            demo::call(s, true);
+            let room = s.call.as_ref().map(|call| call.info.room_id.clone()).unwrap_or_default();
+            s.open_room_window(&room);
+        });
+        rt.frame(1.0 / 60.0);
+        let stage = in_room_window(&mut rt, |window| window.find("call-stage").is_some());
+        // Neither window's turn takes the other's videos away.
+        let watched = rt.state.call.as_ref().map(|call| call.watched.len()).unwrap_or_default();
+        rt.frame(1.0 / 60.0);
+        let after = rt.state.call.as_ref().map(|call| call.watched.len()).unwrap_or_default();
+        assert_eq!((stage, watched > 0, after), (true, true, watched));
     }
 }

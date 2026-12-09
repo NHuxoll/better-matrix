@@ -478,3 +478,47 @@ fn a_half_clear_light_selection_on_a_dark_sidebar_should_get_dark_text() {
     let colors = editor.colors(EditMode::Dark).unwrap_or_else(|| default_colors(true));
     assert!(colors[Role::SidebarSelectedText].to_oklab()[0] < 0.3);
 }
+
+fn hue(color: Color) -> f32 {
+    let [_, a, b, _] = color.to_oklab();
+    b.atan2(a)
+}
+
+fn chroma(color: Color) -> f32 {
+    let [_, a, b, _] = color.to_oklab();
+    a.hypot(b)
+}
+
+#[test]
+fn another_accent_should_turn_the_colours_made_from_it_to_its_hue() {
+    let accent = oklch(0.65, 0.2, 145.0);
+    let colors = default_colors(true).with_accent(accent);
+    for role in [Role::SidebarSelected, Role::SidebarSelectedText, Role::SidebarUnread, Role::OwnBubble] {
+        assert!((hue(colors[role]) - hue(accent)).abs() < 0.05, "{role:?}");
+        let (was, now) = (default_colors(true)[role].to_oklab(), colors[role].to_oklab());
+        assert!((was[0] - now[0]).abs() < 0.02, "{role:?} keeps its lightness");
+    }
+}
+
+#[test]
+fn a_grey_accent_should_make_the_colours_from_it_grey() {
+    let colors = default_colors(false).with_accent(oklch(0.5, 0.0, 0.0));
+    assert!(chroma(colors[Role::SidebarSelected]) < 0.005);
+    assert!(chroma(colors[Role::OwnBubble]) < 0.005);
+}
+
+#[test]
+fn a_light_accent_should_get_dark_text_on_it() {
+    let colors = default_colors(false).with_accent(oklch(0.85, 0.15, 90.0));
+    assert!(colors[Role::OnAccent].to_oklab()[0] < 0.3);
+}
+
+#[test]
+fn more_contrast_should_draw_muted_text_and_dividers_closer_to_the_text() {
+    let (base, strong) = (default_colors(false), default_colors(false).with_more_contrast());
+    let gap = |c: &Colors, role: Role| (c[role].to_oklab()[0] - c[Role::Text].to_oklab()[0]).abs();
+    for role in [Role::TextMuted, Role::Divider, Role::BubbleMeta] {
+        assert!(gap(&strong, role) < gap(&base, role), "{role:?}");
+    }
+    assert_eq!(strong[Role::Accent], base[Role::Accent]);
+}

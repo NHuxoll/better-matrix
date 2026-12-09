@@ -218,7 +218,7 @@ pub fn qr_login_action(flow: &QrLogin, side: QrSide, p: &Palette) -> Option<El> 
         QrLoginStep::Approve { .. } if side == QrSide::Linking => Some(
             button(t!("reset.open_again"), ButtonKind::Secondary, true, p)
                 .key("qr-login-reopen")
-                .on_press_tx(State::reopen_link_approval),
+                .on_press(State::reopen_link_approval),
         ),
         _ => None,
     }

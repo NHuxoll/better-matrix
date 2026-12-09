@@ -132,6 +132,13 @@ describe('scenes', () => {
     });
   });
 
+  it('should know both upright videos in the one-to-one scene', () => {
+    expect(bootDemo('call-one-to-one', noMedia).getState().call.aspects).toEqual({
+      1: 720 / 1280,
+      4: 720 / 1280,
+    });
+  });
+
   it('should show the chat under the call in the call chat scene', () => {
     const state = bootDemo('call-chat', noMedia).getState();
     expect([state.call.view.chat, state.call.current?.room_id]).toEqual([true, GENERAL]);

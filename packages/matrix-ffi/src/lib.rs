@@ -128,6 +128,7 @@ impl Bridge {
         };
         let sink = events::Forwarder::start(PathBuf::from(config.cache_dir), listener)
             .map_err(|e| invalid("event thread", &e))?;
+        let sizes = sink.bridge_events();
         let engine = Engine::start(
             EngineConfig {
                 data_dir: PathBuf::from(config.data_dir),
@@ -143,6 +144,7 @@ impl Bridge {
         )
         .map_err(|e| invalid("engine", &e))?;
         video::set_engine(Some(engine.clone()));
+        video::set_sizes(Some(sizes));
         Ok(Arc::new(Self { engine }))
     }
 
@@ -158,6 +160,7 @@ impl Drop for Bridge {
     fn drop(&mut self) {
         // Video views stop asking this engine; it stops once its last handle goes.
         video::set_engine(None);
+        video::set_sizes(None);
     }
 }
 

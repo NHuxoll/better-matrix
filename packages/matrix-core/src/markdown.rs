@@ -505,11 +505,12 @@ fn addresses<'a>(text: &'a str, closes: &'a [(Range<usize>, usize)]) -> impl Ite
     })
 }
 
-/// `text` with its raw HTML escaped, so it shows as typed, and when `shown`, its images as links
+/// `text` with its raw HTML escaped, so it shows as typed, a lone `-` under a line kept from
+/// making the line a heading ([`lone_dash_underline`]), and when `shown`, its images as links
 /// and the `.` after a number starting a paragraph's line escaped: Markdown reads those as words
 /// (only `1.` opens a list in a paragraph), which the timeline's renderer would number.
 fn markup_as_typed(text: &str, shown: bool) -> std::borrow::Cow<'_, str> {
-    if !text.contains('<') && !shown {
+    if !text.contains('<') && !text.contains('-') && !shown {
         return std::borrow::Cow::Borrowed(text);
     }
     let mut text = std::borrow::Cow::Borrowed(text);
@@ -613,6 +614,11 @@ fn markup_edits(text: &str, shown: bool, all: bool) -> Vec<(Range<usize>, String
                 }
             }
             Event::InlineHtml(_) => edits.push(escape(range.start)),
+            // A lone `-` under a line is a list item being typed, not an underline: the line
+            // above isn't made a heading while the item has no words yet.
+            Event::Start(Tag::Heading { .. }) => {
+                edits.extend(lone_dash_underline(&text[range.clone()]).map(|at| escape(range.start + at)))
+            }
             Event::Start(Tag::Link { .. }) => links += 1,
             Event::End(TagEnd::Link) => links = links.saturating_sub(1),
             // An image shows as the link it's sent as: pictures aren't fetched from anywhere. In
@@ -646,6 +652,18 @@ fn markup_edits(text: &str, shown: bool, all: bool) -> Vec<(Range<usize>, String
     }
     edits.sort_by_key(|(range, _)| range.start);
     edits
+}
+
+/// Where a setext heading's underline is a single `-` (after any indent or quote markers), in
+/// the heading's source.
+fn lone_dash_underline(heading: &str) -> Option<usize> {
+    let heading = heading.trim_end_matches(['\n', '\r']);
+    let start = heading.rfind('\n')? + 1;
+    let underline = &heading[start..];
+    let dash = underline.find('-')?;
+    let lone =
+        underline[..dash].trim_start_matches([' ', '\t', '>']).is_empty() && underline[dash + 1..].trim().is_empty();
+    lone.then_some(start + dash)
 }
 
 /// Whether `line` starts with what reads as an HTML tag, a comment or a declaration (`<li>`,
@@ -1371,6 +1389,19 @@ mod tests {
     fn strong_words_should_be_styled_with_their_stars_as_markers() {
         assert_eq!(styled("a **big** deal", Style::Strong), ["**big**"]);
         assert_eq!(styled("a **big** deal", Style::Marker), ["**", "**"]);
+    }
+
+    #[test]
+    fn a_list_item_started_under_a_line_should_not_make_the_line_a_heading() {
+        for typed in ["Test message\n-", "Test message\n- ", "> Test message\n> -"] {
+            assert!(!styles(typed).iter().any(|styled| matches!(styled.style, Style::Heading(_))), "{typed:?}");
+            assert!(!to_html(typed).is_some_and(|html| html.contains("<h2>")), "{typed:?}");
+        }
+    }
+
+    #[test]
+    fn a_line_underlined_with_dashes_should_still_be_a_heading() {
+        assert_eq!(to_html("Notes\n---").as_deref(), Some("<h2>Notes</h2>"));
     }
 
     #[test]

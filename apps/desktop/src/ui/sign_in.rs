@@ -116,7 +116,7 @@ fn server_step(s: &State, adding: bool, p: &Palette) -> El {
                     .child(
                         link(t!("session_ended.sign_in"), p.accent)
                             .key(format!("resume-{id}"))
-                            .on_press_tx(crate::state::navigate(move |s| s.sign_in_as(&resume))),
+                            .on_press(crate::state::navigate(move |s| s.sign_in_as(&resume))),
                     )
                     .child(
                         link(t!("common.remove"), p.text_muted)
@@ -175,7 +175,7 @@ fn browser_step(s: &State, server: &Homeserver, waiting: bool, opened: bool, cre
             button(t!("sign_in.reopen"), ButtonKind::Secondary, true, p)
                 .key("reopen-browser")
                 .w_full()
-                .on_press_tx(State::reopen_browser),
+                .on_press(State::reopen_browser),
         );
     }
     if server.methods.password {
@@ -328,7 +328,7 @@ fn register_step(s: &State, server: &Homeserver, running: bool, asked: Option<&A
                     row().gap(8.0).center_y().child(icon(&icons::EXTERNAL, 16.0).color(p.accent)).child(
                         link(&policy.name, p.accent)
                             .key(format!("policy-{index}"))
-                            .on_press_tx(move |s: &mut State, tx| s.open_link(&url, tx)),
+                            .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_link(&url, tx)),
                     ),
                 )
             });
@@ -355,7 +355,7 @@ fn register_step(s: &State, server: &Homeserver, running: bool, asked: Option<&A
                 button(t!("register.reopen"), ButtonKind::Secondary, true, p)
                     .key("registration-reopen")
                     .w_full()
-                    .on_press_tx(State::reopen_registration_page),
+                    .on_press(State::reopen_registration_page),
             ),
     };
     step.child(alternative(t!("register.sign_in_instead"), "sign-in-instead", State::sign_in_instead, p))

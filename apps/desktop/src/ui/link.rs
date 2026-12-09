@@ -99,7 +99,7 @@ fn accounts(s: &State, link: &LinkDialog, p: &Palette) -> El {
                 .cursor(rune::Cursor::Pointer)
                 .child(account_avatar(&account.summary, &s.media, 20.0))
                 .child(text(id.to_string()).font(font::META).color(p.text))
-                .on_press_tx(crate::state::navigate(move |s| s.choose_link_account(&id))),
+                .on_press(crate::state::navigate(move |s| s.choose_link_account(&id))),
         );
     }
     col().w_full().gap(6.0).child(text(t!("link.as")).font(font::SECTION).color(p.text_muted)).child(chips)

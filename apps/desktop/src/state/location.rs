@@ -207,6 +207,7 @@ impl State {
         let destination = self.nav.account.clone().zip(self.composer_key(target));
         self.location = LocationForm { target: Some(target), destination, search, ..LocationForm::default() };
         self.modal = Some(Modal::Location);
+        self.dialog_here();
         self.locate_position(false);
     }
 

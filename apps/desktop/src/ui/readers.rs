@@ -187,7 +187,7 @@ pub fn panels(
         .w(280.0)
         .child(row().w_full().px(12.0).py(8.0).child(title.key("readers-title").shrink()))
         .child(col().w_full().max_h(320.0).scroll(ScrollSpec { stick_bottom: false }).child(rows));
-    let mut panels = vec![col().child(panel).anchored(anchor, Side::Top, align, 6.0)];
+    let mut panels = vec![super::components::popover(panel, anchor, Side::Top, align, 6.0)];
     if let Some(menu) = member.filter(|menu| people.user_ids().any(|id| id == menu.user_id)) {
         let person = account.reader(&key.room_id, &menu.user_id);
         panels.extend(super::members::menu(

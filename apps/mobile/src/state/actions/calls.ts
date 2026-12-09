@@ -22,8 +22,10 @@ import {
   toggledFit,
   toggledSelf,
   withLayout,
+  withSelfCorner,
   withStrip,
 } from '../callView';
+import type { Corner } from '../phoneCallPlan';
 import { addNotice } from '../reducer';
 import type { CommandFailed } from '../requests';
 import type { Store } from '../store';
@@ -270,9 +272,15 @@ export function toggleCallSelf(store: Store): void {
   updateView(store, toggledSelf);
 }
 
-/** Switches a camera between Full video and Fill tile. */
-export function toggleCallFit(store: Store, tile: CallTile): void {
-  updateView(store, (view, info) => toggledFit(info, view, tile));
+/** Switches a camera between Full video and Fill tile (`phone`: on a phone's full stage). */
+export function toggleCallFit(store: Store, tile: CallTile, phone = false): void {
+  const aspects = store.getState().call.aspects;
+  updateView(store, (view, info) => toggledFit(info, view, tile, aspects, phone));
+}
+
+/** Moves the self-view to the corner it was dropped nearest to. */
+export function moveSelfView(store: Store, corner: Corner): void {
+  updateView(store, (view) => withSelfCorner(view, corner));
 }
 
 /** The next (`forward`) or previous page of the plan on screen. */

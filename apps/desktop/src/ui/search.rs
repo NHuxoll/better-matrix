@@ -81,7 +81,7 @@ pub fn search_results(s: &State, account: &AccountData, p: &Palette, available: 
                 .child(
                     text(tf!("search.open_link", target = target)).font(font::BODY).color(p.text).grow(1.0).truncate(),
                 )
-                .on_press_tx(crate::state::navigate(move |s| s.open_typed_link(&typed))),
+                .on_press(crate::state::navigate(move |s| s.open_typed_link(&typed))),
         );
     }
     let room_row = |room: &RoomSummary| {
@@ -111,7 +111,7 @@ pub fn search_results(s: &State, account: &AccountData, p: &Palette, available: 
             .cursor(rune::Cursor::Pointer)
             .child(mark)
             .child(highlighted(&display_name(room, &s.settings), query, p).grow(1.0))
-            .on_press_tx(crate::state::navigate(move |s| s.open_found_room(&id)))
+            .on_press(crate::state::navigate(move |s| s.open_found_room(&id)))
     };
     // Typing its name offers the note to self until there is one, which is then found as a room.
     let offer_notes = !query.is_empty()
@@ -177,7 +177,7 @@ pub fn search_results(s: &State, account: &AccountData, p: &Palette, available: 
                     query,
                     &space.name,
                 )
-                .on_press_tx(crate::state::navigate(move |s| s.open_found_space(&id))),
+                .on_press(crate::state::navigate(move |s| s.open_found_space(&id))),
             );
         }
     }
@@ -233,7 +233,7 @@ pub fn search_results(s: &State, account: &AccountData, p: &Palette, available: 
                             )
                             .child(text(details).font(font::META).color(p.text_muted)),
                     )
-                    .on_press_tx(crate::state::navigate(move |s| s.open_directory_result(&room))),
+                    .on_press(crate::state::navigate(move |s| s.open_directory_result(&room))),
             );
         }
         if source.status != SearchStatus::Ready {
@@ -318,7 +318,7 @@ pub fn search_results(s: &State, account: &AccountData, p: &Palette, available: 
                     .cursor(rune::Cursor::Pointer)
                     .child(text(meta).font(font::META).color(p.text_muted).truncate())
                     .child(highlights(&hit.body, &hit.highlights, p))
-                    .on_press_tx(crate::state::navigate(move |s| s.open_found_message(&hit))),
+                    .on_press(crate::state::navigate(move |s| s.open_found_message(&hit))),
             );
         }
         if searching || failed {

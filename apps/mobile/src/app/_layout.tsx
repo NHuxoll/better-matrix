@@ -25,6 +25,7 @@ import { boot } from '../engine/boot';
 import { runningStore } from '../engine/notifications';
 import { t } from '../i18n';
 import { StoreProvider, useStore } from '../state/react';
+import { callStageTitle } from '../state/selectors';
 import type { Store } from '../state/store';
 import { VerificationPrompt } from '../ui/accounts/VerificationPrompt';
 import { Rings } from '../ui/call/Rings';
@@ -55,6 +56,7 @@ function Routes({ scene }: { scene: SceneName | null }) {
   const started = useStore((s) => s.started);
   const restoring = useStore((s) => s.restoring.length > 0);
   const signedIn = useStore((s) => s.accounts.length > 0);
+  const callTitle = useStore(callStageTitle);
   // Launch is over once the engine said what it restores and the first account (if any) is back.
   const ready = started && (signedIn || !restoring);
   useEffect(() => {
@@ -148,9 +150,18 @@ function Routes({ scene }: { scene: SceneName | null }) {
             name="preview"
             options={{ presentation: 'fullScreenModal', headerShown: false, animation: 'fade' }}
           />
+          {/* The call stage's header is here, shown and titled from the first frame. Shown later
+              by the screen, iOS (which puts a modal's header in a stack of its own) remounts the
+              screen and draws the header before the title arrives, so it read "call". */}
           <Stack.Screen
             name="call"
-            options={{ presentation: 'fullScreenModal', headerShown: false }}
+            options={{
+              presentation: 'fullScreenModal',
+              headerShown: true,
+              title: callTitle,
+              headerTintColor: palette.text,
+              headerShadowVisible: false,
+            }}
           />
         </Stack.Protected>
         <Stack.Screen

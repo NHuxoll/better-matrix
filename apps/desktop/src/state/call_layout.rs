@@ -183,61 +183,128 @@ impl CallPlan {
     }
 }
 
-/// The best equal-cell grid, without allocating candidate rectangles.
-fn grid_shape(count: usize, bounds: [f32; 4], aspect: f32) -> (usize, [f32; 2]) {
-    let [_, _, w, h] = bounds;
-    let mut best = (1, [0.0, 0.0]);
-    for columns in 1..=count {
-        let rows = count.div_ceil(columns);
-        let width = ((w - GAP * (columns - 1) as f32) / columns as f32).max(0.0);
-        let height = ((h - GAP * (rows - 1) as f32) / rows as f32).max(0.0);
-        let width = width.min(height * aspect);
-        let height = width / aspect;
-        if width * height > best.1[0] * best.1[1] {
-            best = (columns, [width, height]);
-        }
-    }
-    best
+/// The narrowest and widest a tile gets in the grid and the strip: a feed shaped more oddly
+/// still shows whole, fitted inside, rather than one feed squeezing everyone else.
+pub const TILE_SHAPES: std::ops::RangeInclusive<f32> = 9.0 / 21.0..=21.0 / 9.0;
+/// The shape of a voice call's faces.
+const FACE_SHAPE: f32 = 1.2;
+
+/// The shape a tile takes in the grid and the strip: its feed's, within [`TILE_SHAPES`]. A tile
+/// without video arrives with the default 16:9.
+fn tile_shape(aspect: f32) -> f32 {
+    if aspect.is_finite() && aspect > 0.0 { aspect.clamp(*TILE_SHAPES.start(), *TILE_SHAPES.end()) } else { ASPECT }
 }
 
-/// A bounded grid with equally sized cells and a centred incomplete last row.
-fn cells(count: usize, bounds: [f32; 4], aspect: f32) -> Vec<[f32; 4]> {
-    if count == 0 {
+/// How tiles of `shapes` at `height` wrap into rows no wider than `width`, kept in order: each
+/// row's tile count. A tile wider than `width` takes a row alone.
+fn wrap(shapes: &[f32], height: f32, width: f32) -> Vec<usize> {
+    let mut rows: Vec<usize> = Vec::new();
+    let mut used = 0.0;
+    for shape in shapes {
+        let tile = shape * height;
+        match rows.last_mut() {
+            Some(count) if used + GAP + tile <= width => {
+                *count += 1;
+                used += GAP + tile;
+            }
+            _ => {
+                rows.push(1);
+                used = tile;
+            }
+        }
+    }
+    rows
+}
+
+/// Halves `[low, high]` towards the boundary where `fits` turns false; `fits(low)` holds.
+fn bisect(mut low: f32, mut high: f32, fits: impl Fn(f32) -> bool) -> (f32, f32) {
+    for _ in 0..32 {
+        let middle = (low + high) / 2.0;
+        if fits(middle) { low = middle } else { high = middle }
+    }
+    (low, high)
+}
+
+/// A justified grid: rows of tiles at one shared height, each tile its own shape, kept in order.
+/// The height is the tallest at which the rows fit `bounds`; the rows are then evened out and
+/// each centred, with any incomplete row at the bottom.
+fn justified(shapes: &[f32], bounds: [f32; 4]) -> Vec<[f32; 4]> {
+    if shapes.is_empty() {
         return Vec::new();
     }
     let [x, y, w, h] = bounds;
-    let (columns, [width, height]) = grid_shape(count, bounds, aspect);
-    let rows = count.div_ceil(columns);
-    let top = y + (h - rows as f32 * height - (rows - 1) as f32 * GAP) / 2.0;
-    (0..count)
-        .map(|i| {
-            let row = i / columns;
-            let n = columns.min(count - row * columns);
-            let left = x + (w - n as f32 * width - (n - 1) as f32 * GAP) / 2.0;
-            [left + (i % columns) as f32 * (width + GAP), top + row as f32 * (height + GAP), width, height]
-        })
-        .collect()
+    let widest = shapes.iter().copied().fold(0.0, f32::max);
+    let (height, _) = bisect(0.0, h.max(0.0), |height| {
+        let rows = wrap(shapes, height, w).len() as f32;
+        widest * height <= w && rows * height + GAP * (rows - 1.0) <= h
+    });
+    // The narrowest rows that still need no more of them, so the last isn't left near empty.
+    let rows = wrap(shapes, height, w).len();
+    let (_, width) = bisect(0.0, w.max(0.0), |width| wrap(shapes, height, width).len() > rows);
+    let counts = wrap(shapes, height, width.min(w));
+    // The exact height those rows allow, rather than the search's approximation.
+    let lines = counts.len() as f32;
+    let mut first = 0;
+    let mut height = ((h - GAP * (lines - 1.0)) / lines).max(0.0);
+    for &count in &counts {
+        let total: f32 = shapes[first..first + count].iter().sum();
+        height = height.min(((w - GAP * (count - 1) as f32) / total).max(0.0));
+        first += count;
+    }
+    let mut top = y + (h - lines * height - GAP * (lines - 1.0)) / 2.0;
+    let mut rects = Vec::with_capacity(shapes.len());
+    let mut first = 0;
+    for count in counts {
+        let row = &shapes[first..first + count];
+        let length = row.iter().sum::<f32>() * height + GAP * (count - 1) as f32;
+        let mut left = x + (w - length) / 2.0;
+        for shape in row {
+            rects.push([left, top, shape * height, height]);
+            left += shape * height + GAP;
+        }
+        top += height + GAP;
+        first += count;
+    }
+    rects
 }
 
+/// Every tile in a justified grid, on the stage or in the participant strip; a voice call's
+/// faces all share one shape. Each page holds as many tiles as stay at least as large as the
+/// minimum cell fitted to their shape (one at the very least, never more than [`MAX_TILES`]),
+/// so pages differ in size when shapes do; shows page `page`, or the last.
 fn gallery(tiles: &[&TileGeometry], bounds: [f32; 4], page: usize, voice: bool) -> CallPlan {
     if tiles.is_empty() {
         return CallPlan::default();
     }
-    let aspect = if voice { 1.2 } else { ASPECT };
-    let minimum = if voice { [104.0, 80.0] } else { [MIN_WIDTH, MIN_HEIGHT] };
-    let capacity = (1..=tiles.len().min(MAX_TILES))
-        .rev()
-        .find(|count| {
-            let (_, [w, h]) = grid_shape(*count, bounds, aspect);
-            w >= minimum[0] && h >= minimum[1]
+    let (shapes, minimum): (Vec<f32>, _) = if voice {
+        (tiles.iter().map(|_| FACE_SHAPE).collect(), [104.0, 80.0])
+    } else {
+        (tiles.iter().map(|tile| tile_shape(tile.aspect)).collect(), [MIN_WIDTH, MIN_HEIGHT])
+    };
+    let legible = |shapes: &[f32]| {
+        justified(shapes, bounds).iter().zip(shapes).all(|(rect, shape)| {
+            let [_, _, width, height] = fitted([0.0, 0.0, minimum[0], minimum[1]], *shape);
+            rect[2] >= width && rect[3] >= height
         })
-        .unwrap_or(1);
-    let pages = tiles.len().div_ceil(capacity);
+    };
+    let mut starts = vec![0];
+    let mut start = 0;
+    while start < tiles.len() {
+        // Fewer tiles never shrink the others, so the most that stay legible bisect.
+        let (mut low, mut high) = (1, (tiles.len() - start).min(MAX_TILES));
+        while low < high {
+            let middle = (low + high).div_ceil(2);
+            if legible(&shapes[start..start + middle]) { low = middle } else { high = middle - 1 }
+        }
+        start += low;
+        starts.push(start);
+    }
+    let pages = starts.len() - 1;
     let page = page.min(pages - 1);
-    let shown = &tiles[page * capacity..tiles.len().min((page + 1) * capacity)];
-    let rects = cells(shown.len(), bounds, aspect);
+    let shown = starts[page]..starts[page + 1];
+    let rects = justified(&shapes[shown.clone()], bounds);
     CallPlan {
-        tiles: shown
+        tiles: tiles[shown]
             .iter()
             .zip(rects)
             .map(|(tile, rect)| PlacedTile { key: tile.key.clone(), rect, inset: false })
@@ -327,6 +394,8 @@ pub fn plan(
         let edge = (h - height - GAP).max(0.0);
         ([0.0, 0.0, w, edge], [0.0, h - height, w, height], [0.0, edge, w, GAP])
     };
+    // The strip is a gallery of its own: below the main view, mostly one row at its height;
+    // beside it, portrait feeds pair up rather than each taking the strip's whole width.
     let mut result = gallery(&others, strip_bounds, page, false);
     result.tiles.insert(0, PlacedTile { key: main.key.clone(), rect: fitted(main_bounds, main.aspect), inset: false });
     result.divider = Some(divider);
