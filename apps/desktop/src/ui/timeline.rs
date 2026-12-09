@@ -658,12 +658,10 @@ pub fn timeline(
                     (!item.pending && !item.event_id.starts_with("local:")).then(|| item.event_id.clone())
                 });
                 // Where the jump to newest button goes first: a "New" divider below what shows, or,
-                // once the divider was reached and faded, the first new message it stood above.
+                // once the divider was reached, the first new message it stood above.
                 let divider = || {
                     markers.iter().filter(|&&at| at >= rows.end).find_map(|&at| match shown.get(at) {
-                        Some((key, Row::ReadMarker(id))) if timeline.read_marker_opacity(id) >= 1.0 => {
-                            Some(key.clone())
-                        }
+                        Some((key, Row::ReadMarker(id))) if !timeline.read_marker_leaving(id) => Some(key.clone()),
                         _ => None,
                     })
                 };

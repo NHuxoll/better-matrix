@@ -31,7 +31,7 @@ pub use taskbar::Taskbar;
 use crate::i18n::Language;
 use crate::state::{
     Appearance, Colors, CustomNameFormat, CustomTheme, Emoticons, MessageLayout, NameFormat, PlaybackSpeed,
-    RecentStickers, SavedTheme, Settings, State, ThemeId, Visits, Zoom,
+    RecentStatusMessages, RecentStickers, SavedTheme, Settings, State, ThemeId, Visits, Zoom,
 };
 
 /// The OS services the app uses, or inert stand-ins when headless.
@@ -61,6 +61,7 @@ pub struct Shell {
     /// Counts saves of the rooms opened, which go apart from the settings.
     visit_saves: Arc<std::sync::atomic::AtomicU64>,
     sticker_saves: Arc<std::sync::atomic::AtomicU64>,
+    status_message_saves: Arc<std::sync::atomic::AtomicU64>,
     /// The system keychain alone (no files standing in for it): the user's GIPHY key lives
     /// there. None headless.
     secrets: Option<Arc<dyn matrix_core::SecretStore>>,
@@ -155,6 +156,7 @@ impl Shell {
             settings_save: None,
             visit_saves: Arc::default(),
             sticker_saves: Arc::default(),
+            status_message_saves: Arc::default(),
             secrets: None,
             key_saves: Arc::default(),
             scratch,
@@ -180,6 +182,7 @@ impl Shell {
             settings_save: None,
             visit_saves: Arc::default(),
             sticker_saves: Arc::default(),
+            status_message_saves: Arc::default(),
             secrets: None,
             key_saves: Arc::default(),
             scratch: std::env::temp_dir(),
@@ -210,6 +213,7 @@ impl Shell {
                 settings_save: None,
                 visit_saves: Arc::default(),
                 sticker_saves: Arc::default(),
+                status_message_saves: Arc::default(),
                 secrets: None,
                 key_saves: Arc::default(),
                 scratch: std::env::temp_dir(),
@@ -462,6 +466,19 @@ impl Shell {
         let _ = save(&self.prefs, &self.sticker_saves, "stickers", move |prefs| prefs.set(RECENT_STICKERS, &recent));
     }
 
+    /// The status messages set lately on this device, as last saved: read from the prefs already
+    /// loaded.
+    pub fn recent_status_messages(&self) -> RecentStatusMessages {
+        self.prefs.lock().ok().and_then(|prefs| prefs.get(RECENT_STATUS_MESSAGES)).unwrap_or_default()
+    }
+
+    /// Saves the status messages set lately, off the UI thread, apart from the settings.
+    pub fn save_recent_status_messages(&self, recent: RecentStatusMessages) {
+        let _ = save(&self.prefs, &self.status_message_saves, "status messages", move |prefs| {
+            prefs.set(RECENT_STATUS_MESSAGES, &recent)
+        });
+    }
+
     /// A player for `media`'s file on the picked speaker; the view runs again once it is
     /// decoded, and if it can't play, the app hears it through [`State::audio_failed`]. Headless, Rune's player and its fake speaker.
     pub fn player(
@@ -656,6 +673,7 @@ const VISITS: &str = "visits";
 /// The user's GIPHY key in the keychain.
 const GIPHY_SECRET: &str = "giphy-api-key";
 const RECENT_STICKERS: &str = "recent_stickers";
+const RECENT_STATUS_MESSAGES: &str = "recent_status_messages";
 
 /// Runs `write` on the prefs on a worker of its own, unless a newer save counted by `saves`
 /// comes first: that one writes instead, so quick changes can't land out of order.

@@ -396,3 +396,76 @@ fn an_unvocalized_arabic_word_should_find_its_vocalized_form() {
 fn an_unpointed_hebrew_word_should_find_its_pointed_form() {
     assert!(word_match("סְלִיחָה", "סליחה").is_some());
 }
+
+#[test]
+fn a_hashtag_searched_should_find_only_messages_with_that_whole_hashtag() {
+    let messages = [
+        message("$ops", "deploy at noon #ops"),
+        message("$team", "see #ops-team for that"),
+        message("$room", "ask in #ops:example.org"),
+    ];
+    assert_eq!(found(&messages, "#ops"), ["$ops"]);
+}
+
+fn formatted(id: &str, body: &str, html: &str) -> Value {
+    json!({"type":"m.room.message", "event_id":id, "sender":"@ada:example.org", "origin_server_ts":100,
+        "content":{"msgtype":"m.text", "body":body, "format":"org.matrix.custom.html", "formatted_body":html}})
+}
+
+#[test]
+fn a_hashtag_in_a_quoted_phrase_should_match_only_where_it_stands_whole() {
+    let messages = [message("$both", "deploy #ops-team; ask #ops later")];
+    assert!(found(&messages, "\"deploy #ops\"").is_empty());
+}
+
+#[test]
+fn a_hashtag_in_typographic_quotes_should_still_need_the_whole_hashtag() {
+    assert!(found(&[message("$team", "see #ops-team")], "«#ops»").is_empty());
+}
+
+#[test]
+fn a_hashtag_searched_should_be_highlighted_where_it_stands_whole() {
+    let messages = [message("$both", "#ops-team then #ops")];
+    let events: Vec<_> = messages.iter().cloned().map(event).collect();
+    let hits = search_events("!room:example.org", &events, "#ops");
+    assert_eq!(hits[0].1.highlights, [15, 16, 17, 18]);
+}
+
+#[test]
+fn a_hashtag_searched_should_fold_as_search_does() {
+    assert_eq!(found(&[message("$street", "#Straße")], "#STRASSE"), ["$street"]);
+    assert_eq!(found(&[message("$cafe", "#café")], "#cafe"), ["$cafe"]);
+}
+
+#[test]
+fn a_hashtag_only_in_the_body_should_still_be_found_past_the_formatted_text() {
+    assert_eq!(found(&[formatted("$f", "#ops", "<b>#ops-team</b>")], "#ops"), ["$f"]);
+}
+
+#[test]
+fn an_escaped_hashtag_in_a_plain_body_should_be_found_as_it_shows() {
+    assert_eq!(found(&[message("$escaped", "\\#ops")], "#ops"), ["$escaped"]);
+}
+
+#[test]
+fn each_hashtag_searched_should_need_its_own_whole_hashtag() {
+    assert!(found(&[message("$team", "see #ops-team")], "#ops #ops-team").is_empty());
+}
+
+#[test]
+fn a_hash_that_starts_no_hashtag_should_still_be_found_beside_a_hashtag() {
+    assert_eq!(found(&[message("$issue", "fix #42 for #ops")], "#ops #42"), ["$issue"]);
+    assert_eq!(found(&[message("$lang", "#ops writes C#")], "#ops C#"), ["$lang"]);
+}
+
+#[test]
+fn a_hashtag_quoted_right_after_a_word_should_still_need_the_whole_hashtag() {
+    assert!(found(&[message("$team", "fix #ops-team")], "fix\"#ops\"").is_empty());
+}
+
+#[test]
+fn a_hashtag_with_an_accent_written_apart_should_be_found_whole() {
+    let messages = [message("$team", "see #cafe\u{301}-team")];
+    assert_eq!(found(&messages, "#cafe-team"), ["$team"]);
+    assert!(found(&messages, "#cafe").is_empty());
+}

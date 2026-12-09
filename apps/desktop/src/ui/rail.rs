@@ -6,13 +6,15 @@
 use crate::i18n::{t, tf};
 use rune::{El, ScrollSpec, col, el, icon, row, text};
 
-use super::components::{account_avatar, media_avatar, status_dot, unread_dot};
+use super::components::{account_avatar, media_avatar, status_dot, unread_dot, when};
 use super::icons;
 use super::theme::{Palette, font};
 use crate::platform::updates::Upgrade;
-use crate::state::{AccountData, Dragged, DropTarget, Popover, Scope, State, Update, ordered_spaces};
+use crate::state::{AccountData, Dragged, DropTarget, Popover, Scope, State, Update, leading_emoji, ordered_spaces};
 
 pub const WIDTH: f32 = 68.0;
+/// The status message emoji's badge on the account button.
+const STATUS_BADGE: f32 = 18.0;
 const TILE: f32 = 38.0;
 const GAP: f32 = 12.0;
 const EDGE: f32 = 16.0;
@@ -20,6 +22,8 @@ const ACTION_GAP: f32 = 16.0;
 const BLUR_EDGE: f32 = 32.0;
 /// The key the account menu anchors to.
 pub const ACCOUNT_BUTTON: &str = "account-button";
+/// The key of the badge showing the emoji the user's status message starts with.
+pub const STATUS_EMOJI: &str = "rail-status-emoji";
 /// The key the update panel anchors to.
 const UPDATE_BUTTON: &str = "rail-update";
 
@@ -116,6 +120,23 @@ pub fn rail(s: &State, account: Option<&AccountData>, p: &Palette) -> El {
             .focusable(true)
             .on_press(|s: &mut State| s.toggle_popover(Popover::AccountSwitcher))
             .child(status_dot(account.status, 14.0, p.rail_bg, p).absolute(TILE - 10.0, TILE - 10.0));
+        if let Some(message) = account.live_status_message(crate::state::now_ms()) {
+            // The emoji the message starts with sits on the bottom left corner, clear of the
+            // status dot (bottom right) and the unread dot (top right); the whole message, and
+            // when it clears, are on hover.
+            me = me.help(status_help(message, account.status_message_clear_at()));
+            if let Some(emoji) = leading_emoji(message) {
+                me = me.child(
+                    el().key(STATUS_EMOJI)
+                        .size(STATUS_BADGE, STATUS_BADGE)
+                        .radius(STATUS_BADGE / 2.0)
+                        .fill(p.rail_bg)
+                        .center()
+                        .absolute(-4.0, TILE - STATUS_BADGE + 4.0)
+                        .child(text(emoji.to_owned()).font(font::META)),
+                );
+            }
+        }
         if s.other_accounts_unread() {
             me = me.child(unread_dot(TILE, p.rail_bg, p));
         }
@@ -164,6 +185,15 @@ pub fn rail(s: &State, account: Option<&AccountData>, p: &Palette) -> El {
         );
     }
     rail
+}
+
+/// The account button's hover text while a status message is set: the message, then when it
+/// clears if it has a deadline still to come.
+fn status_help(message: &str, clear_at: Option<u64>) -> String {
+    match clear_at.filter(|at| *at > crate::state::now_ms()) {
+        Some(at) => format!("{message} · {}", tf!("status_message.expires_at", time = when(at))),
+        None => message.to_owned(),
+    }
 }
 
 /// The ring around the selected entry and the open account button: a thin line in the accent

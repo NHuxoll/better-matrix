@@ -24,6 +24,7 @@ invite_pictures: boolean,
 hide_stranger_invites: boolean, 
 /**
  * Whether others see what the user has read (public `m.read` receipts). Off, reads still
- * go out, as private `m.read.private` receipts only the user's own sessions see.
+ * go out, as private `m.read.private` receipts only the user's own sessions see. Off until
+ * the user turns it on.
  */
 send_read_receipts: boolean, };

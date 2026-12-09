@@ -78,6 +78,8 @@ use rune::{TextEdit, Tx};
 
 pub use account_actions::{KeyFile, KeyFileStep, KeyTransfer, PasswordForm, RecoveryKeyFor};
 pub use accounts::READ_MARKER_FADE;
+#[cfg(test)]
+pub use accounts::READ_MARKER_STAY;
 pub use accounts::{
     AccountData, Accounts, Entry, EntryView, Landing, PlacedCode, RichText, RoomTimeline, Scope, TimelineItem,
     continues_group, now_ms, place_code, rich_body, visual, wants_attention,
@@ -115,8 +117,8 @@ pub use saved::{SavedIn, SavedList, SavedSince, saved_room_label, saved_rooms};
 pub use scheduled::{When, failure_reason, local_offset};
 pub use search::{LIMIT_FROM, LIMIT_OFFER, PeopleSearch, SEARCH_PAUSE, SearchFilter, SearchStatus, matches};
 pub use sections::{
-    DIRECT, FAVOURITES, INVITATIONS, LOW_PRIORITY, ROOMS, SectionView, is_builtin, note_to_self, ordered_spaces,
-    sections,
+    DIRECT, FAVOURITES, INVITATIONS, LOW_PRIORITY, ROOMS, RoomFilter, SectionView, filtered, is_builtin, note_to_self,
+    ordered_spaces, sections,
 };
 pub(crate) use settings::mention_name;
 pub use settings::{
@@ -125,7 +127,8 @@ pub use settings::{
 };
 pub use sign_in::{Asked, SignInForm, SignInStep};
 pub use status_message::{
-    Expiry as StatusExpiry, ExpiryPicker as StatusExpiryPicker, leading_emoji, suggestions as status_suggestions,
+    Expiry as StatusExpiry, ExpiryPicker as StatusExpiryPicker, RecentStatusMessages, leading_emoji,
+    suggestions as status_suggestions,
 };
 pub use suggest::{Suggestion, Trigger};
 #[cfg(test)]
@@ -143,6 +146,14 @@ use crate::platform::Shell;
 
 /// What the link ids a spoiler's words carry start with ([`State::open_link`] reveals them).
 pub const SPOILER_LINK: &str = "better-matrix:spoiler/";
+/// The link a hashtag in a message carries: pressing it searches for the tag
+/// ([`State::search_hashtag`]).
+pub const HASHTAG_LINK: &str = "better-matrix:hashtag/";
+
+/// The link a hashtag (`#release`, its `#` included) carries.
+pub fn hashtag_link(tag: &str) -> String {
+    format!("{HASHTAG_LINK}{}", tag.trim_start_matches('#'))
+}
 
 /// Which screen the window shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -198,6 +209,8 @@ pub enum Popover {
     NewChat,
     /// What can be made here, from the sidebar's plus button.
     CreateMenu,
+    /// Which rooms the sidebar lists ([`State::room_filter`]), from its filter button.
+    RoomFilter,
     /// The menu of a space on the rail.
     SpaceMenu(String),
     /// The devices to pick from in a call, from the chevron beside its microphone or camera.
@@ -882,6 +895,8 @@ enum Purpose {
     /// the engine reports it.
     StatusMessage {
         account: AccountId,
+        /// The message and how long it lasts, for the account's recent messages once saved.
+        remember: Option<(String, status_message::Expiry)>,
     },
     Leave,
     Recover,
@@ -1085,6 +1100,8 @@ pub struct State {
     pub packs: packs::Packs,
     /// The stickers sent lately on this device.
     pub recent_stickers: RecentStickers,
+    /// The status messages set lately on this device, per account.
+    pub recent_status_messages: RecentStatusMessages,
     /// The sticker and GIF picker's tabs and searches.
     pub picker: picker::Picker,
     /// The sticker manager, while [`Modal::Packs`] shows.
@@ -1165,6 +1182,8 @@ pub struct State {
     /// the app restarts.
     pub revealed_media: HashSet<(AccountId, String)>,
     pub popover: Option<Popover>,
+    /// Which rooms the sidebar lists.
+    pub room_filter: RoomFilter,
     /// Which message's hover toolbar the pointer is with.
     pub message_hover: MessageHover,
     pub modal: Option<Modal>,
@@ -1177,8 +1196,13 @@ pub struct State {
     pub emoji_search: TextEdit,
     /// The account whose status message is being written in the account menu, while one is.
     pub status_draft: Option<AccountId>,
-    /// The status message being written.
+    /// The words of the status message being written.
     pub status_edit: TextEdit,
+    /// The emoji the status message being written starts with: shown on the field's emoji
+    /// button, apart from its words.
+    pub status_emoji: Option<String>,
+    /// The last status message deadline the view was drawn again for, once past.
+    status_deadline_passed: Option<u64>,
     pub status_expiry: status_message::ExpiryDraft,
     /// The poll being written, while [`Modal::Poll`] shows.
     pub poll_form: PollForm,
@@ -1290,6 +1314,7 @@ impl State {
             locating: None,
             packs: packs::Packs::default(),
             recent_stickers: shell.recent_stickers(),
+            recent_status_messages: shell.recent_status_messages(),
             picker: picker::Picker::default(),
             pack_manager: None,
             location: LocationForm::default(),
@@ -1327,6 +1352,7 @@ impl State {
             link_previews: LinkPreviews::default(),
             revealed_media: HashSet::new(),
             popover: None,
+            room_filter: RoomFilter::All,
             message_hover: MessageHover::default(),
             modal: None,
             widget_prompts: Vec::new(),
@@ -1335,6 +1361,8 @@ impl State {
             emoji_search: TextEdit::default(),
             status_draft: None,
             status_edit: TextEdit::default(),
+            status_emoji: None,
+            status_deadline_passed: None,
             status_expiry: status_message::ExpiryDraft::default(),
             poll_form: PollForm::default(),
             typst_form: TypstForm::default(),
@@ -1655,6 +1683,9 @@ impl State {
                     self.forget_typst(&id);
                     if self.visits.forget(&id) {
                         self.shell.save_visits(self.visits.clone());
+                    }
+                    if self.recent_status_messages.forget(&id) {
+                        self.shell.save_recent_status_messages(self.recent_status_messages.clone());
                     }
                 }
                 if matches!(&self.modal, Some(Modal::Saved(list)) if list.account == id) {
@@ -2330,8 +2361,15 @@ impl State {
                     }
                 }
                 Purpose::ProfileName => self.profile.saving_name = false,
-                Purpose::StatusMessage { account } => {
-                    self.accounts.status_message_saved(account, request);
+                // Only the latest choice is remembered: one a later choice overtook (and dropped),
+                // or one finishing after sign-out, isn't.
+                Purpose::StatusMessage { account, remember } => {
+                    if self.accounts.status_message_saved(account, request)
+                        && let Some((message, expiry)) = remember
+                    {
+                        let (account, message, expiry) = (account.clone(), message.clone(), *expiry);
+                        self.remember_status_message(&account, &message, expiry);
+                    }
                 }
                 // Messages of either kind may share one upload: whichever saved it, both wait.
                 Purpose::Audio { media, path } | Purpose::Video { media, path } => {
@@ -2457,7 +2495,7 @@ impl State {
                 self.notice = Some(Notice::problem(tf!("notice.status", error = error)));
             }
             // A choice made since has the say.
-            Purpose::StatusMessage { account } => {
+            Purpose::StatusMessage { account, .. } => {
                 if self.accounts.status_message_saved(&account, request) {
                     self.notice = Some(Notice::problem(tf!("notice.status_message", error = error)));
                 }
@@ -2835,6 +2873,8 @@ impl State {
         let mut changed = self.expire_notice(tx);
         self.post_overdue_toasts(std::time::Instant::now(), tx);
         changed |= self.expire_locations(now_ms(), tx);
+        changed |= self.status_deadline(tx);
+        changed |= self.lift_status_emoji();
         #[cfg(target_os = "windows")]
         {
             changed |= self.poll_location_consent(tx);
@@ -3091,8 +3131,7 @@ impl State {
 
     pub fn read_marker_visible(&mut self, account: &AccountId, key: &TimelineKey, marker: Option<String>) -> bool {
         self.accounts.set_visible_read_marker(account, key, marker.clone());
-        let closed = self.accounts.close_faded_read_marker(account, key, marker.as_deref());
-        marker.is_some_and(|id| self.read_marker_reached(account, key, &id)) || closed
+        marker.is_some_and(|id| self.read_marker_reached(account, key, &id))
     }
 
     fn mark_timeline_read(&mut self, account: AccountId, key: TimelineKey) {
@@ -3680,6 +3719,12 @@ impl State {
 
     /// The sections as shown now, in order.
     /// The sections the sidebar draws, in order: built-in ones show once they hold something.
+    /// Lists only the rooms `filter` keeps in the sidebar; closes the filter menu.
+    pub fn filter_rooms(&mut self, filter: RoomFilter) {
+        self.room_filter = filter;
+        self.popover = None;
+    }
+
     fn shown_sections(&self) -> Vec<String> {
         let Some(account) = self.active_account() else { return Vec::new() };
         sections(account, &account.sidebar, &self.active_scope())
@@ -3744,6 +3789,10 @@ impl State {
     /// A room row, section header or rail space being dragged: it follows the pointer, shows
     /// where it would land, and lands there when released. A press that never moves stays a press.
     pub fn drag_in_sidebar(&mut self, item: Dragged, drag: &rune::Drag) {
+        // A filtered list hides rooms and sections, so a drop there has no place among them.
+        if self.room_filter != RoomFilter::All && !matches!(item, Dragged::Space(_)) {
+            return;
+        }
         /// How far the pointer travels before a press becomes a drag.
         const THRESHOLD: f32 = 4.0;
         let point = drag.window_point();
@@ -6220,6 +6269,10 @@ impl State {
         // A spoiler's words carry a link of the app's own: pressing them reveals them.
         if url.starts_with(SPOILER_LINK) {
             self.revealed.insert(url.to_owned());
+            return;
+        }
+        if let Some(tag) = url.strip_prefix(HASHTAG_LINK) {
+            self.search_hashtag(tag);
             return;
         }
         if matrix_core::Permalink::is_permalink(url) {

@@ -157,9 +157,23 @@ fn status_message(s: &State, account: &AccountData, p: &Palette) -> El {
         .on_edit(|s: &mut State| &mut s.status_edit)
         .on_input_key(State::status_message_key)
         .on_submit(|s: &mut State, _| s.save_status_message());
-    let emoji = icon_button(&icons::SMILE, t!("status_message.emoji"), false, p.text_muted, p)
-        .key("status-message-emoji")
-        .on_press(|s: &mut State| s.toggle_popover(Popover::Emoji(EmojiFor::StatusMessage)));
+    // The message's emoji is the button that changes it; the smile stands in until there is one.
+    let emoji = match &s.status_emoji {
+        Some(chosen) => el()
+            .size(28.0, 28.0)
+            .radius(6.0)
+            .center()
+            .hover(p.hover.alpha(p.hover.a * 2.0))
+            .role("button")
+            .cursor(rune::Cursor::Pointer)
+            .focusable(true)
+            .label(t!("status_message.emoji"))
+            .help(t!("status_message.emoji"))
+            .child(text(chosen.clone()).font(font::BODY)),
+        None => icon_button(&icons::SMILE, t!("status_message.emoji"), false, p.text_muted, p),
+    }
+    .key("status-message-emoji")
+    .on_press(|s: &mut State| s.toggle_popover(Popover::Emoji(EmojiFor::StatusMessage)));
     let expiry = &s.status_expiry;
     let picking = expiry.picker != StatusExpiryPicker::Closed;
     let choice = expiry.choice.current(crate::state::now_ms());
@@ -190,10 +204,32 @@ fn status_message(s: &State, account: &AccountData, p: &Palette) -> El {
     if picking {
         section = section.child(expiry_picker(s, choice, ready, p));
     } else {
-        let mut suggestions = col()
-            .w_full()
-            .gap(2.0)
-            .child(text(t!("status_message.suggestions")).font(font::SECTION).color(p.text_muted).px(6.0).pb(2.0));
+        let heading = |title: &str| text(title.to_owned()).font(font::SECTION).color(p.text_muted).px(6.0).pb(2.0);
+        let recents: Vec<_> = s.recent_status_messages.of(&id).collect();
+        if !recents.is_empty() {
+            let mut recent = col().key("status-recent").w_full().gap(2.0).child(heading(t!("status_message.recent")));
+            for (at, chosen) in recents.iter().enumerate() {
+                let (emoji, words) = match leading_emoji(&chosen.message) {
+                    Some(emoji) => (Some(emoji), chosen.message[emoji.len()..].trim_start()),
+                    None => (None, chosen.message.as_str()),
+                };
+                let leading = el().size(26.0, 26.0).center().child(match emoji {
+                    Some(emoji) => text(emoji.to_owned()).font(font::BODY),
+                    None => icon(&icons::SMILE, 16.0).color(p.text_muted),
+                });
+                // How long it lasted, which picking it chooses again.
+                let lasts = (chosen.expiry() != StatusExpiry::Never)
+                    .then(|| text(chosen.expiry().label().to_owned()).font(font::META).color(p.text_muted));
+                let chosen = (*chosen).clone();
+                recent = recent.child(
+                    menu_row(leading, words, None, lasts, p)
+                        .key(format!("status-recent-{at}"))
+                        .on_press(move |s: &mut State| s.choose_recent_status_message(&chosen)),
+                );
+            }
+            section = section.child(recent);
+        }
+        let mut suggestions = col().w_full().gap(2.0).child(heading(t!("status_message.suggestions")));
         for (key, emoji, words) in status_suggestions() {
             let leading = el().size(26.0, 26.0).center().child(text(emoji).font(font::BODY));
             let chosen = format!("{emoji} {words}");
@@ -242,14 +278,14 @@ fn expiry_picker(s: &State, choice: StatusExpiry, ready: bool, p: &Palette) -> E
             .focus_within_ring(1.0, -1.0, p.accent)
             .label(time_label)
             .on_edit(|s: &mut State| &mut s.status_expiry.time)
-            .on_input_key(State::status_message_key)
+            .on_input_key(State::status_expiry_key)
             .on_submit(|s: &mut State, _| s.save_status_message());
         let date = field_input(&expiry.date, t!("status_message.expiry_date_placeholder"), p)
             .key("status-expiry-date")
             .focus_within_ring(1.0, -1.0, p.accent)
             .label(date_label)
             .on_edit(|s: &mut State| &mut s.status_expiry.date)
-            .on_input_key(State::status_message_key)
+            .on_input_key(State::status_expiry_key)
             .on_submit(|s: &mut State, _| s.save_status_message());
         let hint = if !ready && !expiry.time.text.is_empty() {
             t!("status_message.expiry_time_invalid")

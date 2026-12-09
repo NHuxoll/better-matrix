@@ -1,5 +1,5 @@
-//! What a composer offers for the word being typed: people after `@` (and `@room`), rooms after
-//! `#`, emoji and the packs' custom emoji after `:` and two letters, and slash commands at the
+//! What a composer offers for the word being typed: people after `@` (and `@room`), hashtags
+//! seen lately and rooms after `#`, emoji and the packs' custom emoji after `:` and two letters, and slash commands at the
 //! start of a message. Picking one puts a pill in the field for a mention or custom emoji, the
 //! emoji itself, or the command's name ([`super::composer::Composer::accept_suggestion`]).
 //!
@@ -82,6 +82,8 @@ pub enum Suggestion {
     Everyone,
     /// A joined room, mentioned by name.
     Room { room_id: String, name: String, avatar: Option<MediaRef> },
+    /// A hashtag seen in the account's messages, without its `#`: put in as written.
+    Tag(String),
     /// A Unicode emoji, with its short code.
     Emoji { emoji: &'static str, code: String },
     /// A custom emoji from an image pack.
@@ -97,6 +99,7 @@ impl Suggestion {
             Self::Person { user_id, .. } => format!("person-{user_id}"),
             Self::Everyone => "everyone".to_owned(),
             Self::Room { room_id, .. } => format!("room-{room_id}"),
+            Self::Tag(tag) => format!("tag-{tag}"),
             Self::Emoji { code, .. } => format!("emoji-{code}"),
             Self::Custom(image) => format!("custom-{}", image.url),
             Self::Command(command) => format!("command-{}", command.name()),
@@ -221,8 +224,22 @@ impl State {
                     found.push(Suggestion::Everyone);
                 }
             }
-            Trigger::Room => found.extend(
-                account
+            Trigger::Room => {
+                // Hashtags seen lately that go on from what was typed (one typed whole needs no
+                // offer, so Enter sends it), then rooms; each half the list at most when both have
+                // some.
+                let typed_lower = typed.to_lowercase();
+                let tags: Vec<Suggestion> = account
+                    .hashtags()
+                    .into_iter()
+                    .filter(|tag| {
+                        let tag = tag.to_lowercase();
+                        tag.starts_with(&typed_lower) && tag != typed_lower
+                    })
+                    .take(MOST)
+                    .map(Suggestion::Tag)
+                    .collect();
+                let rooms: Vec<Suggestion> = account
                     .rooms
                     .iter()
                     .filter(|room| room.kind == matrix_core::RoomKind::Group && matches(&room.name, typed))
@@ -231,8 +248,12 @@ impl State {
                         room_id: room.room_id.clone(),
                         name: room.name.clone(),
                         avatar: room.avatar.clone(),
-                    }),
-            ),
+                    })
+                    .collect();
+                let tags_shown = tags.len().min(MOST.saturating_sub(rooms.len().min(MOST / 2)));
+                found.extend(tags.into_iter().take(tags_shown));
+                found.extend(rooms);
+            }
             Trigger::Emoji => {
                 let typed_lower = typed.to_lowercase();
                 found.extend(

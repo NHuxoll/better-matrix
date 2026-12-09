@@ -28,6 +28,74 @@ pub fn scope_key(scope: &Scope) -> String {
     }
 }
 
+/// What the sidebar's filter menu narrows its rooms to; all by default. One applies at a time,
+/// in every scope of every account, for as long as the app runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RoomFilter {
+    #[default]
+    All,
+    /// Rooms with something new that wants attention, or marked unread.
+    Unread,
+    /// Rooms where someone mentioned the user.
+    Mentions,
+    /// Direct chats.
+    People,
+    /// Group rooms.
+    Rooms,
+    Favourites,
+}
+
+impl RoomFilter {
+    pub const OPTIONS: [Self; 6] =
+        [Self::All, Self::Unread, Self::Mentions, Self::People, Self::Rooms, Self::Favourites];
+
+    /// Stable, for element keys.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Unread => "unread",
+            Self::Mentions => "mentions",
+            Self::People => "people",
+            Self::Rooms => "rooms",
+            Self::Favourites => "favourites",
+        }
+    }
+
+    /// Whether `room` is listed under this filter while `open` is the room on screen: Unread and
+    /// Mentions keep the open room, which reading takes out of them.
+    pub fn lists(self, room: &RoomSummary, open: Option<&str>) -> bool {
+        self.keeps(room) || (matches!(self, Self::Unread | Self::Mentions) && open == Some(room.room_id.as_str()))
+    }
+
+    /// Whether `room` stays listed under this filter.
+    fn keeps(self, room: &RoomSummary) -> bool {
+        match self {
+            Self::All => true,
+            Self::Unread => super::wants_attention(room),
+            Self::Mentions => room.mentions > 0,
+            Self::People => room.kind == RoomKind::Direct,
+            Self::Rooms => room.kind == RoomKind::Group,
+            Self::Favourites => room.priority == RoomPriority::Favourite,
+        }
+    }
+}
+
+/// `views` narrowed to the rooms `filter` lists, dropping the sections left empty. All keeps
+/// them as they are.
+pub fn filtered<'a>(views: Vec<SectionView<'a>>, filter: RoomFilter, open: Option<&str>) -> Vec<SectionView<'a>> {
+    if filter == RoomFilter::All {
+        return views;
+    }
+    views
+        .into_iter()
+        .map(|mut view| {
+            view.rooms.retain(|room| filter.lists(room, open));
+            view
+        })
+        .filter(|view| !view.rooms.is_empty())
+        .collect()
+}
+
 /// One section as the sidebar lists it.
 #[derive(Debug)]
 pub struct SectionView<'a> {

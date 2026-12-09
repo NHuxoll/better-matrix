@@ -11,13 +11,13 @@ import type {
   TimelineEntry,
 } from '@better-matrix/matrix-native/types';
 
-/** Before the engine reports an account's choices: everything shows, as with none saved. */
+/** Before the engine reports an account's choices: everything shows and reads stay private, as with none saved. */
 export const DEFAULT_SAFETY: Safety = {
   ignored: [],
   media: 'Always',
   invite_pictures: true,
   hide_stranger_invites: false,
-  send_read_receipts: true,
+  send_read_receipts: false,
 };
 
 /** Whether a picture or video in a room shows without a tap. The user's own always do. */

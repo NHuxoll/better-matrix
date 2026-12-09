@@ -540,15 +540,14 @@ see who is typing there.
     count clear while the room list repeats the same latest event and counts still settling.
     A new event, higher counts or confirmation of the clear ends that local override.
   - The "New" marker is dismissed when its own row enters the viewport, including on open,
-    without the media prefetch margin. It fades over a 2.5-second opacity spring, keeping its
-    row's full height until the fade ends, and after (`ReadMarkerFade::Faded`) while the row is
-    in the viewport: closing it on screen would move the messages around it. Once the view
-    reports the row out of view (`State::read_marker_visible`), or the fade ends with it out of
-    view, or the timeline closes, the row goes, off screen. The fading row retains its
+    without the media prefetch margin. Once reached it stays 30 s (`READ_MARKER_STAY`), so a
+    chat kept open still shows where the new messages began, then fades over a 2.5-second
+    opacity spring, keeping its row's full height until the fade ends; then the row goes and the
+    messages ease together, on screen or off, so no blank space stays. While it stays, the jump
+    to newest button already goes to the first new message. The fading row retains its
     acknowledged neighbours independently of the SDK marker, so advancing receipts can move or
     remove that marker without moving the visible divider. A small fade state machine
-    uses Rune's logical clock and a scheduled wake (150 ms under reduced motion, the space kept
-    the same way). Removing the
+    uses Rune's logical clock and scheduled wakes (the fade takes 150 ms under reduced motion). Removing the
     row at the start of an exit fade would let the virtual list close its space after 150 ms,
     while the divider still draws over the messages. The desktop
     remembers the first unread entry at that boundary across diffs and warm reopens, while
@@ -556,8 +555,8 @@ see who is typing there.
     Phones keep the same rule (`apps/mobile/src/state/newMarker.ts`): the divider stays before
     the entry it first stood before, fades over 2.5 s (150 ms under reduced motion) keeping its
     height when receipts move or drop the SDK's marker, and no later divider shows until the
-    timeline leaves the screen. Phones close the row when the fade ends; the space the desktop
-    keeps on screen after it isn't theirs yet.
+    timeline leaves the screen. Phones close the row when the fade ends, as the desktop does; the
+    desktop's 30 s stay isn't theirs yet.
     As in [Element Web](https://github.com/element-hq/element-web/blob/75eaab6ca5ac7ab4bac91a6097c8e77bb469455d/apps/web/src/components/structures/TimelinePanel.tsx),
     the visible indicator is separate from the advancing receipt: once reached it stays hidden
     while reading, including when receipts advance during an upscroll. New boundaries while

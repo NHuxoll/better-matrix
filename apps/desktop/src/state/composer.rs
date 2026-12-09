@@ -1684,7 +1684,7 @@ impl Composer {
             }
             Suggestion::Everyone => Some(("everyone".to_owned(), "@room".to_owned())),
             Suggestion::Custom(image) => Some((format!("emote:{}", image.url), format!(":{}:", image.shortcode))),
-            Suggestion::Emoji { .. } | Suggestion::Command(_) => None,
+            Suggestion::Emoji { .. } | Suggestion::Command(_) | Suggestion::Tag(_) => None,
         };
         self.edit.undo_group(|edit| {
             match (pill, suggestion) {
@@ -1696,6 +1696,10 @@ impl Composer {
                 (None, Suggestion::Command(command)) => {
                     edit.set_selection(range.start, range.end);
                     edit.insert(&format!("/{}", command.name()));
+                }
+                (None, Suggestion::Tag(tag)) => {
+                    edit.set_selection(range.start, range.end);
+                    edit.insert(&format!("#{tag}"));
                 }
                 (None, _) => return,
             }

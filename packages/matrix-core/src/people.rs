@@ -576,8 +576,14 @@ impl Account {
         let own_refresh = Notify::new();
         let own = async {
             loop {
-                self.report_own_presence(|me| report(vec![me])).await;
-                own_refresh.notified().await;
+                // While the server keeps showing online over a chosen Away, read again in a while.
+                match self.report_own_presence(|me| report(vec![me])).await {
+                    Some(retry) => tokio::select! {
+                        () = own_refresh.notified() => {}
+                        () = tokio::time::sleep(retry) => {}
+                    },
+                    None => own_refresh.notified().await,
+                }
             }
         };
         let me = self.client().user_id().map(UserId::as_str);

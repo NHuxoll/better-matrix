@@ -11,6 +11,9 @@ use rune::{TextEdit, Tx};
 
 /// Seconds reserved for the "New" divider's fade before its row closes.
 pub const READ_MARKER_FADE: f32 = 2.5;
+/// Seconds the "New" divider stays once reached, before it fades: in a chat kept open, it still
+/// shows where the new messages began while they are read.
+pub const READ_MARKER_STAY: f64 = 30.0;
 
 /// Whether an attachment is visual media the user's media choice may hold back: a picture
 /// (stickers included) or a video, poster or not. Audio and other files never wait.
@@ -73,6 +76,8 @@ pub struct TimelineItem {
     pub link: Option<String>,
     /// The custom emoji its text shows, to fetch while it is on screen.
     pub emotes: Vec<matrix_core::MediaRef>,
+    /// The hashtags its text shows as links, without `#`: what `#` offers in a composer.
+    pub hashtags: Vec<String>,
 }
 
 /// One entry of a room's timeline, ready to render.
@@ -192,19 +197,19 @@ enum ReadBoundary {
     Loaded(String),
 }
 
-/// The divider keeps its row until its opacity has finished fading, and after, its space, until
-/// that space is out of view: closing it on screen would move the messages around it.
+/// A reached divider: just reached (`Pending`), staying [`READ_MARKER_STAY`] seconds (`Shown`),
+/// then fading (`Running`); its row closes when the fade ends.
 #[derive(Debug)]
 enum ReadMarkerFade {
     Pending(ReadMarker),
+    Shown { marker: ReadMarker, until: f64 },
     Running { marker: ReadMarker, until: f64 },
-    Faded(ReadMarker),
 }
 
 impl ReadMarkerFade {
     fn marker(&self) -> &ReadMarker {
         match self {
-            Self::Pending(marker) | Self::Running { marker, .. } | Self::Faded(marker) => marker,
+            Self::Pending(marker) | Self::Shown { marker, .. } | Self::Running { marker, .. } => marker,
         }
     }
 }
@@ -300,53 +305,53 @@ impl RoomTimeline {
         Some((&marker.id, index))
     }
 
+    /// Whether the view already reached this divider: it stays a while, fades, then goes.
+    pub fn read_marker_leaving(&self, id: &str) -> bool {
+        self.read_marker_fade.as_ref().is_some_and(|fade| fade.marker().id == id)
+    }
+
     pub fn read_marker_opacity(&self, id: &str) -> f32 {
-        if matches!(&self.read_marker_fade, Some(ReadMarkerFade::Running { marker, .. } | ReadMarkerFade::Faded(marker)) if marker.id == id)
-        {
+        if matches!(&self.read_marker_fade, Some(ReadMarkerFade::Running { marker, .. }) if marker.id == id) {
             0.0
         } else {
             1.0
         }
     }
 
-    /// Starts or ends the "New" divider's fade. `hold` keeps a fade from starting in a frame
-    /// whose change lands at once, which would land the fade too: it starts the next frame.
+    /// Moves the reached "New" divider on: its stay starts, its fade starts once the stay is
+    /// over, and its row closes once the fade ends. `hold` keeps a fade from starting, or the
+    /// row from closing, in a frame whose change lands at once: that waits for the next frame.
     fn poll_read_marker(&mut self, tx: &mut Tx, reduced_motion: bool, hold: bool) -> bool {
         let Some(fade) = self.read_marker_fade.take() else { return false };
-        let mut started = false;
-        let (marker, until) = match fade {
-            ReadMarkerFade::Pending(marker) if hold => {
-                self.read_marker_fade = Some(ReadMarkerFade::Pending(marker));
-                tx.wake_at(tx.clock());
-                return false;
-            }
+        let now = tx.clock();
+        let (fade, changed) = match fade {
             ReadMarkerFade::Pending(marker) => {
-                // Viewport reports are not input. Explicitly animate this acknowledgement,
-                // including when the marker was visible on the room's first frame.
-                tx.animated();
-                self.revision = next_revision();
-                started = true;
+                (Some(ReadMarkerFade::Shown { marker, until: now + READ_MARKER_STAY }), false)
+            }
+            ReadMarkerFade::Shown { marker, until } if now < until || hold => {
+                (Some(ReadMarkerFade::Shown { marker, until: until.max(now) }), false)
+            }
+            ReadMarkerFade::Shown { marker, .. } => {
                 let duration = if reduced_motion { 0.15 } else { f64::from(READ_MARKER_FADE) };
-                (marker, tx.clock() + duration)
+                (Some(ReadMarkerFade::Running { marker, until: now + duration }), true)
             }
-            ReadMarkerFade::Running { marker, until } => (marker, until),
-            faded @ ReadMarkerFade::Faded(_) => {
-                self.read_marker_fade = Some(faded);
-                return false;
+            // Closing in a frame whose change lands at once would jump the messages: next frame.
+            ReadMarkerFade::Running { marker, until } if now < until || hold => {
+                (Some(ReadMarkerFade::Running { marker, until: until.max(now) }), false)
             }
+            ReadMarkerFade::Running { .. } => (None, true),
         };
-        if tx.clock() >= until {
-            // Scrolled away while it faded: nothing on screen moves as its space closes.
-            if self.visible_read_marker.as_deref() != Some(marker.id.as_str()) {
-                self.revision = next_revision();
-                return true;
-            }
-            self.read_marker_fade = Some(ReadMarkerFade::Faded(marker));
-            return started;
+        if changed {
+            // Viewport reports are not input: the fade, and the messages closing up after it,
+            // ask for motion themselves.
+            tx.animated();
+            self.revision = next_revision();
         }
-        self.read_marker_fade = Some(ReadMarkerFade::Running { marker, until });
-        tx.wake_at(until);
-        started
+        if let Some(ReadMarkerFade::Shown { until, .. } | ReadMarkerFade::Running { until, .. }) = &fade {
+            tx.wake_at(*until);
+        }
+        self.read_marker_fade = fade;
+        changed
     }
 
     pub fn set_read_boundary(&mut self, event_id: Option<String>, loaded: bool) {
@@ -640,6 +645,23 @@ pub struct RichText {
 }
 
 impl RichText {
+    /// The hashtags the text shows as links, without `#`: as Markdown draws them, or as the
+    /// links [`rich_body`] marks them with.
+    pub fn hashtags(&self) -> Vec<String> {
+        match &self.markdown {
+            Some(source) => matrix_core::markdown::hashtags(source).into_iter().map(|found| found.tag).collect(),
+            None => self
+                .edit
+                .marks()
+                .iter()
+                .filter_map(|mark| match &mark.mark {
+                    rune::Mark::Link(url) => url.strip_prefix(super::HASHTAG_LINK).map(str::to_owned),
+                    _ => None,
+                })
+                .collect(),
+        }
+    }
+
     /// Matrix HTML as it shows: its mentions, spoilers, maths and custom emoji as pills.
     pub fn from_html(html: &str) -> Self {
         let edit = TextEdit::from_html(&matrix_core::html::to_pills(html, matrix_core::html::Pills::Display));
@@ -716,13 +738,14 @@ impl TimelineItem {
             MessageContent::Emote { body, html } => (rich_body(body, html.as_deref()), None, None),
             _ => (None, None, None),
         };
-        let emotes = rich
-            .iter()
-            .chain(gif.as_ref().and_then(|gif| gif.rest.as_ref()).and_then(|rest| rest.rich.as_ref()))
+        let shown =
+            || rich.iter().chain(gif.as_ref().and_then(|gif| gif.rest.as_ref()).and_then(|rest| rest.rich.as_ref()));
+        let emotes = shown()
             .flat_map(|rich| rich.edit.pills())
             .filter_map(|(_, id)| id.strip_prefix("emote:").and_then(matrix_core::MediaRef::from_mxc))
             .collect();
-        Self { message, rich, gif, link, emotes }
+        let hashtags = shown().flat_map(RichText::hashtags).collect();
+        Self { message, rich, gif, link, emotes, hashtags }
     }
 }
 
@@ -737,6 +760,7 @@ pub fn rich_body(plain: &str, html: Option<&str>) -> Option<RichText> {
         // Mentions, spoilers, maths and custom emoji become pills the view draws.
         Some(html) => RichText::from_html(html),
         None if matrix_core::links::link_ranges(plain).next().is_some()
+            || matrix_core::hashtags::ranges(plain).next().is_some()
             || matrix_core::markdown::is_formatted(plain) =>
         {
             RichText { edit: TextEdit::from_parts(plain, Vec::new(), Vec::new()), ..RichText::default() }
@@ -764,10 +788,26 @@ pub fn rich_body(plain: &str, html: Option<&str>) -> Option<RichText> {
                 && range.start < mark.end
         })
     };
-    let links: Vec<MarkRange> = matrix_core::links::link_ranges(&edit.text)
+    let mut links: Vec<MarkRange> = matrix_core::links::link_ranges(&edit.text)
         .filter(|range| !taken(range))
         .map(|range| MarkRange::new(range.clone(), Mark::Link(edit.text[range].to_owned())))
         .collect();
+    // Hashtags link to a search for them; never in code.
+    let code_lines: Vec<std::ops::Range<usize>> = edit
+        .paragraphs()
+        .into_iter()
+        .filter(|paragraph| paragraph.block == rune::Block::Code)
+        .map(|paragraph| paragraph.range)
+        .collect();
+    let in_code = |range: &std::ops::Range<usize>| {
+        code_lines.iter().any(|line| line.start <= range.start && range.start < line.end)
+    };
+    let tags: Vec<MarkRange> = matrix_core::hashtags::ranges(&edit.text)
+        .filter(|range| !taken(range) && !in_code(range))
+        .filter(|range| !links.iter().any(|link| link.start < range.end && range.start < link.end))
+        .map(|range| MarkRange::new(range.clone(), Mark::Link(super::hashtag_link(&edit.text[range]))))
+        .collect();
+    links.extend(tags);
     if !links.is_empty() {
         let marks = edit.marks().iter().cloned().chain(links).collect();
         edit.set_marks(marks);
@@ -987,6 +1027,13 @@ impl AccountData {
             .as_ref()
             .filter(|expiry| self.status_message() == Some(expiry.message.as_str()))
             .map(|expiry| expiry.clear_at_ms)
+    }
+
+    /// The status message the user set on this account while its local deadline is still to
+    /// come at `now_ms`: past it, the message is due to go, though the server may not have heard
+    /// yet (offline, say).
+    pub fn live_status_message(&self, now_ms: u64) -> Option<&str> {
+        self.status_message().filter(|_| self.status_message_clear_at().is_none_or(|at| at > now_ms))
     }
 
     fn index(&self) -> &RoomIndex {
@@ -1244,6 +1291,20 @@ impl AccountData {
         self.timelines.values().flat_map(move |timeline| {
             timeline.entries.iter().filter(move |e| e.message().is_some_and(|m| m.event_id == event_id))
         })
+    }
+
+    /// The hashtags the messages of the timelines kept show, without their `#`: the latest
+    /// used first, each once whatever its case (as last written).
+    pub fn hashtags(&self) -> Vec<String> {
+        let mut used: Vec<(u64, &str)> = Vec::new();
+        for entry in self.timelines.values().flat_map(|timeline| &timeline.entries) {
+            if let EntryView::Message(item) = &entry.kind {
+                used.extend(item.hashtags.iter().map(|tag| (item.message.timestamp_ms, tag.as_str())));
+            }
+        }
+        used.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        let mut seen = std::collections::HashSet::new();
+        used.into_iter().filter(|(_, tag)| seen.insert(tag.to_lowercase())).map(|(_, tag)| tag.to_owned()).collect()
     }
 
     /// Who sent the attachment `media`, as a kept timeline knows it.
@@ -1885,19 +1946,6 @@ impl Accounts {
         }
     }
 
-    /// Closes the space a faded "New" divider kept, once it isn't `visible` (the divider row in
-    /// the viewport, if any): out of view, the messages around it don't move on screen.
-    pub fn close_faded_read_marker(&mut self, id: &AccountId, key: &TimelineKey, visible: Option<&str>) -> bool {
-        let Some(timeline) = self.get_mut(id).and_then(|account| account.timelines.get_mut(key)) else { return false };
-        if !matches!(&timeline.read_marker_fade, Some(ReadMarkerFade::Faded(marker)) if visible != Some(marker.id.as_str()))
-        {
-            return false;
-        }
-        timeline.read_marker_fade = None;
-        timeline.revision = next_revision();
-        true
-    }
-
     pub fn dismiss_read_marker(&mut self, id: &AccountId, key: &TimelineKey, marker: &str) -> bool {
         let Some(timeline) = self.get_mut(id).and_then(|account| account.timelines.get_mut(key)) else { return false };
         if timeline.read_marker_seen(marker) || !timeline.see_read_marker(marker) {
@@ -2200,6 +2248,32 @@ mod tests {
     fn a_web_address_in_plain_text_should_show_as_a_link() {
         let edit = rich_body("see https://matrix.org/blog.", None).map(|rich| rich.edit).unwrap_or_default();
         assert_eq!(links(&edit), [("https://matrix.org/blog", "https://matrix.org/blog".to_owned())]);
+    }
+
+    #[test]
+    fn a_hashtag_in_plain_text_should_link_to_its_search() {
+        let edit = rich_body("ship it #release", None).map(|rich| rich.edit).unwrap_or_default();
+        assert_eq!(links(&edit), [("#release", super::super::hashtag_link("#release"))]);
+    }
+
+    #[test]
+    fn a_hashtag_in_formatted_text_should_read_past_its_escapes() {
+        let opening = rich_body("#release", Some("<p>#release</p>")).unwrap_or_default();
+        assert_eq!(opening.hashtags(), ["release"]);
+        let underscored = rich_body("see #release_notes", Some("<p>see <b>#release_notes</b></p>")).unwrap_or_default();
+        assert_eq!(underscored.hashtags(), ["release_notes"]);
+    }
+
+    #[test]
+    fn a_hashtag_in_a_spoiler_should_not_be_offered() {
+        let html = r#"<p>see <span data-mx-spoiler="">#secret</span></p>"#;
+        assert!(rich_body("see #secret", Some(html)).unwrap_or_default().hashtags().is_empty());
+    }
+
+    #[test]
+    fn a_hashtag_in_code_should_stay_as_written() {
+        let rich = rich_body("x", Some("<pre><code>#not-a-tag\n</code></pre>")).unwrap_or_default();
+        assert!(links(&rich.edit).is_empty());
     }
 
     fn text(body: &str, html: &str) -> TimelineItem {

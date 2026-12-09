@@ -20,6 +20,7 @@ pub mod emoticons;
 pub mod engine;
 pub mod geo;
 pub mod gif_search;
+pub mod hashtags;
 pub mod html;
 pub mod markdown;
 pub mod math;

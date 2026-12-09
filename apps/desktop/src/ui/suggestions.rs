@@ -1,4 +1,4 @@
-//! The list of suggestions over a composer while a mention, room, emoji or command is typed
+//! The list of suggestions over a composer while a mention, room, hashtag, emoji or command is typed
 //! (`state::suggest`): people and rooms with their pictures, emoji with their short codes,
 //! commands with what they take and do. Up and Down move, Tab or Enter take, Escape hides it;
 //! a press takes one. It sits on the composer's frame and leaves the field the keyboard.
@@ -25,7 +25,16 @@ fn list(s: &State, target: ComposerTarget, p: &Palette) -> Option<El> {
     let selected = s.composer(target).suggest.selected(&query, found.len());
     let title = match query.trigger {
         Trigger::Person => t!("suggest.people"),
-        Trigger::Room => t!("suggest.rooms"),
+        // After `#`: hashtags, rooms, or both.
+        Trigger::Room => {
+            let tags = found.iter().any(|found| matches!(found, Suggestion::Tag(_)));
+            let rooms = found.iter().any(|found| matches!(found, Suggestion::Room { .. }));
+            match (tags, rooms) {
+                (true, true) => t!("suggest.hashtags_rooms"),
+                (true, false) => t!("suggest.hashtags"),
+                _ => t!("suggest.rooms"),
+            }
+        }
         Trigger::Emoji => t!("suggest.emoji"),
         Trigger::Command => t!("suggest.commands"),
     };
@@ -91,6 +100,11 @@ fn entry(s: &State, suggestion: &Suggestion, p: &Palette) -> El {
             media_avatar(room_id, name, avatar.as_ref(), &s.media, 24.0).radius(6.0),
             format!("#{name}"),
             String::new(),
+        ),
+        Suggestion::Tag(tag) => (
+            el().size(24.0, 24.0).center().child(text("#").font(font::BODY_STRONG).color(p.text_muted)),
+            format!("#{tag}"),
+            t!("suggest.hashtag").to_owned(),
         ),
         Suggestion::Emoji { emoji, code } => {
             (text(*emoji).font(rune::TextStyle::new(20.0, 400.0)).w(24.0), format!(":{code}:"), String::new())

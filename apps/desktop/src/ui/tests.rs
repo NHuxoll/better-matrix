@@ -257,10 +257,17 @@ fn switching_scopes_should_show_the_new_overview_at_once() {
     assert_eq!(rt.presented("overview-hero").unwrap().1, 1.0);
 }
 
+/// Lets a reached "New" divider's stay run out: its fade starts the next frame.
+fn pass_the_stay(rt: &mut Runtime<State>) {
+    rt.frame(1.0 / 60.0);
+    rt.frame(crate::state::READ_MARKER_STAY);
+}
+
 #[test]
 fn a_fading_new_marker_should_stay_between_messages() {
     let mut rt = runtime(unread_timeline);
     rt.update(|s, _| s.focus_changed(true));
+    pass_the_stay(&mut rt);
     let mut fading_frames = 0;
     for frame in 0..240 {
         rt.frame(1.0 / 60.0);
@@ -283,10 +290,11 @@ fn reduced_motion_should_fade_the_new_marker_out_quickly() {
     rt.set_system_reduced_motion(true);
     rt.frame(1.0 / 60.0);
     rt.update(|s, _| s.focus_changed(true));
+    pass_the_stay(&mut rt);
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
-    let (_, opacity) = rt.presented("new-marker").expect("the divider's space");
+    let opacity = rt.presented("new-marker").map_or(0.0, |(_, opacity)| opacity);
     assert!(opacity < 0.01, "reduced motion should not fade for 2.5 seconds: {opacity}");
 }
 
@@ -354,6 +362,7 @@ fn marker_changed(s: &mut State, tx: &mut rune::Tx, diffs: Vec<TimelineDiff>) {
 fn fading_timeline() -> Runtime<State> {
     let mut rt = runtime(unread_timeline);
     rt.update(|s, _| s.focus_changed(true));
+    pass_the_stay(&mut rt);
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
@@ -1951,7 +1960,7 @@ fn picking_a_suggested_status_message_should_leave_time_to_choose_its_expiry() {
     press(&mut rt, "account-button");
     press(&mut rt, "status-message");
     press(&mut rt, "status-suggestion-vacation");
-    assert_eq!(rt.state.status_edit.text, "🌴 On vacation");
+    assert_eq!(rt.state.status_draft_message(), "🌴 On vacation");
     assert!(rt.find("status-expiry").is_some());
     press(&mut rt, "status-message-save");
     assert_eq!(rt.state.active_account().and_then(|a| a.status_message()), Some("🌴 On vacation"));
@@ -2798,6 +2807,7 @@ fn the_profile_of_someone_the_member_list_lacks_should_still_offer_the_member_me
 fn history_landing_while_the_new_marker_fades_should_keep_the_fade() {
     let mut rt = window_runtime(unread_timeline);
     rt.update(|s, _| s.focus_changed(true));
+    pass_the_stay(&mut rt);
     for _ in 0..10 {
         rt.frame(1.0 / 60.0);
     }
@@ -2814,10 +2824,11 @@ fn history_landing_while_the_new_marker_fades_should_keep_the_fade() {
 #[test]
 fn history_landing_as_the_new_marker_starts_fading_should_keep_the_fade() {
     let mut rt = window_runtime(unread_timeline);
-    rt.update(|s, tx| {
-        s.focus_changed(true);
-        marker_changed(s, tx, vec![TimelineDiff::PushFront(short_message("older", 0))]);
-    });
+    rt.update(|s, _| s.focus_changed(true));
+    rt.frame(1.0 / 60.0);
+    // Just short of the stay's end; the history lands in the frame the fade is due.
+    rt.frame(crate::state::READ_MARKER_STAY - 1.0 / 120.0);
+    rt.update(|s, tx| marker_changed(s, tx, vec![TimelineDiff::PushFront(short_message("older", 0))]));
     rt.frame(1.0 / 60.0);
     let older = rt.presented("msg-older").expect("the older message").0[3];
     let mut seen = Vec::new();
@@ -2828,6 +2839,22 @@ fn history_landing_as_the_new_marker_starts_fading_should_keep_the_fade() {
     let settled = rt.presented("msg-older").unwrap().0[3];
     assert!((older - settled).abs() < 0.5, "the history eased in: {older} of {settled}");
     assert!(seen.iter().any(|opacity| *opacity > 0.05 && *opacity < 0.95), "the fade was cut: {seen:?}");
+}
+
+#[test]
+fn history_landing_as_the_new_marker_fade_ends_should_keep_its_row_a_frame() {
+    let mut rt = window_runtime(unread_timeline);
+    rt.update(|s, _| s.focus_changed(true));
+    pass_the_stay(&mut rt);
+    // Just short of the fade's end; the history lands in the frame the row is due to close.
+    rt.frame(f64::from(crate::state::READ_MARKER_FADE) - 1.0 / 120.0);
+    rt.update(|s, tx| marker_changed(s, tx, vec![TimelineDiff::PushFront(short_message("older", 0))]));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("new-marker").is_some(), "the row closes after the landing, not with it");
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.find("new-marker").is_none(), "the row closes the frame after");
 }
 
 #[test]
@@ -2934,7 +2961,7 @@ fn choosing_where_media_shows_should_select_it() {
 fn keeping_read_receipts_private_should_select_it() {
     let mut rt = runtime(|s| {
         demo::safety(s);
-        let safety = matrix_core::Safety::default();
+        let safety = matrix_core::Safety { send_read_receipts: true, ..matrix_core::Safety::default() };
         s.apply(Event::Safety { account: AccountId::new(demo::ADA), safety }, &mut rune::Tx::default());
     });
     // Tall enough that the card shows without scrolling.
@@ -4469,17 +4496,28 @@ fn a_gif_before_its_first_frame_should_keep_its_placeholders_ground() {
 }
 
 #[test]
-fn a_faded_new_marker_should_keep_its_space_while_on_screen() {
+fn a_reached_new_marker_should_keep_its_place_until_its_fade_ends() {
     let mut rt = runtime(unread_timeline);
     let after = rt.presented("msg-after").unwrap().0;
     rt.update(|s, _| s.focus_changed(true));
-    for frame in 0..240 {
+    pass_the_stay(&mut rt);
+    // The fade takes 2.5 s: 150 frames.
+    for frame in 0..140 {
         rt.frame(1.0 / 60.0);
         let now = rt.presented("msg-after").unwrap().0;
         assert!((now[1] - after[1]).abs() < 0.5, "frame {frame}: the message moved from {} to {}", after[1], now[1]);
     }
-    let (_, opacity) = rt.presented("new-marker").expect("the divider's space");
-    assert!(opacity < 0.01, "the divider faded: {opacity}");
+}
+
+#[test]
+fn a_faded_new_marker_should_close_its_space() {
+    let mut rt = runtime(unread_timeline);
+    rt.update(|s, _| s.focus_changed(true));
+    pass_the_stay(&mut rt);
+    for _ in 0..240 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.find("new-marker").is_none(), "no blank space stays between the messages");
 }
 
 /// Many messages, the "New" divider, then a few: the divider shows at the bottom, and
@@ -4501,24 +4539,10 @@ fn long_unread_timeline(s: &mut State) {
 }
 
 #[test]
-fn a_faded_new_marker_should_leave_once_out_of_view() {
-    let mut rt = runtime(long_unread_timeline);
-    rt.update(|s, _| s.focus_changed(true));
-    for _ in 0..240 {
-        rt.frame(1.0 / 60.0);
-    }
-    assert!(rt.presented("new-marker").is_some(), "the faded divider keeps its space on screen");
-    rt.update(|_, tx| tx.scroll_to_instant("timeline", 0.0, 0.0));
-    for _ in 0..60 {
-        rt.frame(1.0 / 60.0);
-    }
-    assert!(rt.find("new-marker").is_none(), "the divider leaves once scrolled away");
-}
-
-#[test]
 fn a_new_marker_scrolled_away_while_fading_should_leave_when_its_fade_ends() {
     let mut rt = runtime(long_unread_timeline);
     rt.update(|s, _| s.focus_changed(true));
+    pass_the_stay(&mut rt);
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
@@ -5967,4 +5991,153 @@ fn a_room_added_to_home_should_offer_removing_it_from_home() {
         s.toggle_room_menu("!meetup:example.org");
     });
     assert!(rt.find("room-menu-remove-home").is_some());
+}
+
+#[test]
+fn the_rail_should_badge_the_emoji_the_status_message_starts_with() {
+    let rt = runtime(|s| s.set_status_message(&AccountId::new(demo::ADA), "🌴 On vacation"));
+    assert!(rt.find(super::rail::STATUS_EMOJI).is_some());
+    let elements = rt.elements();
+    let button = elements.iter().find(|element| element.key.as_deref() == Some(super::rail::ACCOUNT_BUTTON));
+    assert_eq!(button.and_then(|button| button.help.as_deref()), Some("🌴 On vacation"));
+}
+
+#[test]
+fn a_status_message_past_its_deadline_should_leave_the_rail_before_the_server_clears_it() {
+    let rt = runtime(|s| {
+        let ada = AccountId::new(demo::ADA);
+        s.set_status_message(&ada, "🍕 Lunch");
+        let expiry = matrix_core::status::StatusMessageExpiry { message: "🍕 Lunch".into(), clear_at_ms: 1 };
+        s.apply(Event::StatusMessageExpiry { account: ada, expiry: Some(expiry) }, &mut rune::Tx::default());
+    });
+    assert!(rt.find(super::rail::STATUS_EMOJI).is_none());
+    let elements = rt.elements();
+    let button = elements.iter().find(|element| element.key.as_deref() == Some(super::rail::ACCOUNT_BUTTON));
+    assert_eq!(button.and_then(|button| button.help.as_deref()), None);
+}
+
+#[test]
+fn a_status_message_without_an_emoji_should_leave_the_rail_unbadged() {
+    let rt = runtime(|s| s.set_status_message(&AccountId::new(demo::ADA), "Back at 3"));
+    assert!(rt.find(super::rail::STATUS_EMOJI).is_none());
+}
+
+#[test]
+fn clearing_the_status_message_should_take_its_badge_off_the_rail() {
+    let mut rt = runtime(|s| s.set_status_message(&AccountId::new(demo::ADA), "🌴 On vacation"));
+    rt.update(|s, _| s.set_status_message(&AccountId::new(demo::ADA), ""));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find(super::rail::STATUS_EMOJI).is_none());
+}
+
+#[test]
+fn a_saved_status_message_should_be_offered_again_with_how_long_it_lasted() {
+    let mut rt = runtime(|_| {});
+    press(&mut rt, "account-button");
+    press(&mut rt, "status-message");
+    press(&mut rt, "status-suggestion-meeting");
+    rt.update(|s, _| s.choose_status_expiry(crate::state::StatusExpiry::Hour));
+    press(&mut rt, "status-message-save");
+    // The server takes it.
+    let ada = AccountId::new(demo::ADA);
+    let request = rt.state.accounts.get(&ada).and_then(|account| account.saving_status_message);
+    if let Some(request) = request {
+        rt.update(|s, tx| s.apply(Event::Finished { request, result: Ok(()) }, tx));
+    }
+    press(&mut rt, "account-button");
+    press(&mut rt, "status-message");
+    press(&mut rt, "status-recent-0");
+    assert_eq!(rt.state.status_draft_message(), "📅 In a meeting");
+    assert_eq!(rt.state.status_expiry.choice, crate::state::StatusExpiry::Hour);
+}
+
+#[test]
+fn a_status_messages_emoji_should_be_its_fields_button() {
+    let mut rt = runtime(|s| s.set_status_message(&AccountId::new(demo::ADA), "🏠 Working from home"));
+    press(&mut rt, "account-button");
+    press(&mut rt, "status-message");
+    assert_eq!(rt.state.status_edit.text, "Working from home", "the field holds the words alone");
+    let elements = rt.elements();
+    let button = elements.iter().position(|element| element.key.as_deref() == Some("status-message-emoji"));
+    assert!(elements.iter().any(|element| element.parent == button && element.text.as_deref() == Some("🏠")));
+}
+
+#[test]
+fn the_filter_should_list_only_unread_chats() {
+    let mut rt = runtime(|_| {});
+    assert!(rt.find("room-!lab:example.org").is_some());
+    press(&mut rt, super::sidebar::FILTER);
+    press(&mut rt, "sidebar-filter-unread");
+    assert!(rt.find("filter-menu").is_none(), "picking closes the menu");
+    assert!(rt.find("room-!lab:example.org").is_none(), "read, it is filtered out");
+    assert!(rt.find("room-!dm-grace:example.org").is_some(), "unread, it stays");
+    assert!(rt.find("sidebar-filter-on").is_some(), "the button shows a filter applies");
+}
+
+#[test]
+fn the_filter_should_keep_the_open_chat_listed() {
+    let rt = runtime(|s| {
+        s.select_room("!lab:example.org");
+        s.filter_rooms(crate::state::RoomFilter::Unread);
+    });
+    assert!(rt.find("room-!lab:example.org").is_some());
+}
+
+#[test]
+fn the_people_filter_should_not_list_an_open_room() {
+    let rt = runtime(|s| {
+        s.select_room("!lab:example.org");
+        s.filter_rooms(crate::state::RoomFilter::People);
+    });
+    assert!(rt.find("room-!lab:example.org").is_none());
+}
+
+#[test]
+fn a_filter_matching_nothing_should_offer_every_chat_again() {
+    let mut rt = runtime(|s| s.filter_rooms(crate::state::RoomFilter::Favourites));
+    assert!(rt.find("sidebar-filter-empty").is_some());
+    press(&mut rt, "sidebar-filter-clear");
+    assert_eq!(rt.state.room_filter, crate::state::RoomFilter::All);
+    assert!(rt.find("room-!lab:example.org").is_some());
+}
+
+#[test]
+fn the_people_filter_should_list_direct_chats_alone() {
+    let rt = runtime(|s| s.filter_rooms(crate::state::RoomFilter::People));
+    assert!(rt.find("room-!dm-alan:example.org").is_some());
+    assert!(rt.find("room-!lab:example.org").is_none());
+}
+
+#[test]
+fn pressing_a_hashtag_should_search_every_chat_for_it() {
+    let mut rt = runtime(|s| s.select_room("!general:example.org"));
+    rt.update(|s, tx| s.open_link(&crate::state::hashtag_link("#release"), tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.popover, Some(crate::state::Popover::Search));
+    assert_eq!(rt.state.search.message_words(), "#release");
+    assert!(!rt.state.search.limited(), "every chat of the account");
+}
+
+#[test]
+fn typing_a_hash_should_offer_the_hashtags_seen() {
+    let rt = runtime(|s| {
+        s.select_room("!general:example.org");
+        s.composer.edit.focused = true;
+        s.composer.edit.insert("see #rel");
+    });
+    let found = rt.state.suggestions(crate::state::ComposerTarget::Room).map(|(_, found)| found).unwrap_or_default();
+    assert_eq!(found.first(), Some(&crate::state::Suggestion::Tag("release".into())));
+}
+
+#[test]
+fn picking_a_hashtag_should_write_it_out() {
+    let mut rt = runtime(|s| {
+        s.select_room("!general:example.org");
+        s.composer.edit.focused = true;
+        s.composer.edit.insert("see #rel");
+    });
+    rt.update(|s, _| {
+        s.pick_suggestion(crate::state::ComposerTarget::Room, &crate::state::Suggestion::Tag("release".into()))
+    });
+    assert_eq!(rt.state.composer.edit.text, "see #release ");
 }

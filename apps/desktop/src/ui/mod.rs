@@ -126,6 +126,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         (Some(Popover::SectionMenu(id)), Some(account)) => vec![sidebar::section_menu(s, account, id, &p)],
         (Some(Popover::NewChat), Some(account)) => vec![sidebar::new_chat_panel(s, account, &p)],
         (Some(Popover::CreateMenu), Some(account)) => vec![sidebar::create_menu(s, account, &p)],
+        (Some(Popover::RoomFilter), Some(_)) => vec![sidebar::filter_menu(s, &p)],
         (Some(Popover::SpaceMenu(id)), Some(account)) => vec![rail::space_menu(account, id, &p)],
         (Some(Popover::CallDevices(kind)), _) => vec![call::device_menu(s, *kind, &p)],
         (Some(Popover::CallLayout), _) => s.call_here().map(|call| call::layout_menu(call, &p)).into_iter().collect(),

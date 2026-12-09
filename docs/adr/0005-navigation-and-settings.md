@@ -107,8 +107,16 @@ Date: 2026-11-22
     the section's right-click menu; deleting returns its rooms to the built-in ones.
   - Drag and drop uses `on_drag`; rows report rects via `on_layout_tx` with `live_only`. A press
     that moves no more than 4 points stays a press. Sections reorder but never nest.
-- **Sidebar header:** the scope's name, a new direct chat button, and "+" (see
-  [0008](0008-people-and-rooms.md)).
+- **Sidebar header:** the scope's name, the filter button, a new direct chat button, and "+"
+  (see [0008](0008-people-and-rooms.md)).
+- **Room filter** (`RoomFilter`, `sections::filtered`): the filter button's menu narrows the
+  sidebar to unread chats (`wants_attention`), mentions, people (direct chats), rooms or
+  favourites, one at a time, as Element's quick filters do. It applies to every scope of every
+  account and lasts until the app quits; nothing is saved. Sections left empty, the drafts row,
+  invitations and "New section" hide while one applies; under Unread and Mentions the open chat
+  stays listed, so reading it doesn't drop it. The button takes an accent fill and dot while a filter
+  applies, and a filter that leaves nothing offers to show every chat. Dragging rooms and
+  sections is off while filtered, as drop places count rows the filter hides.
 - **Desktop pane widths:** the sidebar's right edge and the side panel's or thread's left
   edge are six-point drag handles with the column-resize cursor. Arrow keys adjust a focused
   handle by ten points (Right/Up widens, Left/Down narrows); Home and End choose its limits.

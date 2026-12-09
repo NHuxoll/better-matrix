@@ -61,14 +61,14 @@ describe('changeSafety', () => {
     expect(safetyOf(store).hide_stranger_invites).toBe(true);
   });
 
-  it('keeping read receipts private should show at once', () => {
+  it('sending read receipts should show at once', () => {
     const { store, sent } = setup();
-    void changeSafety(store, ADA, { type: 'SendReadReceipts', data: false });
+    void changeSafety(store, ADA, { type: 'SendReadReceipts', data: true });
     expect(sent.at(-1)!.command).toEqual({
       type: 'SetSafety',
-      data: { account: ADA, change: { type: 'SendReadReceipts', data: false } },
+      data: { account: ADA, change: { type: 'SendReadReceipts', data: true } },
     });
-    expect(safetyOf(store).send_read_receipts).toBe(false);
+    expect(safetyOf(store).send_read_receipts).toBe(true);
   });
 
   it('a change that fails to save should be put back and say why', async () => {

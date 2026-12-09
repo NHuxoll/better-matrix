@@ -29,7 +29,13 @@ impl Homeserver {
                 return json!({});
             }
             if line.starts_with("GET") && path.contains("/account_data/") {
-                return stored.lock().unwrap().get(&path).cloned().unwrap_or_else(
+                // What was saved, else what the sync brings.
+                let synced = || {
+                    let kind = path.rsplit('/').next().unwrap_or_default();
+                    let mut events = account_data.as_array().into_iter().flatten();
+                    events.find(|event| event["type"] == kind).map(|event| event["content"].clone())
+                };
+                return stored.lock().unwrap().get(&path).cloned().or_else(synced).unwrap_or_else(
                     || json!({ crate::test_server::NOT_FOUND_STATUS: true, "errcode": "M_NOT_FOUND", "error": "none" }),
                 );
             }
@@ -338,10 +344,19 @@ async fn two_quick_choices_of_one_setting_should_end_on_the_later() {
 }
 
 #[test]
-fn read_receipts_should_go_out_unless_elements_setting_turns_them_off() {
-    assert!(read(&Value::Null, &Value::Null, &Value::Null, &json!({ "other": 1 })).send_read_receipts);
-    let settings = json!({ "sendReadReceipts": false });
-    assert!(!read(&Value::Null, &Value::Null, &Value::Null, &settings).send_read_receipts);
+fn read_receipts_should_stay_private_unless_elements_setting_turns_them_on() {
+    assert!(!read(&Value::Null, &Value::Null, &Value::Null, &json!({ "other": 1 })).send_read_receipts);
+    let off = json!({ "sendReadReceipts": false });
+    assert!(!read(&Value::Null, &Value::Null, &Value::Null, &off).send_read_receipts);
+    let on = json!({ "sendReadReceipts": true });
+    assert!(read(&Value::Null, &Value::Null, &Value::Null, &on).send_read_receipts);
+}
+
+#[tokio::test]
+async fn reads_should_go_out_private_while_no_choice_is_saved() {
+    let server = Homeserver::new(json!([]));
+    let account = server.synced_account().await;
+    assert_eq!(account.read_receipt_type().await, ReceiptType::ReadPrivate);
 }
 
 #[test]
@@ -363,7 +378,7 @@ async fn keeping_read_receipts_private_should_save_elements_setting_keeping_its_
 
 #[tokio::test]
 async fn reads_should_go_out_private_once_the_user_keeps_them_private() {
-    let server = Homeserver::new(json!([]));
+    let server = Homeserver::new(json!([{ "type": ELEMENT_SETTINGS, "content": { "sendReadReceipts": true } }]));
     let account = server.synced_account().await;
     assert_eq!(account.read_receipt_type().await, ReceiptType::Read);
     account.change_safety(&SafetyChange::SendReadReceipts(false)).await.unwrap();
@@ -389,13 +404,15 @@ async fn an_opt_out_synced_from_another_session_should_win_over_the_servers_answ
 async fn a_read_before_the_choice_syncs_here_should_follow_the_servers_copy() {
     let server = Homeserver::new(json!([]));
     let account = server.synced_account().await;
+    // This device's copy lets them go: only the server's copy can keep the read private.
+    sync_here(&account, json!({ "sendReadReceipts": true })).await;
     account.save_account_data(ELEMENT_SETTINGS, &json!({ "sendReadReceipts": false })).await.unwrap();
     assert_eq!(account.read_receipt_type().await, ReceiptType::ReadPrivate);
 }
 
 #[tokio::test]
 async fn a_read_while_an_opt_out_waits_its_turn_should_go_out_private() {
-    let server = Homeserver::new(json!([]));
+    let server = Homeserver::new(json!([{ "type": ELEMENT_SETTINGS, "content": { "sendReadReceipts": true } }]));
     let account = server.synced_account().await;
     let opting_out = account.opting_out();
     assert_eq!(account.read_receipt_type().await, ReceiptType::ReadPrivate);
@@ -405,7 +422,7 @@ async fn a_read_while_an_opt_out_waits_its_turn_should_go_out_private() {
 
 #[tokio::test]
 async fn a_sync_bringing_elements_settings_should_make_the_next_read_ask_the_server_again() {
-    let server = Homeserver::new(json!([]));
+    let server = Homeserver::new(json!([{ "type": ELEMENT_SETTINGS, "content": { "sendReadReceipts": true } }]));
     let account = server.synced_account().await;
     assert_eq!(account.read_receipt_type().await, ReceiptType::Read);
     account.save_account_data(ELEMENT_SETTINGS, &json!({ "sendReadReceipts": false })).await.unwrap();
@@ -422,7 +439,17 @@ async fn a_read_should_go_out_private_while_the_server_cant_say_what_the_user_ch
         crate::test_server::thread_response(request)
     });
     let account = Account::for_test(&server.url()).await;
+    // This device's copy lets them go: only the server's silence can keep the read private.
+    sync_here(&account, json!({ "sendReadReceipts": true })).await;
     assert_eq!(account.read_receipt_type().await, ReceiptType::ReadPrivate);
+}
+
+/// Stores Element's settings in this device's copy as a sync would, without asking the server.
+async fn sync_here(account: &Account, settings: Value) {
+    let synced = Raw::new(&json!({ "type": ELEMENT_SETTINGS, "content": settings })).unwrap().cast_unchecked();
+    let mut changes = matrix_sdk_base::StateChanges::default();
+    changes.account_data.insert(GlobalAccountDataEventType::from(ELEMENT_SETTINGS), synced);
+    account.client().state_store().save_changes(&changes).await.unwrap();
 }
 
 /// A homeserver whose first read of Element's settings answers `true` only once the test lets it
@@ -469,6 +496,7 @@ impl HeldSettings {
 async fn a_read_whose_answer_a_sync_overtook_should_go_out_private() {
     let server = HeldSettings::new(json!({ "sendReadReceipts": false }));
     let account = Account::for_test(&server.server.url()).await;
+    sync_here(&account, json!({ "sendReadReceipts": true })).await;
     let read = server.read_held(&account).await;
     account.receipts.forget();
     server.release.send(()).unwrap();
@@ -479,6 +507,7 @@ async fn a_read_whose_answer_a_sync_overtook_should_go_out_private() {
 async fn an_older_answer_should_not_replace_an_opt_out_saved_after_it_was_asked() {
     let server = HeldSettings::new(json!({ "sendReadReceipts": false }));
     let account = Account::for_test(&server.server.url()).await;
+    sync_here(&account, json!({ "sendReadReceipts": true })).await;
     let read = server.read_held(&account).await;
     account.receipts.saved(false);
     server.release.send(()).unwrap();
@@ -490,6 +519,8 @@ async fn an_older_answer_should_not_replace_an_opt_out_saved_after_it_was_asked(
 async fn an_opt_out_whose_answer_was_lost_should_make_the_next_read_ask_the_server() {
     let server = HeldSettings::new(json!({ "sendReadReceipts": false }));
     let account = Account::for_test(&server.server.url()).await;
+    // This device's copy lets them go: only asking the server again can keep the read private.
+    sync_here(&account, json!({ "sendReadReceipts": true })).await;
     server.release.send(()).unwrap();
     account.receipts.saved(true);
     assert!(account.change_safety(&SafetyChange::SendReadReceipts(false)).await.is_err());
@@ -500,13 +531,9 @@ async fn an_opt_out_whose_answer_was_lost_should_make_the_next_read_ask_the_serv
 async fn a_read_should_go_out_private_when_an_opt_out_syncs_here_while_it_asks_the_server() {
     let server = HeldSettings::new(json!({ "sendReadReceipts": false }));
     let account = Account::for_test(&server.server.url()).await;
+    sync_here(&account, json!({ "sendReadReceipts": true })).await;
     let read = server.read_held(&account).await;
-    let synced = Raw::new(&json!({ "type": ELEMENT_SETTINGS, "content": { "sendReadReceipts": false } }))
-        .unwrap()
-        .cast_unchecked();
-    let mut changes = matrix_sdk_base::StateChanges::default();
-    changes.account_data.insert(GlobalAccountDataEventType::from(ELEMENT_SETTINGS), synced);
-    account.client().state_store().save_changes(&changes).await.unwrap();
+    sync_here(&account, json!({ "sendReadReceipts": false })).await;
     server.release.send(()).unwrap();
     assert_eq!(read.await.unwrap(), ReceiptType::ReadPrivate);
 }

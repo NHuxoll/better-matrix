@@ -8,14 +8,16 @@ use super::components::{NavEmphasis, badge, media_avatar, nav_row, nav_tag, tagg
 use super::icons;
 use super::theme::{Palette, font};
 use crate::state::{
-    AccountData, Dragged, DropTarget, FAVOURITES, LOW_PRIORITY, Popover, ROOMS, Scope, SectionView, State, is_builtin,
-    sections, wants_attention,
+    AccountData, Dragged, DropTarget, FAVOURITES, LOW_PRIORITY, Popover, ROOMS, RoomFilter, Scope, SectionView, State,
+    filtered, is_builtin, sections, wants_attention,
 };
 
 /// The new-chat button's key, which its search anchors to.
 const NEW_CHAT: &str = "sidebar-new-chat";
 /// The create button's key, which its menu anchors to.
 const CREATE: &str = "sidebar-create";
+/// The filter button's key, which its menu anchors to.
+pub const FILTER: &str = "sidebar-filter";
 
 pub fn sidebar(s: &State, account: &AccountData, p: &Palette) -> El {
     let scope = s.active_scope();
@@ -23,7 +25,7 @@ pub fn sidebar(s: &State, account: &AccountData, p: &Palette) -> El {
         Scope::Home => t!("common.home").to_owned(),
         Scope::Space(id) => account.space(id).map_or_else(|| id.clone(), |space| space.name.clone()),
     };
-    // The scope's name (which shows its overview), then new chat and the create menu.
+    // The scope's name (which shows its overview), then the filter, new chat and the create menu.
     let action = |glyph: &'static rune::Icon, label: &str, key: &str, open: bool| {
         el().key(key.to_owned())
             .size(30.0, 30.0)
@@ -37,6 +39,20 @@ pub fn sidebar(s: &State, account: &AccountData, p: &Palette) -> El {
             .help(label.to_owned())
             .child(icon(glyph, 18.0).color(p.sidebar_text))
     };
+    let filter = s.room_filter;
+    // A filter applying lights the button in the accent, as the list is not all there is.
+    let filter_label = match filter {
+        RoomFilter::All => t!("sidebar.filter").to_owned(),
+        other => format!("{} · {}", t!("sidebar.filter"), filter_label(other)),
+    };
+    let mut filter_button = action(&icons::FILTER, &filter_label, FILTER, s.popover == Some(Popover::RoomFilter))
+        .expanded(s.popover == Some(Popover::RoomFilter))
+        .on_press(|s: &mut State| s.toggle_popover(Popover::RoomFilter));
+    if filter != RoomFilter::All {
+        filter_button = filter_button
+            .fill(p.accent.alpha(0.15))
+            .child(el().key("sidebar-filter-on").size(7.0, 7.0).radius(3.5).fill(p.accent).absolute(21.0, 3.0));
+    }
     let header = row()
         .key("sidebar-header")
         .w_full()
@@ -62,6 +78,7 @@ pub fn sidebar(s: &State, account: &AccountData, p: &Palette) -> El {
                 .on_press_tx(crate::state::navigate(State::show_overview))
                 .child(text(title).font(font::WORKSPACE).color(p.sidebar_text).truncate()),
         )
+        .child(filter_button)
         .child(
             action(&icons::CHAT, t!("create.chat"), NEW_CHAT, s.popover == Some(Popover::NewChat))
                 .on_press(State::open_new_chat),
@@ -76,17 +93,41 @@ pub fn sidebar(s: &State, account: &AccountData, p: &Palette) -> El {
     // The user's own notes and unsent drafts, above everything.
     let mut top = col().w_full().gap(2.0);
     let mut tops = false;
+    let filtering = filter != RoomFilter::All;
     if let Some(room) = crate::state::note_to_self(account, &scope) {
         let selected = open == Some(room.room_id.as_str());
-        top = top.child(col().key(NOTE_TO_SELF_ROW).w_full().child(room_row(room, None, None, selected, false, s, p)));
-        tops = true;
+        if filter.lists(room, open) {
+            let row = room_row(room, None, None, selected, false, s, p);
+            top = top.child(col().key(NOTE_TO_SELF_ROW).w_full().child(row));
+            tops = true;
+        }
     }
-    if let Some(drafts) = drafts_row(s, account, p) {
+    // Drafts and invitations are not chats a filter picks: a filtered list leaves them out.
+    if let Some(drafts) = drafts_row(s, account, p).filter(|_| !filtering) {
         top = top.child(drafts);
         tops = true;
     }
     list = list.children(tops.then_some(top));
-    list = list.children(super::room_discovery::invitations(s, account, p));
+    if !filtering {
+        list = list.children(super::room_discovery::invitations(s, account, p));
+    }
+    let views = filtered(sections(account, &account.sidebar, &scope), filter, open);
+    if filtering && views.is_empty() && !tops {
+        list = list.child(
+            col()
+                .key("sidebar-filter-empty")
+                .w_full()
+                .px(12.0)
+                .py(8.0)
+                .gap(8.0)
+                .child(text(t!("sidebar.filter_empty")).font(font::NAV).color(p.sidebar_text_muted).wrap())
+                .child(
+                    super::components::button(t!("sidebar.filter_clear"), super::components::ButtonKind::Link, true, p)
+                        .key("sidebar-filter-clear")
+                        .on_press(|s: &mut State| s.filter_rooms(RoomFilter::All)),
+                ),
+        );
+    }
     if account.rooms.is_empty() {
         list = list.child(text(t!("sidebar.syncing")).font(font::NAV).color(p.sidebar_text_muted).px(12.0));
     }
@@ -98,7 +139,7 @@ pub fn sidebar(s: &State, account: &AccountData, p: &Palette) -> El {
     // Where a dragged section would land, as a line between sections.
     let line = || row().key("section-drop").w_full().px(8.0).child(el().grow(1.0).h(2.0).radius(1.0).fill(p.accent));
     let mut place = 0;
-    for view in sections(account, &account.sidebar, &scope) {
+    for view in views {
         // The built-in sections show once they hold something; the user's always do.
         if is_builtin(&view.id) && view.rooms.is_empty() {
             continue;
@@ -119,7 +160,7 @@ pub fn sidebar(s: &State, account: &AccountData, p: &Palette) -> El {
     if matches!(target, Some(DropTarget::Section { index }) if *index >= place) {
         list = list.child(line());
     }
-    list = list.child(
+    list = list.children((!filtering).then(|| {
         row()
             .key("add-section")
             .w_full()
@@ -133,8 +174,8 @@ pub fn sidebar(s: &State, account: &AccountData, p: &Palette) -> El {
             .cursor(rune::Cursor::Pointer)
             .child(icon(&icons::PLUS, 14.0).color(p.sidebar_text_muted))
             .child(text(t!("sections.new")).font(font::NAV).color(p.sidebar_text_muted))
-            .on_press(State::new_section),
-    );
+            .on_press(State::new_section)
+    }));
 
     col()
         .key("sidebar")
@@ -564,4 +605,31 @@ pub fn create_menu(s: &State, account: &AccountData, p: &Palette) -> El {
         }
     }
     col().child(panel).anchored(CREATE, rune::Side::Bottom, rune::Align::End, 6.0)
+}
+
+/// The filter menu: which rooms the sidebar lists, one choice at a time.
+pub fn filter_menu(s: &State, p: &Palette) -> El {
+    let mut options = col().w_full().gap(2.0).focus_group().role("listbox").label(t!("sidebar.filter"));
+    for filter in RoomFilter::OPTIONS {
+        let selected = s.room_filter == filter;
+        options = options.child(
+            super::components::select_option(filter_label(filter), None, selected, p)
+                .key(format!("sidebar-filter-{}", filter.id()))
+                .focus_selected(selected)
+                .on_press(move |s: &mut State| s.filter_rooms(filter)),
+        );
+    }
+    let panel = super::components::popover_panel(p).key("filter-menu").w(220.0).child(options);
+    col().child(panel).anchored(FILTER, rune::Side::Bottom, rune::Align::End, 6.0)
+}
+
+fn filter_label(filter: RoomFilter) -> &'static str {
+    match filter {
+        RoomFilter::All => t!("sidebar.filter_all"),
+        RoomFilter::Unread => t!("sidebar.filter_unread"),
+        RoomFilter::Mentions => t!("sidebar.filter_mentions"),
+        RoomFilter::People => t!("sidebar.filter_people"),
+        RoomFilter::Rooms => t!("sidebar.rooms"),
+        RoomFilter::Favourites => t!("sidebar.favourites"),
+    }
 }

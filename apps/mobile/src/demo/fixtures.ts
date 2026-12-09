@@ -581,7 +581,7 @@ function general(): Message[] {
       text('Cross-signing verification passes on Linux, macOS and Windows.'),
       22,
     ],
-    [GRACE, 'Grace Hopper', text("Great, then let's tag it."), 2],
+    [GRACE, 'Grace Hopper', text("Great, then let's tag it. #release"), 2],
     [GRACE, 'Grace Hopper', releasePoll(), 3],
     [ALAN, 'Alan Turing', text(`The release notes are up: ${RELEASE_NOTES}`), 30],
     [ADA, 'Ada Lovelace', text('Thanks everyone, tagging it after lunch.'), 4],

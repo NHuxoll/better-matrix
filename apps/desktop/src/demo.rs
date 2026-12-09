@@ -1134,7 +1134,7 @@ fn work() -> Fixture {
         ),
         (GRACE, "Grace Hopper", text("Nice! Looks good to ship. https://giphy.com/gifs/ship-it-l0MYC0LajbaPoEADu"), 20),
         (ALAN, "Alan Turing", text("Cross-signing verification passes on Linux, macOS and Windows."), 22),
-        (GRACE, "Grace Hopper", text("Great, then let's tag it."), 2),
+        (GRACE, "Grace Hopper", text("Great, then let's tag it. #release"), 2),
         (GRACE, "Grace Hopper", release_poll(), 3),
         (ALAN, "Alan Turing", text(&format!("The release notes are up: {RELEASE_NOTES}")), 30),
     ]);

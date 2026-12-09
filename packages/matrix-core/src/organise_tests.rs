@@ -187,14 +187,18 @@ async fn unmarking_right_after_marking_should_reach_the_server_before_sync_confi
 }
 
 #[tokio::test]
-async fn reading_a_room_should_move_its_receipt_and_fully_read_marker_to_its_latest_message() {
+async fn reading_a_room_should_move_its_private_receipt_and_fully_read_marker_to_its_latest_message() {
     // The synced room holds one message from someone else, which the user hasn't read.
     let (server, sent) = server(json!([{ "type": "m.marked_unread", "content": { "unread": true } }]), json!([]));
     let account = synced(&server).await;
     account.mark_room_read(ROOM).await.expect("mark read");
     let requests = requests(&sent);
     let markers = requests.iter().find(|r| r.starts_with("POST") && r.contains("/read_markers")).expect("markers");
-    assert!(markers.contains(r#""m.fully_read":"$root""#) && markers.contains(r#""m.read":"$root""#), "{markers}");
+    // No receipt choice saved: the read stays private.
+    assert!(
+        markers.contains(r#""m.fully_read":"$root""#) && markers.contains(r#""m.read.private":"$root""#),
+        "{markers}"
+    );
     let flag = requests.iter().find(|r| r.starts_with("PUT") && r.contains("m.marked_unread")).expect("flag set");
     assert!(flag.ends_with(r#"{"unread":false}"#), "{flag}");
 }

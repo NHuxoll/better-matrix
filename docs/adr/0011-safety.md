@@ -57,8 +57,9 @@ Date: 2026-11-22
   - hiding strangers' invitations in `chat.bettermatrix.invites` (`hide_strangers`), which no
     other client reads;
   - read receipts in Element's `im.vector.web.settings` (`sendReadReceipts`), keeping every other
-    field, so Element Web follows the same choice and this app follows Element's. Only `false`
-    turns them off, as Element reads it.
+    field, so Element Web follows the same choice and this app follows Element's. Only `true`
+    turns them on: unlike Element, which sends them while the field is unset, this app keeps
+    them private until the user turns them on (here or in Element).
 - **Ignoring:** offered from the member menu and the person panel (desktop) and the member sheet
   (phones), never for the user themselves; it asks first, as it hides history. Settings → Safety
   lists ignored people with Stop ignoring.
@@ -80,14 +81,13 @@ Date: 2026-11-22
   inviter is known, Ignore: it asks, ignores the inviter, and declines once that is saved (a
   failed save keeps the invitation).
 - **Read receipts:** Settings → Safety offers "Send read receipts" or "Keep them private"
-  (desktop), a switch (phones); on by default. Off, every read (an open timeline's,
+  (desktop), a switch (phones); private by default. Off, every read (an open timeline's,
   `Command::MarkRoomRead`, the command line's `rooms mark-read`) sends its receipt as
   `m.read.private`, never `m.read`; the fully-read marker moves as ADR 0006 says, and others'
   receipts still show. The engine decides per read (`Account::read_receipt_type`), apart from the
   other choices, and errs private: public only when no opt-out is on its way (counted from the
-  moment `SetSafety` arrives, before its turn in the queue), this device's synced copy doesn't
-  turn them off (so another session's opt-out counts as soon as it syncs), and the server's copy
-  lets them go. That copy is read at the first read and kept, tagged with a generation that any
+  moment `SetSafety` arrives, before its turn in the queue), this device's synced copy turns them
+  on (so another session's opt-out counts as soon as it syncs), and the server's copy does too. That copy is read at the first read and kept, tagged with a generation that any
   sync bringing `im.vector.web.settings` bumps (it is read again at the next read) and that the
   user's own save bumps as it stores the saved choice, so an answer read before either never
   counts; a read goes out public only if its generation still holds, and this device's copy

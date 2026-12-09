@@ -62,7 +62,19 @@ Date: 2026-11-22
     made while one save is still pending (offline, say) can end on an earlier one, which shows
     and can be chosen again.
   - Synapse turns Away (`unavailable`) back into online when the user sends a message, types or
-    reads; the next sync or change sets it again. Hidden is not affected. Servers with presence
+    reads. A status chosen here is the user's word, so it holds: when the user's own presence,
+    read again after a sync reports a change, says online while the status is Away and this
+    session announced it, the session announces Away again and reports what the server shows
+    after. It holds the saves' lock, which status-message saves and expiry clears take too, so
+    the message it read and puts back can't overwrite one cleared meanwhile; not the status's
+    lock, so syncs don't wait. A status synced in meanwhile, or a failed announcement, is
+    announced by the next sync. Still online after it means another session is online
+    (Synapse shows the most present) or this one was active meanwhile: it reads and tries again
+    after 30 s, doubling to at most 10 min (a failed check after announcing starts it, a read
+    failing meanwhile doubles it, another status chosen meanwhile ends it), sooner when
+    the server shows something else or a status is announced; a failed announcement hands the
+    retry to the next sync and drops the backoff. Only the chosen status does this; a server's own idle
+    `unavailable` (no status chosen, or Online) still turns online with activity. Hidden is not affected. Servers with presence
     switched off accept the status but show nobody's.
 - **Status message:** what the user says they are up to ("🌴 On vacation"), Matrix presence's
   `status_msg`. An emoji is the message's first character. Both apps can set an optional expiry.
@@ -77,8 +89,17 @@ Date: 2026-11-22
     wait for the lock. Blank clears it; the apps trim it and keep at most 100 characters.
   - On the desktop the account menu shows its message in the first row (× clears it); pressed, the
     menu becomes a field with an emoji button (the picker takes the menu's place and returns to
-    it), a calendar button at the right of the field, four suggestions that fill the field, and
-    Save. The calendar opens a clear-after picker with presets (in one hour, today: the next local
+    it), a calendar button at the right of the field, the account's last five saved messages
+    (Recent, with how long each lasted: an hour, today or this week; a custom deadline is not
+    kept; saved again with its deadline untouched, it keeps the length it had), four suggestions
+    that fill the field, and Save. A message goes into Recent once the server takes it. The
+    message's leading emoji is the field's emoji button rather than text in the field: one
+    typed or pasted at the start moves onto the button, and Backspace before the words takes it
+    off. Recent messages are kept per account in this device's prefs (`RecentStatusMessages`)
+    and forgotten at sign-out. The rail's account button badges the message's leading emoji on
+    its bottom left corner, clear of the status and unread dots, and shows the whole message and
+    its deadline on hover; at the local deadline both go (`live_status_message`; the app wakes
+    for it), before the engine clears the message on the server. The calendar opens a clear-after picker with presets (in one hour, today: the next local
     midnight, this week: the midnight ending Sunday) and an optional date for a custom
     local time. Escape stops writing. The message shows at once,
     over what the engine reports, until the request saving the latest

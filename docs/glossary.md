@@ -29,6 +29,20 @@ it where space is short. `status_message` in code.
 offers one hour, today, this week (until Sunday ends) and a custom date and time. The engine keeps the deadline across restarts and checks
 it while the account is running.
 
+**Recent status messages**
+: The last five status messages the user saved on one account on this device, offered again
+above the suggestions while writing one, each with how long it lasted. `RecentStatusMessages`
+in code.
+
+**Room filter**
+: The sidebar's filter button: it lists only unread chats, mentions, people, rooms or
+favourites, one at a time, until changed. `RoomFilter` in code.
+
+**Hashtag**
+: A word marked with `#` in a message (`#release`). Only text, so every client sees it; this
+app draws it as a link that searches the account's chats for it, and offers the hashtags it has
+seen while a `#` word is typed. `matrix_core::hashtags` in code.
+
 **Presence**
 : Whether someone is around (online, away, offline) as their homeserver says, with their status
 message: a dot on their avatar. Unknown when the server shares none, and then nothing shows.
@@ -645,8 +659,8 @@ Their invitations can be hidden: out of the sidebar and pushes, listed in Settin
 
 **Private read receipts**
 : Reads that only the user's own sessions see (`m.read.private`), sent instead of public `m.read`
-receipts when the user turns read receipts off (`Safety::send_read_receipts`): unread counts stay
-right everywhere, and others' read indicators never show the user.
+receipts unless the user turns read receipts on (`Safety::send_read_receipts`, off by default):
+unread counts stay right everywhere, and others' read indicators never show the user.
 
 **Hidden media**
 : A picture, video, linked GIF or link card image the media choice (`ShowMedia`: always, in

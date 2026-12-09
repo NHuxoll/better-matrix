@@ -10,7 +10,9 @@ use rune::{
 
 use super::theme::{Palette, font};
 use crate::i18n::t;
-use crate::state::{MediaCache, NameFormat, PlacedCode, RichText, SPOILER_LINK, State, mention_name, place_code};
+use crate::state::{
+    HASHTAG_LINK, MediaCache, NameFormat, PlacedCode, RichText, SPOILER_LINK, State, mention_name, place_code,
+};
 
 /// What a message's text needs besides its words: whose it is, who reads it, which spoilers
 /// they revealed, and the custom emoji's pictures.
@@ -212,7 +214,7 @@ fn markdown(
 ) -> El {
     let style = markdown_style(color, p);
     let (me, palette, frame_key) = (look.me.to_owned(), *p, key.to_owned());
-    let source = rules_as_code(diagrams_as_code(named_mentions(source, look.names)));
+    let source = rules_as_code(diagrams_as_code(hashtags_as_links(named_mentions(source, look.names))));
     // Blocks keyed by where they start, as the classic layout keys its lines.
     let blocks: Vec<_> =
         matrix_core::markdown::block_starts(&source).into_iter().map(|at| (at, format!("{key}-{at}"))).collect();
@@ -236,7 +238,9 @@ fn markdown(
         // Only addresses a link may lead to: never the app's own (a spoiler's), which a sender
         // could otherwise write to uncover a spoiler for the reader.
         .on_link_tx(|s: &mut State, url, tx| {
-            if let Some(url) = link_target(url) {
+            if let Some(tag) = url.strip_prefix(HASHTAG_LINK) {
+                s.search_hashtag(tag);
+            } else if let Some(url) = link_target(url) {
                 s.open_link(&url, tx);
             }
         })
@@ -274,30 +278,67 @@ fn markdown(
     )
 }
 
-/// `source` with each mention of a person (a matrix.to link, as [`matrix_core::html::to_markdown`]
-/// writes it: `[words](https://matrix.to/#/@id)`) named as the reader's name format names people
-/// ([`mention_name`]), as mention pills are.
+/// What pads a chip's words inside its link (a narrow no-break space): unlike the chip's painted
+/// padding, it takes room in the line, so the words breathe and neighbouring chips stay apart.
+/// A selection copied by dragging carries it (an accepted limit, until rune-kit pads link chips
+/// itself); Copy text copies the body as sent.
+const CHIP_PAD: char = '\u{202f}';
+/// What ends a chip's words after their padding (a word joiner): not whitespace, so the padding
+/// stays where a block's trailing whitespace is trimmed.
+const CHIP_END: &str = "\u{202f}\u{2060}";
+
+/// `source` with each mention (a matrix.to link, as [`matrix_core::html::to_markdown`] writes
+/// it: `[words](https://matrix.to/#/@id)`) padded as a chip ([`CHIP_PAD`]), a person named as
+/// the reader's name format names people ([`mention_name`]), as mention pills are.
 fn named_mentions<'a>(source: &'a str, names: &NameFormat) -> std::borrow::Cow<'a, str> {
-    if *names == NameFormat::AsSet {
+    let mentions = matrix_core::markdown::mentions(source);
+    if mentions.is_empty() {
         return std::borrow::Cow::Borrowed(source);
     }
-    let mut out = String::new();
+    let mut out = String::with_capacity(source.len() + mentions.len() * 8);
     let mut at = 0;
-    for (words, id) in matrix_core::markdown::mentions(source) {
-        let std::borrow::Cow::Owned(name) = mention_name(&unescaped(&source[words.clone()]), &id, names) else {
-            continue;
-        };
+    for (words, id) in mentions {
         out.push_str(&source[at..words.start]);
-        for c in name.chars() {
-            if c.is_ascii_punctuation() {
-                out.push('\\');
+        out.push(CHIP_PAD);
+        let written = &source[words.clone()];
+        // A person shows in the reader's name format; a room as written.
+        let plain = unescaped(written);
+        let renamed = match id.starts_with('@').then(|| mention_name(&plain, &id, names)) {
+            Some(std::borrow::Cow::Owned(name)) => Some(name),
+            _ => None,
+        };
+        match renamed {
+            Some(name) => {
+                for c in name.chars() {
+                    if c.is_ascii_punctuation() {
+                        out.push('\\');
+                    }
+                    out.push(c);
+                }
             }
-            out.push(c);
+            None => out.push_str(written),
         }
+        out.push_str(CHIP_END);
         at = words.end;
     }
-    if at == 0 {
-        return std::borrow::Cow::Borrowed(source);
+    out.push_str(&source[at..]);
+    std::borrow::Cow::Owned(out)
+}
+
+/// `source` with each hashtag Markdown shows as words written as a link to its search
+/// ([`HASHTAG_LINK`]), so the renderer draws and presses it as one.
+fn hashtags_as_links(source: std::borrow::Cow<'_, str>) -> std::borrow::Cow<'_, str> {
+    let tags = matrix_core::markdown::hashtags(&source);
+    if tags.is_empty() {
+        return source;
+    }
+    let mut out = String::with_capacity(source.len() + tags.len() * 32);
+    let mut at = 0;
+    for found in tags {
+        out.push_str(&source[at..found.range.start]);
+        let words = &source[found.range.clone()];
+        out.push_str(&format!("[{CHIP_PAD}{words}{CHIP_END}](<{}>)", crate::state::hashtag_link(&found.tag)));
+        at = found.range.end;
     }
     out.push_str(&source[at..]);
     std::borrow::Cow::Owned(out)
@@ -416,17 +457,22 @@ fn markdown_style(color: Color, p: &Palette) -> rune_kit::MarkdownStyle {
 }
 
 /// A mention's look in Markdown, as a mention pill's ([`pill`]): a link to a person or room on
-/// matrix.to draws as a chip, filled when it names the reader. Other links keep the link look.
+/// matrix.to draws as a chip, filled when it names the reader; a hashtag as a chip too. Other
+/// links keep the link look. The chip's words carry their padding ([`CHIP_PAD`]).
 fn mention_look(url: &str, me: &str, p: &Palette) -> Option<(Span, rune::LinkPaint)> {
     use matrix_core::LinkTarget;
-    let own = match matrix_core::Permalink::parse(url)?.target {
-        LinkTarget::User(id) => id == me,
-        LinkTarget::Room { event: None, .. } => false,
-        // A link to a message is a link, not a mention.
-        LinkTarget::Room { .. } => return None,
+    let own = if url.starts_with(HASHTAG_LINK) {
+        false
+    } else {
+        match matrix_core::Permalink::parse(url)?.target {
+            LinkTarget::User(id) => id == me,
+            LinkTarget::Room { event: None, .. } => false,
+            // A link to a message is a link, not a mention.
+            LinkTarget::Room { .. } => return None,
+        }
     };
     let (bg, fg) = if own { (p.accent, p.on_accent) } else { (p.accent.alpha(0.14), p.accent) };
-    Some((Span::new(0, 0).bg(bg, 2.0).color(fg), rune::LinkPaint::new().bg(bg.alpha(bg.a * 0.8))))
+    Some((Span::new(0, 0).bg(bg, 1.0).color(fg), rune::LinkPaint::new().bg(bg.alpha(bg.a * 0.8))))
 }
 
 /// Where a link leads, if it may lead anywhere ([`openable`]): an email address in angle
@@ -607,6 +653,11 @@ fn inline(
                 Mark::Code => span.mono().bg(p.surface, 2.0),
                 Mark::Link(url) => {
                     links.push(Link::new(start..end, url.clone()));
+                    // A hashtag is a chip, as a mention's pill is ([`pill`]).
+                    if url.starts_with(HASHTAG_LINK) {
+                        pills.push((start..end, PillStyle::new().bg(p.accent.alpha(0.14)).fg(p.accent)));
+                        continue;
+                    }
                     span.color(p.accent).underline(p.accent.alpha(0.65))
                 }
                 Mark::Strike => {
@@ -943,6 +994,12 @@ mod tests {
     }
 
     #[test]
+    fn a_hashtag_in_markdown_should_link_to_its_search_outside_code() {
+        let linked = hashtags_as_links(std::borrow::Cow::Borrowed("**#news** and `#code`"));
+        assert_eq!(linked, "**[\u{202f}#news\u{202f}\u{2060}](<better-matrix:hashtag/news>)** and `#code`");
+    }
+
+    #[test]
     fn a_mention_link_written_in_code_should_stay_as_written() {
         let source = "`[Doe, Jane](https://matrix.to/#/@jane:x.org)`";
         assert_eq!(named_mentions(source, &NameFormat::CommaToSpace), source);
@@ -1004,9 +1061,12 @@ mod tests {
         let source = "hi [Doe, Jane](https://matrix.to/#/@jane:x.org) and [Ops](https://matrix.to/#/#ops:x.org)";
         assert_eq!(
             named_mentions(source, &NameFormat::CommaToSpace),
-            "hi [Jane Doe](https://matrix.to/#/@jane:x.org) and [Ops](https://matrix.to/#/#ops:x.org)"
+            "hi [\u{202f}Jane Doe\u{202f}\u{2060}](https://matrix.to/#/@jane:x.org) and [\u{202f}Ops\u{202f}\u{2060}](https://matrix.to/#/#ops:x.org)"
         );
-        assert_eq!(named_mentions(source, &NameFormat::AsSet), source);
+        assert_eq!(
+            named_mentions(source, &NameFormat::AsSet),
+            "hi [\u{202f}Doe, Jane\u{202f}\u{2060}](https://matrix.to/#/@jane:x.org) and [\u{202f}Ops\u{202f}\u{2060}](https://matrix.to/#/#ops:x.org)"
+        );
     }
 
     #[test]

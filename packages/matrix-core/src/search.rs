@@ -84,7 +84,7 @@ pub enum Fit {
 /// match. Whitespace separates independent terms; all must match. The phones run the same
 /// vectors.
 pub fn fuzzy_match(text: &str, query: &str) -> Option<FuzzyMatch> {
-    find_terms(text, query.split_whitespace(), Spread::Scattered)
+    find_terms(text, query.split_whitespace(), Spread::Scattered, None)
 }
 
 /// Match each query word as a case- and accent-insensitive run of characters, as message search
@@ -92,7 +92,34 @@ pub fn fuzzy_match(text: &str, query: &str) -> Option<FuzzyMatch> {
 /// find noise. Words in double quotes match together as one phrase. Each term takes its best
 /// fit (a whole word, then a word's start) before its earliest place.
 pub fn word_match(text: &str, query: &str) -> Option<FuzzyMatch> {
-    find_terms(text, phrases(query).iter().map(String::as_str), Spread::Contiguous)
+    find_terms(text, phrases(query).iter().map(String::as_str), Spread::Contiguous, None)
+}
+
+/// [`word_match`], where a hashtag in `query` (quoted or not) matches only a whole hashtag with
+/// that tag: `#ops` finds `#ops`, not `#ops-team` nor the room `#ops:x.org`. Any other `#` in
+/// `query` (`#42`, `C#`) matches as written.
+fn tag_match(text: &str, query: &str) -> Option<FuzzyMatch> {
+    let tags = hashtag_starts(text);
+    find_terms(text, phrases(query).iter().map(String::as_str), Spread::Contiguous, Some(&tags))
+}
+
+/// Whether `query` holds a hashtag, so its matches need [`tag_match`].
+fn asks_hashtags(query: &str) -> bool {
+    let terms = phrases(query);
+    let words = terms.iter().flat_map(|term| term.split_whitespace());
+    words.filter_map(|word| word.strip_prefix('#')).any(crate::hashtags::is_tag)
+}
+
+/// `text`'s hashtags (as Markdown reads them: an escaped `\#` counts) by the character position
+/// of their `#`, each with its tag folded as search compares text ([`fold`]).
+fn hashtag_starts(text: &str) -> HashMap<usize, String> {
+    let mut found: HashMap<usize, String> = crate::hashtags::in_markdown(text)
+        .into_iter()
+        .filter_map(|found| {
+            text[found.range.clone()].find('#').map(|at| (found.range.start + at, fold_text(&found.tag)))
+        })
+        .collect();
+    text.char_indices().enumerate().filter_map(|(i, (at, _))| found.remove(&at).map(|tag| (i, tag))).collect()
 }
 
 /// The double quotes that hold a phrase together in a message search.
@@ -124,7 +151,14 @@ enum Spread {
     Contiguous,
 }
 
-fn find_terms<'a>(text: &str, terms: impl Iterator<Item = &'a str>, spread: Spread) -> Option<FuzzyMatch> {
+/// `terms` in `text`; with `tags` ([`hashtag_starts`]), a hashtag in a term must land on the
+/// start of a whole hashtag with that tag.
+fn find_terms<'a>(
+    text: &str,
+    terms: impl Iterator<Item = &'a str>,
+    spread: Spread,
+    tags: Option<&HashMap<usize, String>>,
+) -> Option<FuzzyMatch> {
     let chars: Vec<char> = text.chars().collect();
     // Keep an original position for every folded character (folding can expand one scalar).
     let mut folded: Vec<(char, usize)> = Vec::with_capacity(chars.len());
@@ -141,7 +175,17 @@ fn find_terms<'a>(text: &str, terms: impl Iterator<Item = &'a str>, spread: Spre
     let mut asked = false;
     for term in terms {
         let mut needle = Vec::new();
-        for c in term.chars() {
+        // Each hashtag in the term: where its `#` sits in the needle, and its folded tag.
+        let mut whole = Vec::new();
+        let mut word_start = true;
+        for (at, c) in term.char_indices() {
+            if tags.is_some() && word_start && c == '#' {
+                let word = term[at + 1..].split(char::is_whitespace).next().unwrap_or_default();
+                if crate::hashtags::is_tag(word) {
+                    whole.push((needle.len(), fold_text(word)));
+                }
+            }
+            word_start = c.is_whitespace();
             fold(c, |c| needle.push(c));
         }
         // A term of accents alone asks for nothing.
@@ -157,6 +201,11 @@ fn find_terms<'a>(text: &str, terms: impl Iterator<Item = &'a str>, spread: Spre
                 Spread::Contiguous => contiguous(&folded, &needle, start),
             };
             let Some(found) = found else { continue };
+            if let Some(tags) = tags
+                && !whole.iter().all(|(at, tag)| tags.get(&folded[found[*at]].1) == Some(tag))
+            {
+                continue;
+            }
             // Measured on the folded text, so a dropped accent is no gap and no word's edge.
             let (first, last) = (found[0], found[found.len() - 1]);
             let gaps = (last - first + 1).saturating_sub(needle.len());
@@ -358,6 +407,7 @@ impl Account {
 
 /// Each hit with how well its terms fit their words.
 fn search_events(room: &str, events: &[TimelineEvent], term: &str) -> Vec<(Fit, MessageHit)> {
+    let tagged = asks_hashtags(term);
     let events: Vec<Value> = events.iter().filter_map(|e| e.raw().deserialize_as_unchecked().ok()).collect();
     let mut redacted = HashSet::new();
     let mut edits: HashMap<&str, BTreeMap<(u64, &str), &Value>> = HashMap::new();
@@ -397,7 +447,7 @@ fn search_events(room: &str, events: &[TimelineEvent], term: &str) -> Vec<(Fit, 
             })
             .unwrap_or(&e["content"]);
         let Some(body) = message_body(kind, content) else { continue };
-        let Some((body, matched)) = shown_match(kind, content, body, term) else { continue };
+        let Some((body, matched)) = shown_match(kind, content, body, term, tagged) else { continue };
         let (body, highlights) = excerpt(&body, &matched.positions);
         found.push((
             matched.fit,
@@ -417,13 +467,29 @@ fn search_events(room: &str, events: &[TimelineEvent], term: &str) -> Vec<(Fit, 
     found
 }
 
+/// `text` as search compares it ([`fold`]).
+fn fold_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        fold(c, |c| out.push(c));
+    }
+    out
+}
+
 /// `body` matched as it shows, and the words it was matched in: Markdown's marks (`**bot**`)
 /// are no part of the words, a reply's quoted fallback is not its words, and a hidden spoiler's
 /// words neither find it nor show. Failing that, the body as written (without a reply's
 /// fallback): a link's address, a mention's ID, Markdown as the phones show it.
-fn shown_match(kind: &str, content: &Value, body: &str, term: &str) -> Option<(String, FuzzyMatch)> {
+fn shown_match(kind: &str, content: &Value, body: &str, term: &str, tagged: bool) -> Option<(String, FuzzyMatch)> {
     let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let found = |text: String| word_match(&text, term).map(|matched| (text, matched));
+    // A hashtag searched for matches only where it stands whole, in each text tried.
+    let found = |text: String| {
+        let matched = match tagged {
+            true => tag_match(&text, term),
+            false => word_match(&text, term),
+        };
+        matched.map(|matched| (text, matched))
+    };
     let body = match content["m.relates_to"]["m.in_reply_to"].is_object() {
         true => matrix_sdk::ruma::events::room::message::sanitize::remove_plain_reply_fallback(body),
         false => body,

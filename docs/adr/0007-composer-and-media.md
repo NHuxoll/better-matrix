@@ -124,7 +124,12 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     number going on a paragraph's line (`2. Dezember`) and a last paragraph opening with `|` as
     words, which rune-kit would otherwise draw as a list or a table still arriving,
     `markdown::html_as_typed`), else its HTML read back as
-    Markdown (`matrix_core::html::to_markdown`: mentions as matrix.to links drawn as chips, custom
+    Markdown (`matrix_core::html::to_markdown`: mentions as matrix.to links drawn as chips (their
+    words padded with a narrow no-break space each side, `CHIP_PAD`, which takes room in the line
+    where the chip's painted padding wouldn't, so chips side by side stay apart; a word joiner
+    after it keeps a block's trailing trim from taking it. Accepted limit: a selection copied by
+    dragging carries the padding, as rune-kit can't mark a link's bytes uncopied; Copy text
+    copies the body as sent), custom
     emoji as their short code drawn as the picture, tables as pipe tables, code blocks as fences in
     their language, the reply fallback dropped, ☑/☐ list items as tasks, an empty item keeping its
     place). HTML Markdown can't hold keeps the classic layout below: spoilers, formulas,
@@ -179,16 +184,37 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
   chips in the accent colour; one naming the reader is filled, and the row of a message whose
   push rules highlight it (`Message::highlighted`) gets a warm tint and bar, as in Slack.
 - **Suggestions** (`state::suggest`): the word before the caret asks for them when it starts
-  with `@` (room members, then `@room`), `#` (joined rooms, not direct chats), `:` and two
+  with `@` (room members, then `@room`), `#` (hashtags the timelines kept show as links, each
+  message's found once as it is made (`TimelineItem::hashtags`), that go on from the word,
+  latest first, at most half the list when rooms match too; then joined rooms,
+  not direct chats), `:` and two
   letters (the packs' custom emoji, then emoji whose short code starts with it, then whose name
   holds it) or `/` at the start of the message (commands). Never inside code, a pill or a
   selection. The list is worked out from the field each frame, eight at most; a composer keeps
   only the pick and a dismissal for the word they were made for (`Suggest`), so typing on keeps
   them and a new word starts over. Up and Down move round, Tab and Enter take, Escape hides the
   list for that word; a press takes one. Taking one puts in a pill (mentions by display name,
-  as Element does; rooms as `#name`) or the emoji, then a space. Members load when `@` is first
+  as Element does; rooms as `#name`), the emoji or the hashtag as text, then a space. Members load when `@` is first
   typed in a room whose list isn't here (`load_for_suggestions`, from `poll`). The list sits on
   the composer's frame at the window's root and takes no focus.
+- **Hashtags** (`matrix_core::hashtags`): a `#` where a word may start, then a letter and
+  letters, digits, `_` or `-` (`#release-2`); not `#42`, not a room address
+  (`#team.ops:example.org`). Matrix has no hashtag event, so a hashtag is only text: every
+  client sees it and the local message search finds it as written. Messages draw hashtags as
+  links outside code, links and spoilers, chips padded as mentions are in Markdown (`markdown::hashtags`, which reads Markdown's escapes
+  as the characters they stand for, as other clients' HTML read back as Markdown escapes `#`
+  and `_`; and link marks in `rich_body` for text drawn without Markdown, drawn there as mention pills are) to
+  `HASHTAG_LINK`. A hashtag keeps an accent written apart from its letter (`e` and U+0301), as
+  search folds it.
+  A search word that is a hashtag, quoted or not, matches only where that whole hashtag stands
+  (`#ops`, not `#ops-team` or the room `#ops:example.org`; compared folded as search folds,
+  `#cafe` finding `#café`): the matcher takes a place for the term only where each hashtag in
+  it lands on the `#` of a whole hashtag with that tag (`search::tag_match`), so its rank and
+  highlight fall on the tag, and every other `#` (`#42`, `C#`) still matches as written.
+  Pressing one opens the top bar's search for it across the account's chats, messages alone
+  (the people and room directories would send an encrypted chat's words to the server), the
+  caret after it so it is searched rather than offering rooms. Ctrl+F then keeps the words and
+  adds the open chat's pill.
 - **Slash commands** (`state::slash`): `/me`, `/shrug`, `/tableflip`, `/unflip`, `/lenny`,
   `/plain`, `/spoiler`, `/invite`, `/join`, `/leave`, `/topic`, `/nick`. Each becomes something
   that exists: an emote or text through the usual send (with the draft's reply), an invite, the

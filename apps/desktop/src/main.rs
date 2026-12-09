@@ -275,6 +275,15 @@ fn spec() -> AppSpec<State> {
                 s.toggle_popover(Popover::AccountSwitcher);
                 s.edit_status_message();
             }),
+            ("demo-status-message-recent", |s| {
+                demo::seed(s);
+                let ada = matrix_core::AccountId::new(demo::ADA);
+                s.recent_status_messages.used(&ada, "🍕 Lunch", state::StatusExpiry::Hour);
+                s.recent_status_messages.used(&ada, "🏠 Im Homeoffice", state::StatusExpiry::Today);
+                s.set_status_message(&ada, "🏠 Im Homeoffice");
+                s.toggle_popover(Popover::AccountSwitcher);
+                s.edit_status_message();
+            }),
             ("demo-status-expiry", |s| {
                 demo::seed(s);
                 s.toggle_popover(Popover::AccountSwitcher);
@@ -887,6 +896,18 @@ fn spec() -> AppSpec<State> {
                 demo::seed(s);
                 s.toggle_popover(Popover::CreateMenu);
             }),
+            ("demo-hashtags", |s| {
+                demo::seed(s);
+                s.select_scope(Scope::Space(demo::WORK_SPACE.into()));
+                s.select_room("!general:example.org");
+                s.composer.edit.focused = true;
+                s.composer.edit.insert("Shipped, see #rel");
+            }),
+            ("demo-filter-menu", |s| {
+                demo::seed(s);
+                s.filter_rooms(crate::state::RoomFilter::Unread);
+                s.toggle_popover(Popover::RoomFilter);
+            }),
             ("demo-new-chat", |s| {
                 demo::seed(s);
                 s.open_new_chat();
@@ -1305,6 +1326,12 @@ mod tests {
         }
     }
 
+    /// Lets a reached "New" divider's stay run out: its fade starts the next frame.
+    fn pass_the_stay(rt: &mut Runtime<State>) {
+        rt.frame(1.0 / 60.0);
+        rt.frame(state::READ_MARKER_STAY);
+    }
+
     #[test]
     fn a_timeline_at_its_bottom_should_not_offer_to_jump_to_the_newest() {
         let mut rt = runtime(demo::stress);
@@ -1387,7 +1414,7 @@ mod tests {
     fn above_a_new_line_already_reached_the_button_should_go_to_the_first_new_message() {
         let mut rt = runtime(|s| history_with_new_line(s, 80, 80));
         rt.settle_all();
-        // The view reached the divider: it fades, and the first new message stays where to go first.
+        // The view reached the divider: it leaves, and the first new message stays where to go first.
         rt.update(|s, _| {
             let account = matrix_core::AccountId::new(demo::ADA);
             let key = matrix_core::TimelineKey::room(demo::DEMO_THREAD.0);
@@ -1790,6 +1817,7 @@ mod tests {
     fn a_new_marker_visible_on_open_should_fade_away() {
         let mut rt = runtime(|s| unread_timeline(s, 2));
         assert!(rt.presented("new-marker").is_some());
+        pass_the_stay(&mut rt);
         for _ in 0..240 {
             rt.frame(1.0 / 60.0);
         }
@@ -1797,8 +1825,17 @@ mod tests {
     }
 
     #[test]
-    fn a_new_marker_should_fade_slowly_after_it_is_seen() {
+    fn a_new_marker_should_stay_a_while_after_it_is_seen() {
         let mut rt = runtime(|s| unread_timeline(s, 2));
+        frames(&mut rt, 60);
+        rt.frame(state::READ_MARKER_STAY - 2.0);
+        assert_eq!(rt.presented("new-marker").map(|(_, opacity)| opacity), Some(1.0));
+    }
+
+    #[test]
+    fn a_new_marker_should_fade_slowly_after_its_stay() {
+        let mut rt = runtime(|s| unread_timeline(s, 2));
+        pass_the_stay(&mut rt);
         for _ in 0..30 {
             rt.frame(1.0 / 60.0);
         }
@@ -1813,6 +1850,7 @@ mod tests {
             rt.frame(1.0 / 60.0);
         }
         rt.update(|_, tx| tx.scroll_to_instant("timeline", 0.0, 0.0));
+        pass_the_stay(&mut rt);
         for _ in 0..240 {
             rt.frame(1.0 / 60.0);
         }
@@ -1896,6 +1934,7 @@ mod tests {
         let (_, opacity) = rt.presented("incoming-marker").expect("unread while away");
         assert_eq!(opacity, 1.0);
         rt.update(|s, _| s.focus_changed(true));
+        pass_the_stay(&mut rt);
         for _ in 0..240 {
             rt.frame(1.0 / 60.0);
         }
