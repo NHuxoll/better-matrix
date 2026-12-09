@@ -302,8 +302,14 @@ Date: 2026-11-22
   scope on Home (`openJoined`, as links do); an answer that ends after the sheet was left
   navigates nowhere (`afterAnswer`).
 - **Public rooms in a space:** `Command::ListPublicRooms` reads all pages of the space hierarchy,
-  including nested spaces, retains only public rooms and ranks by joined-member count. The
-  space itself, subspaces and invite-only rooms are excluded; the UI also omits joined rooms.
+  including nested spaces, retains the rooms the account may join without an invitation and
+  ranks by joined-member count. Those are public rooms and rooms restricted (or
+  knock-restricted) to a room the account has joined, which is how a private space's rooms
+  usually admit its members. Synapse strips `allowed_room_ids` from client responses but lists a
+  restricted room only to users it admits, unless its history is world-readable; so a
+  restricted room without `allowed_room_ids` is kept unless world-readable, and one whose
+  `allowed_room_ids` name no joined room is left out. The space itself, subspaces and invite-only or knock
+  rooms are excluded; the UI also omits joined rooms.
   Results and errors stay with their account and space; failures offer retry. The full list is
   virtualized. Joins use the `via` servers advertised in space-child links for federation,
   preserving advertised order and dropping duplicates,

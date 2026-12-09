@@ -810,7 +810,8 @@ pub enum Command {
     },
     /// Suggest people to start a chat with; answered by [`Event::PeopleFound`].
     SuggestPeople(AccountId),
-    /// List every public room under a space, ranked by member count.
+    /// List every room under a space the account may join without an invitation (public, or
+    /// restricted to a room it is in), ranked by member count.
     ListPublicRooms {
         /// Whose homeserver.
         account: AccountId,
@@ -1454,11 +1455,11 @@ pub enum Event {
         /// Up to 20 rooms or spaces in the directory's relevance order.
         rooms: Vec<crate::RoomPreview>,
     },
-    /// Public rooms in a space, for [`Command::ListPublicRooms`].
+    /// The rooms in a space the account may join, for [`Command::ListPublicRooms`].
     PublicRooms {
         /// The command this answers.
         request: RequestId,
-        /// All public rooms, most members first.
+        /// All rooms the account may join, most members first.
         rooms: Vec<crate::PublicRoom>,
     },
     /// The direct chat for [`Command::OpenDirectChat`], or the note to self for

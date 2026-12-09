@@ -47,8 +47,9 @@ Date: 2026-11-22
   - The app opens on it; choosing a scope, the sidebar header's name, and leaving a room land
     on it. Rooms never open by themselves.
   - Home also lists the active account's invitations, including rooms outside spaces. A
-    space's Overview suggests up to five unjoined public rooms, most members first; More opens
-    the complete public-room list for that space, with Join on each room (see 0008).
+    space's Overview suggests up to five unjoined rooms the account can join, most members
+    first; More opens the complete list for that space ("Rooms you can join"), with Join on each
+    room (see 0008).
   - When the selected space disappears from the joined list, navigation returns to Home's
     Overview. A removed room or deleted direct chat leaves its timeline for the current
     Overview. Side panels close when the displayed account or room changes.

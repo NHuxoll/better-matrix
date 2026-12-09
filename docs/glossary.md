@@ -104,7 +104,8 @@ a preview with Accept and Decline.
 
 **Public rooms**
 : Rooms anyone may join, discovered through the homeserver’s public directory or a space’s
-hierarchy. Its Overview suggests the unjoined ones with the most members; More shows the full list.
+hierarchy. In a space, rooms open to the space’s members (restricted join rule) count too, so
+the space’s list reads “Rooms you can join”. Its Overview suggests the unjoined ones with the most members; More shows the full list.
 
 **Sidebar**
 : The column listing the rooms and direct chats of the current scope.

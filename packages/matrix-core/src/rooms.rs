@@ -160,10 +160,12 @@ impl Account {
         Ok(found)
     }
 
-    /// Public rooms anywhere under a space, with all hierarchy pages included before ranking.
+    /// Rooms anywhere under a space that this account may join without an invitation, with all
+    /// hierarchy pages included before ranking: public rooms, and rooms restricted to members of
+    /// a room the account is in (a private space's rooms are usually restricted to the space).
     pub async fn public_rooms(&self, space: &str) -> Result<Vec<crate::PublicRoom>, Error> {
         use matrix_sdk::ruma::api::client::space::get_hierarchy::v1::Request;
-        use matrix_sdk::ruma::room::{JoinRuleSummary, RoomType};
+        use matrix_sdk::ruma::room::RoomType;
         use std::collections::{HashMap, HashSet};
 
         let space_id = RoomId::parse(space)?;
@@ -186,9 +188,7 @@ impl Account {
                     }
                 }
                 let summary = chunk.summary;
-                if summary.room_id == space_id
-                    || summary.room_type == Some(RoomType::Space)
-                    || summary.join_rule != JoinRuleSummary::Public
+                if summary.room_id == space_id || summary.room_type == Some(RoomType::Space) || !self.may_join(&summary)
                 {
                     continue;
                 }
@@ -237,6 +237,25 @@ impl Account {
                 .then_with(|| a.room_id.cmp(&b.room_id))
         });
         Ok(rooms)
+    }
+
+    /// Whether a room listed in a space's hierarchy lets the account in without an invitation: a
+    /// public room, or a restricted one naming a room the account has joined among its allowed
+    /// rooms. Synapse leaves the allowed rooms out of what it sends clients, but lists a
+    /// restricted room only to those it admits, unless anyone may read the room's history; so a
+    /// restricted room without them counts when its history isn't world-readable.
+    fn may_join(&self, room: &matrix_sdk::ruma::room::RoomSummary) -> bool {
+        use matrix_sdk::ruma::room::JoinRuleSummary;
+        match &room.join_rule {
+            JoinRuleSummary::Public => true,
+            JoinRuleSummary::Restricted(allowed) if allowed.allowed_room_ids.is_empty() => !room.world_readable,
+            JoinRuleSummary::Restricted(allowed) | JoinRuleSummary::KnockRestricted(allowed) => {
+                allowed.allowed_room_ids.iter().any(|id| {
+                    self.client().get_room(id).is_some_and(|joined| joined.state() == matrix_sdk::RoomState::Joined)
+                })
+            }
+            _ => false,
+        }
     }
 
     /// What `room` (an ID or an alias) looks like from outside, asking the `via` servers when

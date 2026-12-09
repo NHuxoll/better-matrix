@@ -2,7 +2,7 @@
 import type { MediaRef } from "./MediaRef";
 
 /**
- * A public room discovered in a space hierarchy.
+ * A room the account may join, discovered in a space hierarchy.
  */
 export type PublicRoom = { 
 /**

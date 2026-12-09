@@ -351,7 +351,7 @@ rooms: Array<RoomPreview>, } } | { "type": "PublicRooms", "data": {
  */
 request: RequestId, 
 /**
- * All public rooms, most members first.
+ * All rooms the account may join, most members first.
  */
 rooms: Array<PublicRoom>, } } | { "type": "DirectChat", "data": { 
 /**

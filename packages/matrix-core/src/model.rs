@@ -591,7 +591,7 @@ pub struct Invitation {
     pub stranger: bool,
 }
 
-/// A public room discovered in a space hierarchy.
+/// A room the account may join, discovered in a space hierarchy.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(serde::Serialize, serde::Deserialize, ts_rs::TS))]
 pub struct PublicRoom {

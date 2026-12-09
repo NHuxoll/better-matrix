@@ -31,6 +31,41 @@ async fn public_room_discovery_should_include_later_pages_and_exclude_private_ro
 }
 
 #[tokio::test]
+async fn space_discovery_should_include_restricted_rooms_the_server_listed_as_joinable() {
+    let server = crate::test_server::Server::new(|request| {
+        if request.contains("/sync?") {
+            return json!({"next_batch":"sync","rooms":{"join":{"!space:example.org":{
+                "state":{"events":[
+                    {"type":"m.room.create","state_key":"","sender":"@a:example.org","event_id":"$create","origin_server_ts":0,"content":{"room_version":"10","type":"m.space"}},
+                    {"type":"m.room.member","state_key":"@a:example.org","sender":"@a:example.org","event_id":"$join","origin_server_ts":0,"content":{"membership":"join"}}
+                ]},"timeline":{"events":[],"limited":false}
+            }}}});
+        }
+        json!({"rooms":[
+            {"room_id":"!space:example.org","name":"Space","room_type":"m.space","num_joined_members":60,"world_readable":false,"guest_can_join":false,"join_rule":"invite","children_state":[]},
+            {"room_id":"!members:example.org","name":"Members","num_joined_members":18,"world_readable":false,"guest_can_join":false,"join_rule":"restricted","allowed_room_ids":["!space:example.org"],"children_state":[]},
+            {"room_id":"!knockable:example.org","name":"Knockable","num_joined_members":12,"world_readable":false,"guest_can_join":false,"join_rule":"knock_restricted","allowed_room_ids":["!space:example.org"],"children_state":[]},
+            {"room_id":"!elsewhere:example.org","name":"Elsewhere","num_joined_members":40,"world_readable":true,"guest_can_join":false,"join_rule":"restricted","allowed_room_ids":["!other:example.org"],"children_state":[]},
+            {"room_id":"!nobody:example.org","name":"Nobody","num_joined_members":30,"world_readable":true,"guest_can_join":false,"join_rule":"restricted","allowed_room_ids":[],"children_state":[]},
+            {"room_id":"!unlisted:example.org","name":"Unlisted","num_joined_members":20,"world_readable":true,"guest_can_join":false,"join_rule":"restricted","children_state":[]},
+            {"room_id":"!stripped:example.org","name":"Stripped","num_joined_members":15,"world_readable":false,"guest_can_join":false,"join_rule":"restricted","children_state":[]},
+            {"room_id":"!askfirst:example.org","name":"Ask first","num_joined_members":10,"world_readable":false,"guest_can_join":false,"join_rule":"knock_restricted","children_state":[]}
+        ]})
+    });
+    let account = Account::for_test(&server.url()).await;
+    account
+        .client()
+        .sync_once(matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::ZERO))
+        .await
+        .expect("sync the space");
+    let rooms = account.public_rooms("!space:example.org").await.expect("space rooms");
+    assert_eq!(
+        rooms.iter().map(|room| room.room_id.as_str()).collect::<Vec<_>>(),
+        ["!members:example.org", "!stripped:example.org", "!knockable:example.org"]
+    );
+}
+
+#[tokio::test]
 async fn a_repeated_hierarchy_token_should_fail_instead_of_looping() {
     let server = crate::test_server::Server::new(|_| json!({"next_batch":"same","rooms":[]}));
     let account = Account::for_test(&server.url()).await;
