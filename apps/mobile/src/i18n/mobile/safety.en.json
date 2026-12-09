@@ -10,6 +10,7 @@
   "mobile.safety.hide_strangers": "Hide invitations from strangers",
   "mobile.safety.hide_strangers_hint": "From people you share no room with. They aren't declined: they stay listed here.",
   "mobile.safety.invite_pictures": "Show pictures in invitations",
+  "mobile.safety.read_receipts_footer": "Off, others don't see what you've read; you still see what they've read. Your own sessions always know, so your unread messages stay right everywhere.",
   "mobile.safety.hidden_invitations": "Hidden invitations",
   "mobile.safety.invited_by": "From {{name}}",
   "mobile.safety.ignored_footer": "You don't see their messages or invitations. They aren't told.",

@@ -3033,15 +3033,23 @@ impl State {
             }
             Command::MarkRead { account, key, event_id, fully_read } => {
                 self.reading.insert(request);
-                let (timeline, turn) = self
+                let (reader, turn) = self
                     .accounts
                     .get_mut(&account)
-                    .map(|running| (running.reading_timeline(&key), Some(running.next_read(&key.room_id))))
+                    .map(|running| {
+                        let timeline = running.reading_timeline(&key);
+                        (
+                            timeline.map(|timeline| (running.account.clone(), timeline)),
+                            Some(running.next_read(&key.room_id)),
+                        )
+                    })
                     .unwrap_or_default();
                 Box::pin(async move {
                     let _done = wait_turn(turn).await;
-                    if let Some(timeline) = timeline {
-                        mark_timeline_read(&timeline, event_id.as_deref(), fully_read && key.thread.is_none()).await?;
+                    if let Some((account, timeline)) = reader {
+                        let receipt = account.read_receipt_type().await;
+                        let fully_read = fully_read && key.thread.is_none();
+                        mark_timeline_read(&timeline, event_id.as_deref(), fully_read, receipt).await?;
                     }
                     Ok(Outcome::Done)
                 })
@@ -3834,7 +3842,13 @@ impl State {
             Command::SetSafety { account: id, change } => {
                 let changed = self.account(&id).map(|account| {
                     let queue = account.safety_queue.clone();
-                    queue.run(async move { account.change_safety(&change).await })
+                    // Reads asked for from now on go out private, even before the change's turn.
+                    let opting_out =
+                        (change == crate::SafetyChange::SendReadReceipts(false)).then(|| account.opting_out());
+                    queue.run(async move {
+                        let _opting_out = opting_out;
+                        account.change_safety(&change).await
+                    })
                 });
                 Box::pin(async move {
                     let safety = changed?.await?;
@@ -4914,6 +4928,10 @@ async fn sync_until_error(
     let on_response = |response: matrix_sdk::sync::SyncResponse, sent: PresenceState| {
         let (account, sink, progress, feed) = (account.clone(), Arc::clone(sink), Arc::clone(progress), feed.clone());
         async move {
+            // Before anything waits: a read deciding meanwhile mustn't trust an older answer.
+            if crate::safety::receipts_changed_in(&response.account_data) {
+                account.receipts.forget();
+            }
             // A correction should reach the presence task before room and notification work.
             let people = crate::people::synced_presence(&response.presence);
             if !people.is_empty() {
@@ -5405,26 +5423,27 @@ async fn wait_turn(
     Some(done)
 }
 
+/// Sends a timeline's read as `receipt` (public `m.read` or `m.read.private`, as the user chose),
+/// with the fully-read marker when `fully_read`.
 async fn mark_timeline_read(
     timeline: &matrix_sdk_ui::timeline::Timeline,
     event_id: Option<&str>,
     fully_read: bool,
+    receipt: matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType,
 ) -> Result<(), Error> {
-    use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
     if fully_read {
         let event_id = match event_id {
             Some(id) => Some(matrix_sdk::ruma::EventId::parse(id)?),
             None => timeline.latest_event_id().await,
         };
         if let Some(event_id) = event_id {
-            let receipts =
-                matrix_sdk::room::Receipts::new().fully_read_marker(event_id.clone()).public_read_receipt(event_id);
+            let receipts = crate::account::read_receipts(event_id, receipt);
             timeline.send_multiple_receipts(receipts).await?;
         }
     } else if let Some(event_id) = event_id {
-        timeline.send_single_receipt(ReceiptType::Read, matrix_sdk::ruma::EventId::parse(event_id)?).await?;
+        timeline.send_single_receipt(receipt, matrix_sdk::ruma::EventId::parse(event_id)?).await?;
     } else {
-        timeline.mark_as_read(ReceiptType::Read).await?;
+        timeline.mark_as_read(receipt).await?;
     }
     Ok(())
 }
@@ -5875,6 +5894,8 @@ async fn watch_session(account: Account, sink: Arc<dyn EventSink>, terminal_sess
 mod tests {
     use std::sync::mpsc as std_mpsc;
     use std::time::Duration;
+
+    use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
 
     use super::*;
     use crate::secrets::MemorySecrets;
@@ -6651,7 +6672,7 @@ mod tests {
             .await
             .expect("sync room");
         let timeline = account.timeline(&TimelineKey::room("!room:example.org")).await.expect("timeline");
-        mark_timeline_read(&timeline, None, true).await.expect("mark fully read");
+        mark_timeline_read(&timeline, None, true, ReceiptType::Read).await.expect("mark fully read");
         let request = received.recv_timeout(Duration::from_secs(1)).expect("read markers request");
         let body: serde_json::Value =
             serde_json::from_str(request.split_once("\r\n\r\n").expect("request body").1).expect("read markers JSON");
@@ -6677,11 +6698,30 @@ mod tests {
         account.client().sync_once(SyncSettings::default().timeout(Duration::ZERO)).await.expect("sync room");
         let timeline = account.timeline(&TimelineKey::room("!room:example.org")).await.expect("timeline");
         assert_eq!(timeline.latest_event_id().await.as_deref().map(|id| id.as_str()), Some("$unseen"));
-        mark_timeline_read(&timeline, Some("$root"), true).await.expect("mark viewport read");
+        mark_timeline_read(&timeline, Some("$root"), true, ReceiptType::Read).await.expect("mark viewport read");
         let request = received.recv_timeout(Duration::from_secs(1)).expect("markers request");
         let body: serde_json::Value =
             serde_json::from_str(request.split_once("\r\n\r\n").expect("HTTP body").1).expect("JSON body");
         assert_eq!(body, serde_json::json!({"m.fully_read":"$root","m.read":"$root"}));
+    }
+
+    #[tokio::test]
+    async fn a_private_read_should_send_no_public_receipt() {
+        let (requests, received) = std::sync::mpsc::channel();
+        let server = crate::test_server::Server::new(move |request| {
+            if request.contains("/read_markers") {
+                requests.send(request.to_owned()).expect("capture read markers");
+            }
+            crate::test_server::thread_response(request)
+        });
+        let account = Account::for_test(&server.url()).await;
+        account.client().sync_once(SyncSettings::default().timeout(Duration::ZERO)).await.expect("sync room");
+        let timeline = account.timeline(&TimelineKey::room("!room:example.org")).await.expect("timeline");
+        mark_timeline_read(&timeline, None, true, ReceiptType::ReadPrivate).await.expect("mark read privately");
+        let request = received.recv_timeout(Duration::from_secs(1)).expect("read markers request");
+        let body: serde_json::Value =
+            serde_json::from_str(request.split_once("\r\n\r\n").expect("request body").1).expect("read markers JSON");
+        assert_eq!(body, serde_json::json!({"m.fully_read":"$root","m.read.private":"$root"}));
     }
 
     fn start() -> (EngineHandle, std_mpsc::Receiver<Event>) {

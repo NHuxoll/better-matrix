@@ -628,8 +628,8 @@ timelines under it take no hover while it is open.
 
 **Safety**
 : What the user keeps away on one account: people they ignore, where pictures and videos show,
-and invitations from strangers (`Safety`). Settings → Safety; kept in the account's data. See
-[ADR 0011](adr/0011-safety.md).
+invitations from strangers, and whether others see what they have read (`Safety`). Settings →
+Safety; kept in the account's data. See [ADR 0011](adr/0011-safety.md).
 
 **Ignored person**
 : Someone the user ignores (Matrix's ignore list): the server sends nothing from them, earlier
@@ -642,6 +642,11 @@ messages disappear, and they aren't told. Ignore is in the member menu and perso
 **Stranger**
 : Someone the account shares no joined room with, as this device knows (`Invitation::stranger`).
 Their invitations can be hidden: out of the sidebar and pushes, listed in Settings → Safety.
+
+**Private read receipts**
+: Reads that only the user's own sessions see (`m.read.private`), sent instead of public `m.read`
+receipts when the user turns read receipts off (`Safety::send_read_receipts`): unread counts stay
+right everywhere, and others' read indicators never show the user.
 
 **Hidden media**
 : A picture, video, linked GIF or link card image the media choice (`ShowMedia`: always, in

@@ -114,7 +114,8 @@ pub enum Action {
         /// Emit only messages highlighted by the account's rules.
         highlights: bool,
     },
-    /// Send an explicit read receipt up to the named event.
+    /// Send an explicit read receipt up to the named event: private when the user keeps reads
+    /// private (ADR 0011).
     ReadThrough(String, String),
     /// Send a message and await the homeserver's acknowledgement.
     Send(NewMessage),
@@ -189,11 +190,11 @@ pub(crate) async fn run(
             return history::watch(&account, key, highlights, report, &sync).await;
         }
         Action::ReadThrough(room_id, event_id) => {
-            use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
             use matrix_sdk::ruma::events::receipt::ReceiptThread;
             let event_id = EventId::parse(event_id)?;
             let room = account.joined_room(&room_id)?;
-            room.send_single_receipt(ReceiptType::Read, ReceiptThread::Unthreaded, event_id.clone()).await?;
+            let receipt = account.read_receipt_type().await;
+            room.send_single_receipt(receipt, ReceiptThread::Unthreaded, event_id.clone()).await?;
             account.set_unread(&room_id, false).await?;
             json!({ "room_id": room_id, "event_id": event_id })
         }

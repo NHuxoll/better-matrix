@@ -10,6 +10,7 @@
   "mobile.safety.hide_strangers": "Masquer les invitations d’inconnus",
   "mobile.safety.hide_strangers_hint": "De personnes avec qui vous ne partagez aucun salon. Elles ne sont pas refusées : elles restent listées ici.",
   "mobile.safety.invite_pictures": "Afficher les images des invitations",
+  "mobile.safety.read_receipts_footer": "Désactivés, les autres ne voient pas ce que vous avez lu ; vous voyez toujours ce qu’ils ont lu. Vos propres sessions le savent toujours, pour que vos messages non lus restent justes partout.",
   "mobile.safety.hidden_invitations": "Invitations masquées",
   "mobile.safety.invited_by": "De {{name}}",
   "mobile.safety.ignored_footer": "Vous ne voyez ni leurs messages ni leurs invitations. Elles n’en sont pas informées.",

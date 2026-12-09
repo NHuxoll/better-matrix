@@ -550,6 +550,19 @@ fn safety(s: &State, p: &Palette) -> El {
             )
         },
     );
+    let receipts = [
+        (true, t!("safety.read_receipts_send"), None),
+        (false, t!("safety.read_receipts_private"), Some(t!("safety.read_receipts_private_hint"))),
+    ]
+    .into_iter()
+    .fold(col().w_full().gap(8.0), |list, (sent, title, hint)| {
+        let owner = id.clone();
+        list.child(
+            choice_row(title, hint, safety.send_read_receipts == sent, p)
+                .key(format!("safety-read-receipts-{sent}"))
+                .on_press(move |s: &mut State| s.set_safety(&owner, SafetyChange::SendReadReceipts(sent))),
+        )
+    });
     let ignored = if safety.ignored.is_empty() {
         col().child(text(t!("safety.ignored_none")).key("safety-ignored-none").font(font::BODY).color(p.text_muted))
     } else {
@@ -580,6 +593,7 @@ fn safety(s: &State, p: &Palette) -> El {
         .child(setting_card(&icons::IMAGE, t!("safety.media"), t!("safety.media_hint"), media, p))
         .child(setting_card(&icons::USER_PLUS, t!("safety.strangers"), t!("safety.strangers_hint"), strangers, p))
         .child(setting_card(&icons::EYE_OFF, t!("safety.pictures"), t!("safety.pictures_hint"), pictures, p))
+        .child(setting_card(&icons::CHECK, t!("safety.read_receipts"), t!("safety.read_receipts_hint"), receipts, p))
         .child(setting_card(&icons::USER_X, t!("safety.ignored"), t!("safety.ignored_hint"), ignored, p))
 }
 

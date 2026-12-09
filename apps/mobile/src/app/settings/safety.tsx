@@ -1,6 +1,6 @@
 // Safety (ADR 0011), for one account: where pictures and videos show at once, whether strangers'
 // invitations and invitations' pictures show, the invitations kept out of sight (each opens its
-// usual sheet), and the people the user ignores. Every choice is saved in the account's data, so
+// usual sheet), whether others see what the user has read, and the people the user ignores. Every choice is saved in the account's data, so
 // it holds on all the user's sessions.
 
 import type { ShowMedia } from '@better-matrix/matrix-native/types';
@@ -92,6 +92,20 @@ export default function SafetyScreen() {
           toggle={{
             value: safety.invite_pictures,
             onChange: (on) => change(store, id, { type: 'InvitePictures', data: on }),
+          }}
+        />
+      </ListSection>
+      <ListSection
+        title={t('safety.read_receipts')}
+        footer={t('mobile.safety.read_receipts_footer')}
+      >
+        <ListRow
+          testID="safety-read-receipts"
+          icon="check"
+          title={t('safety.read_receipts_send')}
+          toggle={{
+            value: safety.send_read_receipts,
+            onChange: (on) => change(store, id, { type: 'SendReadReceipts', data: on }),
           }}
         />
       </ListSection>

@@ -12,4 +12,4 @@ user_id: string,
 /**
  * Whether to ignore them.
  */
-ignored: boolean, } } | { "type": "Media", "data": ShowMedia } | { "type": "InvitePictures", "data": boolean } | { "type": "HideStrangerInvites", "data": boolean };
+ignored: boolean, } } | { "type": "Media", "data": ShowMedia } | { "type": "InvitePictures", "data": boolean } | { "type": "HideStrangerInvites", "data": boolean } | { "type": "SendReadReceipts", "data": boolean };

@@ -10,6 +10,7 @@
   "mobile.safety.hide_strangers": "Einladungen von Fremden ausblenden",
   "mobile.safety.hide_strangers_hint": "Von Personen, mit denen du keinen Raum teilst. Sie werden nicht abgelehnt, sondern hier aufgelistet.",
   "mobile.safety.invite_pictures": "Bilder in Einladungen anzeigen",
+  "mobile.safety.read_receipts_footer": "Aus, sehen andere nicht, was du gelesen hast; du siehst weiterhin, was sie gelesen haben. Deine eigenen Sitzungen wissen es immer, damit deine ungelesenen Nachrichten überall stimmen.",
   "mobile.safety.hidden_invitations": "Ausgeblendete Einladungen",
   "mobile.safety.invited_by": "Von {{name}}",
   "mobile.safety.ignored_footer": "Du siehst ihre Nachrichten und Einladungen nicht. Sie erfahren davon nichts.",

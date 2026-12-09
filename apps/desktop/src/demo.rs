@@ -314,6 +314,7 @@ pub fn safety(s: &mut State) {
         media: matrix_core::ShowMedia::Private,
         invite_pictures: false,
         hide_stranger_invites: true,
+        send_read_receipts: false,
     };
     apply(s, Event::Safety { account, safety });
     s.open_settings();

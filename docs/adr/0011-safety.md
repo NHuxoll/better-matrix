@@ -13,6 +13,11 @@ Date: 2026-11-22
   `/users/{id}/report`), and MSC4278's `m.media_preview_config` (media previews `on`, `private`
   or `off`; invite avatars `on` or `off`), which Element already writes under
   `io.element.msc4278.media_preview_config`.
+- Read receipts tell everyone in a room how far the user has read. Some users, and some
+  organisations, must not share that. Matrix v1.4 has private receipts (`m.read.private`,
+  MSC2285): they move the user's own read position on every session, so unread counts stay
+  right, and the server sends them to no one else. Element Web keeps the choice account-wide in
+  `im.vector.web.settings` (`sendReadReceipts`).
 - Server-side invite filtering (`m.invite_permission_config`, MSC4380/4494) is too new for most
   homeservers, and it rejects invitations the user never sees.
 - A user has several accounts; each has its own choices, and each follows the user to their
@@ -21,7 +26,7 @@ Date: 2026-11-22
 ## Decision
 
 - **One vocabulary:** `Safety` (per account: `ignored`, `media: ShowMedia`, `invite_pictures`,
-  `hide_stranger_invites`) is reported as `Event::Safety` once an account is ready (this
+  `hide_stranger_invites`, `send_read_receipts`) is reported as `Event::Safety` once an account is ready (this
   device's copy before any room or invitation is listed, then the server's, as a save may not
   have synced here before the app quit), when a sync brings any of its account data events, and after `Command::SetSafety(SafetyChange)`, whose
   answer is read back from the server (the store's copy changes only with the next sync).
@@ -50,7 +55,10 @@ Date: 2026-11-22
     value this app doesn't know, `null` included, hides, as MSC4278 asks. Room-level overrides
     (the same event in a room's account data) aren't read;
   - hiding strangers' invitations in `chat.bettermatrix.invites` (`hide_strangers`), which no
-    other client reads.
+    other client reads;
+  - read receipts in Element's `im.vector.web.settings` (`sendReadReceipts`), keeping every other
+    field, so Element Web follows the same choice and this app follows Element's. Only `false`
+    turns them off, as Element reads it.
 - **Ignoring:** offered from the member menu and the person panel (desktop) and the member sheet
   (phones), never for the user themselves; it asks first, as it hides history. Settings → Safety
   lists ignored people with Stop ignoring.
@@ -71,6 +79,23 @@ Date: 2026-11-22
   invitation preview. Every invitation preview also offers Report (the room) and, when the
   inviter is known, Ignore: it asks, ignores the inviter, and declines once that is saved (a
   failed save keeps the invitation).
+- **Read receipts:** Settings → Safety offers "Send read receipts" or "Keep them private"
+  (desktop), a switch (phones); on by default. Off, every read (an open timeline's,
+  `Command::MarkRoomRead`, the command line's `rooms mark-read`) sends its receipt as
+  `m.read.private`, never `m.read`; the fully-read marker moves as ADR 0006 says, and others'
+  receipts still show. The engine decides per read (`Account::read_receipt_type`), apart from the
+  other choices, and errs private: public only when no opt-out is on its way (counted from the
+  moment `SetSafety` arrives, before its turn in the queue), this device's synced copy doesn't
+  turn them off (so another session's opt-out counts as soon as it syncs), and the server's copy
+  lets them go. That copy is read at the first read and kept, tagged with a generation that any
+  sync bringing `im.vector.web.settings` bumps (it is read again at the next read) and that the
+  user's own save bumps as it stores the saved choice, so an answer read before either never
+  counts; a read goes out public only if its generation still holds, and this device's copy
+  still lets it, when it is sent (the sync handler bumps the generation before anything else). An opt-out
+  drops the kept copy before it saves, so one whose answer is lost has the server asked again.
+  While the server can't be read (5 s), reads go out private. Turning receipts back on takes
+  effect once the next sync brings the change here. A public receipt sent before the switch stays where it was. Typing notices are
+  unaffected.
 - **Pictures in invitations:** with `invite_pictures` off, invitations show initials for the
   room and the inviter everywhere they appear, and their pictures are never fetched.
 - **Media:** `ShowMedia::{Always, Private, Never}` (MSC4278's `on`, `private`, `off`). `Private`

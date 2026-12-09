@@ -17,6 +17,7 @@ export const DEFAULT_SAFETY: Safety = {
   media: 'Always',
   invite_pictures: true,
   hide_stranger_invites: false,
+  send_read_receipts: true,
 };
 
 /** Whether a picture or video in a room shows without a tap. The user's own always do. */
@@ -59,6 +60,8 @@ export function withChange(safety: Safety, change: SafetyChange): Safety {
       return { ...safety, invite_pictures: change.data };
     case 'HideStrangerInvites':
       return { ...safety, hide_stranger_invites: change.data };
+    case 'SendReadReceipts':
+      return { ...safety, send_read_receipts: change.data };
   }
 }
 

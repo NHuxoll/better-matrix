@@ -506,8 +506,9 @@ see who is typing there.
   (`state/readers.ts`, indexes per immutable list).
 - **Read receipts:** the desktop sends `Command::MarkRead` when an open timeline changes while
   the window is focused, and for each open timeline when focus returns.
-  - Room reads send both the public `m.read` receipt and the private, cross-device
-    `m.fully_read` marker in one request. While a "New" boundary remains unseen, only the
+  - Room reads send both the read receipt (public `m.read`, or `m.read.private` when the user
+    keeps reads private, ADR 0011) and the private, cross-device `m.fully_read` marker in one
+    request. While a "New" boundary remains unseen, only the
     receipt advances; reaching the boundary advances the fully-read marker too. Thread reads
     use their threaded receipt and never advance the room-wide fully-read marker.
     Once reported, receipts target the actual viewport's last message, excluding the media

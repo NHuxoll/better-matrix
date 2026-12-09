@@ -1,6 +1,7 @@
 //! Keeping the user safe from people they don't want to hear from, which matters most in public
-//! rooms: ignoring people, reporting messages, rooms and people to the homeserver's admins, and
-//! hiding what strangers send (invitations, pictures in invitations, media in public rooms).
+//! rooms: ignoring people, reporting messages, rooms and people to the homeserver's admins,
+//! hiding what strangers send (invitations, pictures in invitations, media in public rooms), and
+//! keeping what the user has read to themselves.
 //!
 //! Every choice lives in the account's data on the homeserver, so it follows the user to their
 //! other sessions:
@@ -10,10 +11,15 @@
 //!   unstable name as the SDK and Element do (and under the spec's where a client wrote it), so
 //!   other clients follow the same choice;
 //! - invitations from strangers in `chat.bettermatrix.invites`: no other client knows it, and
-//!   hiding is up to the apps, which never decline for the user.
+//!   hiding is up to the apps, which never decline for the user;
+//! - read receipts in Element's `im.vector.web.settings` (`sendReadReceipts`), so Element follows
+//!   the same choice: off, reads go out as private `m.read.private` receipts, which keep the
+//!   user's own unread counts on every session but show no one else.
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
+use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
 use matrix_sdk::ruma::api::client::reporting::report_user;
 use matrix_sdk::ruma::events::{AnyGlobalAccountDataEvent, GlobalAccountDataEventType};
 use matrix_sdk::ruma::serde::Raw;
@@ -31,6 +37,10 @@ const MEDIA: &str = "m.media_preview_config";
 const MEDIA_UNSTABLE: &str = "io.element.msc4278.media_preview_config";
 /// Whether invitations from strangers show.
 const INVITES: &str = "chat.bettermatrix.invites";
+/// Element's account-wide settings, where it keeps `sendReadReceipts`.
+const ELEMENT_SETTINGS: &str = "im.vector.web.settings";
+/// Element's name for whether reads go out as public receipts.
+const SEND_READ_RECEIPTS: &str = "sendReadReceipts";
 
 /// What the user chose to keep away, for one account.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,11 +55,20 @@ pub struct Safety {
     /// Whether invitations from people the user shares no room with are hidden
     /// ([`Invitation::stranger`](crate::Invitation::stranger)).
     pub hide_stranger_invites: bool,
+    /// Whether others see what the user has read (public `m.read` receipts). Off, reads still
+    /// go out, as private `m.read.private` receipts only the user's own sessions see.
+    pub send_read_receipts: bool,
 }
 
 impl Default for Safety {
     fn default() -> Self {
-        Self { ignored: Vec::new(), media: ShowMedia::Always, invite_pictures: true, hide_stranger_invites: false }
+        Self {
+            ignored: Vec::new(),
+            media: ShowMedia::Always,
+            invite_pictures: true,
+            hide_stranger_invites: false,
+            send_read_receipts: true,
+        }
     }
 }
 
@@ -126,6 +145,8 @@ pub enum SafetyChange {
     InvitePictures(bool),
     /// Whether invitations from strangers are hidden.
     HideStrangerInvites(bool),
+    /// Whether others see what the user has read.
+    SendReadReceipts(bool),
 }
 
 impl Safety {
@@ -144,6 +165,7 @@ impl Safety {
             SafetyChange::Media(media) => self.media = *media,
             SafetyChange::InvitePictures(shown) => self.invite_pictures = *shown,
             SafetyChange::HideStrangerInvites(hidden) => self.hide_stranger_invites = *hidden,
+            SafetyChange::SendReadReceipts(sent) => self.send_read_receipts = *sent,
         }
         self
     }
@@ -173,20 +195,92 @@ pub enum ReportTarget {
     },
 }
 
+/// How long a read waits for the server's copy of the receipt choice before going out private.
+const RECEIPT_CHOICE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// What decides whether reads go out as public receipts, for one account, apart from the other
+/// choices: a read never waits on, or trusts, a refresh of anything but this one setting.
+#[derive(Debug, Default)]
+pub(crate) struct ReceiptChoice {
+    /// Opt-outs asked for and not yet saved or failed ([`Account::opting_out`]).
+    opting_out: AtomicUsize,
+    /// Bumped whenever a sync brings Element's settings: an answer read before is stale.
+    generation: AtomicU64,
+    /// The server's `sendReadReceipts`, as last read or saved, with the generation it holds for.
+    server: std::sync::Mutex<Option<(u64, bool)>>,
+}
+
+impl ReceiptChoice {
+    /// Whether no opt-out is on its way.
+    fn sends(&self) -> bool {
+        self.opting_out.load(Ordering::SeqCst) == 0
+    }
+
+    fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    /// The server's answer, if one holds for `generation`.
+    fn known(&self, generation: u64) -> Option<bool> {
+        let known = self.server.lock().ok().and_then(|server| *server);
+        known.filter(|(at, _)| *at == generation).map(|(_, send)| send)
+    }
+
+    /// The server's answer, read at `generation`: kept unless a sync or a save came since. The
+    /// generation is checked under the lock a save takes, so an older answer can't replace it.
+    fn remember(&self, generation: u64, send: bool) {
+        if let Ok(mut server) = self.server.lock()
+            && self.generation() == generation
+        {
+            *server = Some((generation, send));
+        }
+    }
+
+    /// The user's own choice, just saved: a generation of its own, so no answer read before it,
+    /// and no read that began before it, counts. It holds until a sync brings the settings again.
+    fn saved(&self, send: bool) {
+        if let Ok(mut server) = self.server.lock() {
+            let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+            *server = Some((generation, send));
+        }
+    }
+
+    /// The server's copy may have changed (a sync brought Element's settings, or a save may or
+    /// may not have reached it): the server is asked again at the next read.
+    pub(crate) fn forget(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// An opt-out on its way ([`Account::opting_out`]); dropping it ends the wait.
+pub(crate) struct OptingOut(std::sync::Arc<ReceiptChoice>);
+
+impl Drop for OptingOut {
+    fn drop(&mut self) {
+        self.0.opting_out.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Whether a sync's account data brings Element's settings, where the receipt choice lives.
+pub(crate) fn receipts_changed_in(account_data: &[Raw<AnyGlobalAccountDataEvent>]) -> bool {
+    account_data.iter().any(|raw| raw.get_field::<String>("type").ok().flatten().as_deref() == Some(ELEMENT_SETTINGS))
+}
+
 /// Whether a sync's account data changes the user's safety choices.
 pub(crate) fn changed_in(account_data: &[Raw<AnyGlobalAccountDataEvent>]) -> bool {
     account_data.iter().any(|raw| {
         matches!(
             raw.get_field::<String>("type").ok().flatten().as_deref(),
-            Some(IGNORED | MEDIA | MEDIA_UNSTABLE | INVITES)
+            Some(IGNORED | MEDIA | MEDIA_UNSTABLE | INVITES | ELEMENT_SETTINGS)
         )
     })
 }
 
-/// The choices in the three account data events' contents (absent ones are `Null`). An absent
+/// The choices in the four account data events' contents (absent ones are `Null`). An absent
 /// MSC4278 field shows (the default); any other value this app doesn't know, `null` included,
-/// hides, as MSC4278 asks.
-fn read(ignored: &Value, media: &Value, invites: &Value) -> Safety {
+/// hides, as MSC4278 asks. Read receipts go out unless Element's setting is `false`, as Element
+/// reads it.
+fn read(ignored: &Value, media: &Value, invites: &Value, settings: &Value) -> Safety {
     let mut ignored: Vec<String> =
         ignored["ignored_users"].as_object().map(|users| users.keys().cloned().collect()).unwrap_or_default();
     ignored.sort();
@@ -199,7 +293,13 @@ fn read(ignored: &Value, media: &Value, invites: &Value) -> Safety {
         },
         invite_pictures: media.get("invite_avatars").is_none_or(|value| value.as_str() == Some("on")),
         hide_stranger_invites: invites["hide_strangers"].as_bool().unwrap_or(defaults.hide_stranger_invites),
+        send_read_receipts: sends_read_receipts(settings),
     }
+}
+
+/// Whether Element's settings let reads go out as public receipts.
+fn sends_read_receipts(settings: &Value) -> bool {
+    settings[SEND_READ_RECEIPTS].as_bool() != Some(false)
 }
 
 /// The ignored list's content with `user_id` in it or not, keeping every other field.
@@ -244,7 +344,55 @@ impl Account {
             media => media,
         };
         let invites = self.local_account_data(INVITES).await?;
-        Ok(read(&ignored, &media, &invites))
+        let settings = self.local_account_data(ELEMENT_SETTINGS).await?;
+        Ok(read(&ignored, &media, &invites, &settings))
+    }
+
+    /// The receipt a read goes out as: public `m.read` only when nothing says the user keeps reads
+    /// to themselves, else `m.read.private`, which still counts for the user's own sessions. Private
+    /// while an opt-out is on its way, when this device's copy says so (another session's choice
+    /// counts as soon as it syncs), and unless the server's copy, as last read, lets them go: it is
+    /// read again after a sync brings Element's settings, and private stands in while it can't be.
+    /// Everything it looks at must still hold when it answers: a save or a sync meanwhile (a new
+    /// generation), or an opt-out this device's copy took in meanwhile, makes it private.
+    pub(crate) async fn read_receipt_type(&self) -> ReceiptType {
+        let generation = self.receipts.generation();
+        let send = self.receipts.sends()
+            && self.local_sends_read_receipts().await
+            && self.server_sends_read_receipts(generation).await
+            && self.local_sends_read_receipts().await
+            && self.receipts.sends()
+            && self.receipts.generation() == generation;
+        if send { ReceiptType::Read } else { ReceiptType::ReadPrivate }
+    }
+
+    /// Whether this device's copy of Element's settings lets reads go out as public receipts.
+    async fn local_sends_read_receipts(&self) -> bool {
+        self.local_account_data(ELEMENT_SETTINGS).await.is_ok_and(|settings| sends_read_receipts(&settings))
+    }
+
+    /// Whether the server's copy of Element's settings, as of `generation`, lets reads go out as
+    /// public receipts: the answer last read or saved, else asked now; `false` when it can't be.
+    async fn server_sends_read_receipts(&self, generation: u64) -> bool {
+        if let Some(send) = self.receipts.known(generation) {
+            return send;
+        }
+        let read = tokio::time::timeout(RECEIPT_CHOICE_WAIT, self.server_account_data(ELEMENT_SETTINGS)).await;
+        match read {
+            Ok(Ok(settings)) => {
+                let send = sends_read_receipts(&settings);
+                self.receipts.remember(generation, send);
+                send
+            }
+            _ => false,
+        }
+    }
+
+    /// Notes an opt-out being asked for: reads go out private until the returned guard drops,
+    /// once the change is saved or has failed.
+    pub(crate) fn opting_out(&self) -> OptingOut {
+        self.receipts.opting_out.fetch_add(1, Ordering::SeqCst);
+        OptingOut(self.receipts.clone())
     }
 
     /// The choices as the server has them, at start and after a sync that carried some of their
@@ -286,6 +434,14 @@ impl Account {
                 let content = with_object(self.server_account_data(INVITES).await?, "hide_strangers", json!(hidden));
                 self.save_account_data(INVITES, &content).await?;
             }
+            SafetyChange::SendReadReceipts(sent) => {
+                // Should the save's answer be lost, it may have reached the server all the same.
+                self.receipts.forget();
+                let settings = self.server_account_data(ELEMENT_SETTINGS).await?;
+                self.save_account_data(ELEMENT_SETTINGS, &with_object(settings, SEND_READ_RECEIPTS, json!(sent)))
+                    .await?;
+                self.receipts.saved(*sent);
+            }
         }
         // The change is saved: a failure to read the rest back falls back on the choices the
         // server last confirmed (this device's copy before any), with the change applied.
@@ -312,7 +468,8 @@ impl Account {
             media => media,
         };
         let invites = self.server_account_data(INVITES).await?;
-        Ok(read(&ignored, &media, &invites))
+        let settings = self.server_account_data(ELEMENT_SETTINGS).await?;
+        Ok(read(&ignored, &media, &invites, &settings))
     }
 
     /// Reports a message, a room or a person to the homeserver's admins, with the user's reason

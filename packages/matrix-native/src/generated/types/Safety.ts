@@ -21,4 +21,9 @@ invite_pictures: boolean,
  * Whether invitations from people the user shares no room with are hidden
  * ([`Invitation::stranger`](crate::Invitation::stranger)).
  */
-hide_stranger_invites: boolean, };
+hide_stranger_invites: boolean, 
+/**
+ * Whether others see what the user has read (public `m.read` receipts). Off, reads still
+ * go out, as private `m.read.private` receipts only the user's own sessions see.
+ */
+send_read_receipts: boolean, };

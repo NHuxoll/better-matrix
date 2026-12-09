@@ -990,6 +990,7 @@ export function safetyEvents(): EngineEvent[] {
     media: 'Private',
     invite_pictures: false,
     hide_stranger_invites: true,
+    send_read_receipts: false,
   };
 
   return [

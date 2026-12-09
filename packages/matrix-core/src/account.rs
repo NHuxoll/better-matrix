@@ -93,6 +93,8 @@ pub struct Account {
     /// Safety changes, run in the order they were asked for: two quick choices of one setting
     /// end on the later one (`crate::safety`).
     pub(crate) safety_queue: crate::drafts::DraftQueue,
+    /// Whether reads go out as public receipts (`crate::safety`).
+    pub(crate) receipts: Arc<crate::safety::ReceiptChoice>,
     /// Changes to rooms' and spaces' settings, power levels and rooms, run in the order the
     /// engine got them: each reads the state the one before left, so two edits of the same event
     /// can't undo each other (`crate::admin`).
@@ -490,6 +492,7 @@ impl Account {
             saved_changes: Arc::default(),
             safety_changes: Arc::default(),
             safety_queue: crate::drafts::DraftQueue::default(),
+            receipts: Arc::default(),
             admin_changes: crate::drafts::DraftQueue::default(),
             drafts: crate::drafts::DraftQueue::default(),
             room_list: Arc::default(),
@@ -535,6 +538,7 @@ impl Account {
             saved_changes: Arc::default(),
             safety_changes: Arc::default(),
             safety_queue: crate::drafts::DraftQueue::default(),
+            receipts: Arc::default(),
             admin_changes: crate::drafts::DraftQueue::default(),
             drafts: crate::drafts::DraftQueue::default(),
             room_list: Arc::default(),
@@ -697,6 +701,7 @@ impl Account {
             saved_changes: Arc::default(),
             safety_changes: Arc::default(),
             safety_queue: crate::drafts::DraftQueue::default(),
+            receipts: Arc::default(),
             admin_changes: crate::drafts::DraftQueue::default(),
             drafts: crate::drafts::DraftQueue::default(),
             room_list: Arc::default(),
@@ -1353,8 +1358,9 @@ impl Account {
         Ok(())
     }
 
-    /// Reads a room without opening it: its read receipt and fully-read marker moved to the latest
-    /// message the SDK knows, when there are unread ones, and the unread mark taken away. Fails when there are unread
+    /// Reads a room without opening it: its read receipt (public or private, as the user chose)
+    /// and fully-read marker moved to the latest message the SDK knows, when there are unread
+    /// ones, and the unread mark taken away. Fails when there are unread
     /// messages but no message to mark read yet.
     pub async fn mark_room_read(&self, room_id: &str) -> Result<(), Error> {
         use matrix_sdk::ruma::events::marked_unread::MarkedUnreadEventContent;
@@ -1364,9 +1370,7 @@ impl Account {
                 return Err(Error::NothingToRead);
             };
             let event_id = event.event_id().ok_or(Error::NothingToRead)?.to_owned();
-            let receipts =
-                matrix_sdk::room::Receipts::new().fully_read_marker(event_id.clone()).public_read_receipt(event_id);
-            room.send_multiple_receipts(receipts).await?;
+            room.send_multiple_receipts(read_receipts(event_id, self.read_receipt_type().await)).await?;
         }
         room.set_account_data(MarkedUnreadEventContent::new(false)).await?;
         Ok(())
@@ -1702,6 +1706,20 @@ fn transient(error: &matrix_sdk::HttpError) -> bool {
     }
 }
 
+/// A read up to `event_id` as one request: the fully-read marker, and the receipt as `receipt`
+/// (public `m.read`, or `m.read.private` that only the user's own sessions see).
+pub(crate) fn read_receipts(
+    event_id: matrix_sdk::ruma::OwnedEventId,
+    receipt: matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType,
+) -> matrix_sdk::room::Receipts {
+    use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
+    let receipts = matrix_sdk::room::Receipts::new().fully_read_marker(event_id.clone());
+    match receipt {
+        ReceiptType::ReadPrivate => receipts.private_read_receipt(event_id),
+        _ => receipts.public_read_receipt(event_id),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1793,6 +1811,7 @@ mod tests {
             saved_changes: Arc::default(),
             safety_changes: Arc::default(),
             safety_queue: crate::drafts::DraftQueue::default(),
+            receipts: Arc::default(),
             admin_changes: crate::drafts::DraftQueue::default(),
             drafts: crate::drafts::DraftQueue::default(),
             room_list: Arc::default(),
