@@ -612,6 +612,16 @@ fn a_notification_for_the_room_being_read_should_be_skipped() {
 }
 
 #[test]
+fn a_notification_for_the_room_being_read_should_be_skipped_for_another_account_in_it() {
+    let (mut s, posted) = recording_state();
+    let other = AccountId::new("@b:example.org");
+    with_rooms(&mut s, &other, &["!one:x"], Vec::new());
+    apply(&mut s, Event::Notification(Notification { account: other, ..notification("!one:x") }));
+    burst_over(&mut s);
+    assert!(posted.lock().unwrap().posted.is_empty());
+}
+
+#[test]
 fn a_notification_for_the_open_room_should_be_shown_when_the_window_is_in_the_background() {
     let (mut s, posted) = recording_state();
     s.window_focused = false;

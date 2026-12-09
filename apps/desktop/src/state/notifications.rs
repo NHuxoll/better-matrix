@@ -266,7 +266,7 @@ impl State {
     /// laptop waking to a backlog) is over, rather than one popping up after another.
     pub(super) fn notify_message(&mut self, notification: Notification, tx: &mut Tx) {
         let (account, room_id) = (notification.account, notification.room_id);
-        if self.looking_at(&account, &room_id) {
+        if self.looking_at(&room_id) {
             self.conversation_seen(&account, &room_id);
             return;
         }
@@ -325,9 +325,10 @@ impl State {
         }
     }
 
-    /// Whether the user is looking at `room_id` of `account`.
-    fn looking_at(&self, account: &AccountId, room_id: &str) -> bool {
-        self.window_focused && self.nav.account.as_ref() == Some(account) && self.active_room_id() == Some(room_id)
+    /// Whether the user is looking at `room_id`, through whichever account: another account in
+    /// the room hears the same messages the user is reading.
+    fn looking_at(&self, room_id: &str) -> bool {
+        self.window_focused && self.active_room_id() == Some(room_id)
     }
 
     /// Shows `toast`, unless it announces a message in the room the user is looking at by now
@@ -344,7 +345,7 @@ impl State {
                 let room_id = toast.target.room_id.clone();
                 // Worded as the conversation stands now: what was acted on since has gone.
                 let Some((fresh, _)) = self.conversation_toast(&account, &room_id) else { return };
-                if self.looking_at(&account, &room_id) {
+                if self.looking_at(&room_id) {
                     return;
                 }
                 let toast = Toast { picture: toast.picture, ..fresh };
@@ -433,7 +434,7 @@ impl State {
             let attention = self.accounts.get(account).and_then(|data| data.room(room_id)).map(attention_count);
             unseen.counted |= attention.is_some_and(|count| count > 0);
             let read = unseen.counted && attention.is_none_or(|count| count == 0);
-            if read || self.looking_at(account, room_id) {
+            if read || self.looking_at(room_id) {
                 seen.push((account.clone(), room_id.clone()));
             }
         }
