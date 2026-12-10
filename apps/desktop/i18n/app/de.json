@@ -563,6 +563,7 @@
   "settings.name_format_comma_swap": "Müller, Anna → Anna, Müller",
   "settings.name_format_space_swap": "Anna Müller → Müller Anna",
   "settings.name_format_space_to_comma": "Anna Müller → Müller, Anna",
+  "settings.name_format_leet": "Leetspeak: Anna Müller → 4nn4 Mü113r",
   "settings.name_format_custom": "Eigenes Muster",
   "settings.name_format_custom_option": "Ein eigener regulärer Ausdruck",
   "settings.name_format_pattern": "Muster (regulärer Ausdruck)",

@@ -101,6 +101,14 @@ describe('personName', () => {
   it('should show a name as set when the custom pattern would empty it', () => {
     expect(personName('Grace Hopper', custom('.*', ''))).toBe('Grace Hopper');
   });
+
+  it('should swap every look-alike letter for its digit in leetspeak', () => {
+    expect(personName('Anna Müller', { kind: 'leet' })).toBe('4nn4 Mü113r');
+  });
+
+  it('should leave a user ID alone in leetspeak', () => {
+    expect(personName('@alice:example.org', { kind: 'leet' })).toBe('@alice:example.org');
+  });
 });
 
 describe('customNameFormat', () => {

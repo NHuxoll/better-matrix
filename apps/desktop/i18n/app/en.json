@@ -563,6 +563,7 @@
   "settings.name_format_comma_swap": "Doe, Jane → Jane, Doe",
   "settings.name_format_space_swap": "Jane Doe → Doe Jane",
   "settings.name_format_space_to_comma": "Jane Doe → Doe, Jane",
+  "settings.name_format_leet": "Leetspeak: Jane Doe → J4n3 D03",
   "settings.name_format_custom": "Custom",
   "settings.name_format_custom_option": "Your own regular expression",
   "settings.name_format_pattern": "Pattern (regular expression)",

@@ -93,7 +93,14 @@ const savedSettings = z
     nameFormat: z
       .union([
         z.object({
-          kind: z.enum(['as_set', 'comma_to_space', 'comma_swap', 'space_swap', 'space_to_comma']),
+          kind: z.enum([
+            'as_set',
+            'comma_to_space',
+            'comma_swap',
+            'space_swap',
+            'space_to_comma',
+            'leet',
+          ]),
         }),
         z.object({ kind: z.literal('custom'), pattern: z.string(), replacement: z.string() }),
       ])

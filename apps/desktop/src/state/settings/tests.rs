@@ -77,6 +77,21 @@ fn space_to_comma_should_show_first_last_as_last_comma_first() {
 }
 
 #[test]
+fn leetspeak_should_swap_every_look_alike_letter_for_its_digit() {
+    assert_eq!(NameFormat::Leet.apply("Anna Müller"), "4nn4 Mü113r");
+}
+
+#[test]
+fn leetspeak_should_leave_user_ids_alone() {
+    assert_eq!(NameFormat::Leet.apply("@alice:example.org"), "@alice:example.org");
+}
+
+#[test]
+fn leetspeak_should_be_saved_and_read_back_as_a_preset() {
+    assert_eq!(NameFormat::preset(NameFormat::Leet.id()), NameFormat::Leet);
+}
+
+#[test]
 fn comma_formats_should_leave_incomplete_and_ambiguous_names_as_entered() {
     for format in [NameFormat::CommaSwap, NameFormat::CommaToSpace] {
         for name in ["Grace Hopper", "Hopper,", ", Grace", "Hopper, Grace, Jr.", "@hopper,grace:example.org"] {

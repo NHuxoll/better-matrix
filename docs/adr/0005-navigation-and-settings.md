@@ -441,7 +441,9 @@ Date: 2026-11-22
     ([0007](0007-composer-and-media.md)). Settings sit in a single centered column, with switches on the right of their descriptions. Phones use the same General, Appearance, and Messages & media sections (ADR 0010).
   - **Name format** (`NameFormat`) is a select, "As set" first and the default. Four presets
     reorder a name: `Doe, Jane` (two non-empty parts, one comma) as `Jane Doe` or `Jane, Doe`,
-    and `Jane Doe` (no comma, the last word the last name) as `Doe Jane` or `Doe, Jane`. Custom
+    and `Jane Doe` (no comma, the last word the last name) as `Doe Jane` or `Doe, Jane`. A fifth,
+    Leetspeak, swaps every `a b e g i l o s t` (either case) for `4 8 3 9 1 1 0 5 7` (`Jane Doe` as
+    `J4n3 D03`); a custom pattern can't, as a replacement can't map one letter to another. Custom
     reveals a pattern and a replacement, kept by Apply (`NameFormatDraft`): the pattern's first
     match in a name is replaced. The replacement reads as JavaScript's `replace` does on both
     platforms (`$1` to `$99`, `$&`, `` $` ``, `$'`, `$<name>`, `$$`; any other `$` as typed), so

@@ -8,7 +8,8 @@ export type NameFormatPreset =
   | 'comma_to_space'
   | 'comma_swap'
   | 'space_swap'
-  | 'space_to_comma';
+  | 'space_to_comma'
+  | 'leet';
 
 /**
  * How people's display names show on this device: as set, reordered by a preset, or rewritten by
@@ -31,7 +32,25 @@ export const NAME_FORMAT_PRESETS: readonly NameFormatPreset[] = [
   'comma_swap',
   'space_swap',
   'space_to_comma',
+  'leet',
 ];
+
+/** The letters the leetspeak format swaps for look-alike digits. */
+const LEET = new Map([
+  ['a', '4'],
+  ['b', '8'],
+  ['e', '3'],
+  ['g', '9'],
+  ['i', '1'],
+  ['l', '1'],
+  ['o', '0'],
+  ['s', '5'],
+  ['t', '7'],
+]);
+
+function leetLetter(letter: string): string {
+  return LEET.get(letter.toLowerCase()) ?? letter;
+}
 
 /** A "Last, First" name's two parts, trimmed: exactly one comma, with words on both sides. */
 function lastCommaFirst(name: string): [string, string] | null {
@@ -112,6 +131,9 @@ export function personName(name: string, format: NameFormat): string {
 
       return parts ? `${parts[1]}, ${parts[0]}` : name;
     }
+
+    case 'leet':
+      return name.replace(/[abegilost]/giu, leetLetter);
 
     case 'custom': {
       const regex = format.pattern ? nameRegex(format.pattern) : null;

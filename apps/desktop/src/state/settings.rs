@@ -307,14 +307,16 @@ pub enum NameFormat {
     SpaceSwap,
     /// "Jane Doe" shows as "Doe, Jane".
     SpaceToComma,
+    /// "Jane Doe" shows as "J4n3 D03": look-alike digits for letters (leetspeak).
+    Leet,
     /// The user's own pattern and replacement.
     Custom(CustomNameFormat),
 }
 
 impl NameFormat {
     /// The choices the select offers, in its order: as set first.
-    pub const PRESETS: [NameFormat; 5] =
-        [Self::AsSet, Self::CommaToSpace, Self::CommaSwap, Self::SpaceSwap, Self::SpaceToComma];
+    pub const PRESETS: [NameFormat; 6] =
+        [Self::AsSet, Self::CommaToSpace, Self::CommaSwap, Self::SpaceSwap, Self::SpaceToComma, Self::Leet];
 
     /// How it is saved, and the stable part of its element keys.
     pub fn id(&self) -> &'static str {
@@ -324,6 +326,7 @@ impl NameFormat {
             Self::CommaSwap => "comma_swap",
             Self::SpaceSwap => "space_swap",
             Self::SpaceToComma => "space_to_comma",
+            Self::Leet => "leet",
             Self::Custom(_) => "custom",
         }
     }
@@ -340,6 +343,7 @@ impl NameFormat {
             Self::CommaSwap => t!("settings.name_format_comma_swap"),
             Self::SpaceSwap => t!("settings.name_format_space_swap"),
             Self::SpaceToComma => t!("settings.name_format_space_to_comma"),
+            Self::Leet => t!("settings.name_format_leet"),
             Self::Custom(_) => t!("settings.name_format_custom"),
         }
     }
@@ -356,9 +360,25 @@ impl NameFormat {
             Self::CommaSwap => last_comma_first(name).map(|(last, first)| format!("{first}, {last}")),
             Self::SpaceSwap => first_space_last(name).map(|(first, last)| format!("{last} {first}")),
             Self::SpaceToComma => first_space_last(name).map(|(first, last)| format!("{last}, {first}")),
+            Self::Leet => Some(name.chars().map(leet_letter).collect()),
             Self::Custom(custom) => return custom.apply(name),
         };
         shown.map_or(Cow::Borrowed(name), Cow::Owned)
+    }
+}
+
+/// The look-alike digit leetspeak shows for `letter`, or the letter itself.
+fn leet_letter(letter: char) -> char {
+    match letter.to_ascii_lowercase() {
+        'a' => '4',
+        'b' => '8',
+        'e' => '3',
+        'g' => '9',
+        'i' | 'l' => '1',
+        'o' => '0',
+        's' => '5',
+        't' => '7',
+        _ => letter,
     }
 }
 

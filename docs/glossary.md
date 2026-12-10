@@ -593,7 +593,8 @@ notification mode, in sections (`SettingsSection`).
 
 **Name format**
 : The General setting for how people's display names show on this device (`NameFormat`): as set
-(the default), one of four presets reordering `Last, First` or `First Last` names, or a custom
+(the default), one of four presets reordering `Last, First` or `First Last` names, a leetspeak
+preset swapping letters for look-alike digits, or a custom
 regular expression and replacement. The names themselves stay as their owners set them. See
 [ADR 0005](adr/0005-navigation-and-settings.md).
 

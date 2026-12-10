@@ -110,4 +110,10 @@ describe('parseSettings', () => {
       parseSettings(JSON.stringify({ recentStickers: { '@ada:x': [1] } })).recentStickers,
     ).toEqual({});
   });
+
+  it('should keep the leetspeak name format across restarts', () => {
+    expect(parseSettings(JSON.stringify({ nameFormat: { kind: 'leet' } })).nameFormat).toEqual({
+      kind: 'leet',
+    });
+  });
 });

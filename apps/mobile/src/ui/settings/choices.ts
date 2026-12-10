@@ -26,6 +26,7 @@ export const NAME_FORMATS: ReadonlyArray<{ id: NameFormatPreset; label: Key }> =
   { id: 'comma_swap', label: 'settings.name_format_comma_swap' },
   { id: 'space_swap', label: 'settings.name_format_space_swap' },
   { id: 'space_to_comma', label: 'settings.name_format_space_to_comma' },
+  { id: 'leet', label: 'settings.name_format_leet' },
 ];
 
 /** How messages lay out, as the desktop's Appearance settings list them. */

@@ -563,6 +563,7 @@
   "settings.name_format_comma_swap": "Dupont, Marie → Marie, Dupont",
   "settings.name_format_space_swap": "Marie Dupont → Dupont Marie",
   "settings.name_format_space_to_comma": "Marie Dupont → Dupont, Marie",
+  "settings.name_format_leet": "Leetspeak : Marie Dupont → M4r13 Dup0n7",
   "settings.name_format_custom": "Personnalisé",
   "settings.name_format_custom_option": "Votre propre expression régulière",
   "settings.name_format_pattern": "Motif (expression régulière)",
