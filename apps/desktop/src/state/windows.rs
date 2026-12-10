@@ -414,7 +414,7 @@ impl State {
         }
         own.composer.edit.focused = true;
         self.unmark(&account, room_id);
-        self.accounts.mark_read(&account, room_id);
+        self.accounts.mark_seen(&account, room_id);
         self.conversation_seen(&account, room_id);
         self.windows.stashed.insert(key.clone(), own);
         self.windows.fresh.insert(key.clone());

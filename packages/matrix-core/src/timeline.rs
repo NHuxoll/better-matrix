@@ -175,6 +175,8 @@ pub(crate) fn message(event: &EventTimelineItem, me: &UserId) -> Option<Message>
                 },
             }),
             latest_at: latest.map(|event| u64::from(event.timestamp.0)),
+            // Worked out from the user's receipts once converted ([`diff`]).
+            unread: false,
         }
     });
     let editable = event.is_own()
@@ -224,7 +226,13 @@ fn base_message(event: &EventTimelineItem, me: &UserId) -> Message {
     }
 }
 
-pub(crate) async fn diff(diff: VectorDiff<Arc<TimelineItem>>, me: &UserId, room: &matrix_sdk::Room) -> TimelineDiff {
+/// `reads` are the room's reads sent this run ([`crate::account::Reads`]).
+pub(crate) async fn diff(
+    diff: VectorDiff<Arc<TimelineItem>>,
+    me: &UserId,
+    room: &matrix_sdk::Room,
+    reads: &crate::account::Reads,
+) -> TimelineDiff {
     let entry = |item: &Arc<TimelineItem>| entry(item, me);
     let all = |items: &eyeball_im::Vector<Arc<TimelineItem>>| items.iter().map(entry).collect();
     let mut result = match diff {
@@ -251,9 +259,75 @@ pub(crate) async fn diff(diff: VectorDiff<Arc<TimelineItem>>, me: &UserId, room:
     for entry in entries {
         if let EntryKind::Message(message) = &mut entry.kind {
             resolve_live_location(room, message).await;
+            resolve_thread_unread(room, reads, message).await;
         }
     }
     result
+}
+
+/// Marks a thread root's summary unread when its latest reply is someone else's and newer than
+/// the user's reads of the thread ([`thread_unread`]).
+async fn resolve_thread_unread(room: &matrix_sdk::Room, reads: &crate::account::Reads, message: &mut Message) {
+    if let Some(thread) = &mut message.thread
+        && let (Some(latest), Some(at)) = (&thread.latest, thread.latest_at)
+    {
+        thread.unread = thread_unread(room, reads, &message.event_id, &latest.id, at).await;
+    }
+}
+
+/// Whether the thread under `root`, whose latest reply `sender` sent at `latest_at`, has a
+/// reply the user hasn't read. A thread is read up to the newest of the user's receipts that
+/// cover it, public or private: the thread's own, or a room-wide (unthreaded) one. The main
+/// timeline's receipt doesn't cover it, so reading the room alone leaves it unread, as does
+/// having neither. The thread's read sent this run (in `reads`) counts before sync brings it
+/// back.
+pub(crate) async fn thread_unread(
+    room: &matrix_sdk::Room,
+    reads: &crate::account::Reads,
+    root: &str,
+    sender: &str,
+    latest_at: u64,
+) -> bool {
+    use matrix_sdk::ruma::events::receipt::ReceiptType;
+    let me = room.own_user_id();
+    if sender == me.as_str() {
+        return false;
+    }
+    let Ok(root) = matrix_sdk::ruma::EventId::parse(root) else { return false };
+    let mut read = reads
+        .iter()
+        .filter(|(along, _)| along.as_ref() == Some(&root))
+        .map(|(_, read)| read.clone())
+        .collect::<Vec<_>>();
+    for thread in [ReceiptThread::Thread(root), ReceiptThread::Unthreaded] {
+        for kind in [ReceiptType::Read, ReceiptType::ReadPrivate] {
+            if let Ok(Some((event_id, _))) = room.load_user_receipt(kind, &thread, me).await {
+                read.push(event_id);
+            }
+        }
+    }
+    read_at(room, &read).await.is_none_or(|read| latest_at > read)
+}
+
+/// How far the user read, given the events their reads acknowledge: the newest of them, by when
+/// it was sent, in milliseconds since the Unix epoch. What a read covers is where its event
+/// stands, not when the receipt went (which can be long after); an event this device doesn't
+/// hold, in memory or stored, is older than any it does.
+async fn read_at(room: &matrix_sdk::Room, read: &[matrix_sdk::ruma::OwnedEventId]) -> Option<u64> {
+    let cache = room.event_cache().await.ok();
+    let mut newest = None;
+    for event_id in read {
+        let sent = match &cache {
+            // As the server stamped it: the SDK caps the time it keeps for an event known only
+            // from its thread root's summary at the root's.
+            Some((cache, _)) => cache.find_event(event_id).await.ok().flatten().and_then(|event| {
+                event.raw().get_field::<matrix_sdk::ruma::MilliSecondsSinceUnixEpoch>("origin_server_ts").ok().flatten()
+            }),
+            None => None,
+        };
+        newest = newest.max(Some(sent.map_or(0, |at| u64::from(at.0))));
+    }
+    newest
 }
 
 /// Resolve only live beacons, preserving ordinary messages and static places.

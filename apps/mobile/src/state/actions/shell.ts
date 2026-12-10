@@ -16,9 +16,7 @@ import { addNotice, updateAccount } from '../reducer';
 import { CommandFailed } from '../requests';
 import * as sections from '../sections';
 import type { Store } from '../store';
-import { roomKey } from '../timeline';
 import type { Scope } from '../types';
-import { releaseTimeline, retainTimeline, untilOpened } from './timeline';
 
 /** Per store: accounts whose layout is being saved, and those changed again meanwhile. */
 const saving = new WeakMap<Store, { inFlight: Set<AccountId>; unsaved: Set<AccountId> }>();
@@ -295,27 +293,18 @@ export function setNotificationMode(
 }
 
 /**
- * Marks a room read up to its newest message, from the room list: the engine marks through an
- * open timeline, so the room's opens for it (unless a screen shows it already) and closes after.
+ * Marks a whole room read from the room list, threads included, and takes away a mark the user
+ * set (`Command::MarkRoomRead`); the room list follows from the engine.
  */
 export async function markRoomRead(
   store: Store,
   account: AccountId,
   roomId: string,
 ): Promise<void> {
-  const key = roomKey(roomId);
-  retainTimeline(store, account, key);
-
   try {
-    if (!(await untilOpened(store, account, key))) return;
-    await store.run({ type: 'MarkRead', data: { account, key, event_id: null, fully_read: true } });
-
-    // A mark the user set goes too, on the server as well: the receipt may not have been needed.
-    if (roomOf(store, account, roomId)?.marked_unread) setUnread(store, account, roomId, false);
+    await store.run({ type: 'MarkRoomRead', data: { account, room_id: roomId } });
   } catch {
     // The room stays unread, as it shows.
-  } finally {
-    releaseTimeline(store, account, key);
   }
 }
 

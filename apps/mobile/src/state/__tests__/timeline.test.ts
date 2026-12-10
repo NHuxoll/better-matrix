@@ -1,5 +1,5 @@
 import { applyDiffs } from '../timeline';
-import { entry } from '../../test/fixtures';
+import { entry, messageEntry } from '../../test/fixtures';
 
 const ids = (entries: ReturnType<typeof applyDiffs>) => entries.map((e) => e.id);
 
@@ -45,6 +45,27 @@ describe('applyDiffs', () => {
     ];
 
     expect(ids(applyDiffs([entry('b')], diffs))).toEqual(['a', 'b', 'c']);
+  });
+
+  it('should keep the entries a reset leaves as they were', () => {
+    const kept = entry('b');
+    const next = applyDiffs([kept], [{ type: 'Reset', data: [entry('a'), entry('b')] }]);
+
+    expect(next[1]).toBe(kept);
+  });
+
+  it('should keep an entry a set leaves as it was', () => {
+    const kept = entry('b');
+    const next = applyDiffs([kept], [{ type: 'Set', data: { index: 0, entry: entry('b') } }]);
+
+    expect(next[0]).toBe(kept);
+  });
+
+  it('should take the entries a reset changes', () => {
+    const changed = messageEntry('b', { timestamp_ms: 9 });
+    const next = applyDiffs([entry('b')], [{ type: 'Reset', data: [changed] }]);
+
+    expect(next[0]).toBe(changed);
   });
 
   it('should leave the entries it was given untouched', () => {

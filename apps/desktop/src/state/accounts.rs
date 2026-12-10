@@ -2135,6 +2135,33 @@ impl Accounts {
         Some(timeline)
     }
 
+    /// The thread under `root` was read up to `read`: its root's summary stops showing an unread
+    /// reply at once, rather than when the engine next converts the root, if `read` (as the
+    /// kept thread shows it) is no older than the summary's latest reply. A read of the thread's
+    /// newest, whatever it was (`None`), or of a message the thread doesn't show, leaves it.
+    pub fn thread_read(&mut self, id: &AccountId, room_id: &str, root: &str, read: Option<&str>) {
+        let thread = TimelineKey::thread(room_id, root);
+        let read_at = read.and_then(|read| {
+            let timeline = self.get(id)?.timeline(&thread)?;
+            timeline.messages().find(|message| message.event_id == read).map(|message| message.timestamp_ms)
+        });
+        let Some(read_at) = read_at else { return };
+        let Some(timeline) =
+            self.get_mut(id).and_then(|account| account.timelines.get_mut(&TimelineKey::room(room_id)))
+        else {
+            return;
+        };
+        let summary = timeline.entries.iter_mut().find_map(|entry| match &mut entry.kind {
+            EntryView::Message(item) if item.message.event_id == root => item.message.thread.as_mut(),
+            _ => None,
+        });
+        let reached = |summary: &&mut matrix_core::ThreadSummary| summary.latest_at.is_some_and(|at| read_at >= at);
+        if let Some(summary) = summary.filter(|summary| summary.unread).filter(reached) {
+            summary.unread = false;
+            timeline.revision = next_revision();
+        }
+    }
+
     /// A timeline still kept, to change; none for one dropped since (an answer that comes late
     /// changes nothing). Its revision moves on.
     pub fn kept_timeline_mut(&mut self, id: &AccountId, key: &TimelineKey) -> Option<&mut RoomTimeline> {
@@ -2179,6 +2206,19 @@ impl Accounts {
             && let Some(account) = self.get_mut(id)
         {
             account.cleared_unread.insert(room_id.to_owned(), old);
+        }
+    }
+
+    /// The user opened `room_id`: as [`Self::mark_read`], but the counts stay while its latest
+    /// event is a thread's reply. Opening a room reads its main timeline alone, and the SDK
+    /// counts the thread replies after that; with the latest event in the main timeline, they
+    /// all come before it and the counts go.
+    pub fn mark_seen(&mut self, id: &AccountId, room_id: &str) {
+        let Some(room) = self.room_mut(id, room_id) else { return };
+        if room.latest_in_thread {
+            room.marked_unread = false;
+        } else {
+            self.mark_read(id, room_id);
         }
     }
 
@@ -2519,6 +2559,7 @@ mod tests {
             call: matrix_core::RoomCall::default(),
             activity_ms: None,
             latest_event_id: None,
+            latest_in_thread: false,
             encrypted: false,
             public: false,
             can_rename: false,

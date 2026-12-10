@@ -364,7 +364,10 @@ const styles = StyleSheet.create({
   list: { gap: 2 },
   item: { flexDirection: 'row', gap: 6 },
   bullet: { minWidth: 16, textAlign: 'right' },
-  itemBody: { flex: 1 },
+  // Shrinks from its own width rather than growing from zero (`flex: 1`): in a bubble, which is
+  // as wide as its words, Yoga measured a zero-basis item at another width than it then laid it
+  // out at, so the bubble came out lines shorter than its list.
+  itemBody: { flexGrow: 1, flexShrink: 1, minWidth: 0 },
   rule: { height: 2, borderRadius: 1, marginVertical: 6 },
   math: { fontFamily: Platform.select({ ios: 'Times New Roman', default: 'serif' }), fontSize: 17 },
   emote: { width: EMOTE, height: EMOTE },

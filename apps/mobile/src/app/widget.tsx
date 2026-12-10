@@ -22,7 +22,7 @@ import { font } from '../theme/palette';
 import { openInBrowser } from '../ui/accounts/browser';
 import { Button, EmptyState, IconButton, ListRow, ListSection } from '../ui/components';
 import { HeaderClose } from '../ui/HeaderButtons';
-import { usePalette } from '../ui/theme';
+import { headerTint, usePalette } from '../ui/theme';
 import { bridgeToken, widgetLaunches } from '../ui/widgets/launch';
 import { PermissionSheet } from '../ui/widgets/PermissionSheet';
 import { WidgetPageView } from '../ui/widgets/WidgetPageView';
@@ -159,7 +159,7 @@ function Running({
                     testID="widget-browser"
                     icon="external"
                     label={t('mobile.widgets.open_browser')}
-                    color={palette.textMuted}
+                    color={headerTint(palette)}
                     onPress={() => run.openInBrowser()}
                   />
                 ),

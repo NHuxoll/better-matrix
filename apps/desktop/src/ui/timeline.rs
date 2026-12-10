@@ -351,46 +351,40 @@ impl Row {
 }
 
 type Plan = Rc<Vec<(String, Row)>>;
-/// Where a plan has "New" dividers (a fading one and the current, at most), or date dividers.
+/// Where a plan has "New" dividers (a fading one and the current, at most).
 type Markers = Rc<[usize]>;
-/// A view's cached plan: the timeline and revision it is of, the rows, their "New" dividers and
-/// their date dividers.
-type CachedPlan = (AccountId, TimelineKey, u64, Plan, Markers, Markers);
+/// A view's cached plan: the timeline and revision it is of, the rows and their "New" dividers.
+type CachedPlan = (AccountId, TimelineKey, u64, Plan, Markers);
 
 thread_local! {
     /// Each timeline view's last plan, by view key, with the timeline and revision it is of and
-    /// where its "New" and date dividers are.
+    /// where its "New" dividers are.
     static PLANS: std::cell::RefCell<HashMap<String, CachedPlan>> =
         std::cell::RefCell::new(HashMap::new());
 }
 
 /// The plan of a timeline, made again only when it changed since the view last planned it.
-fn cached_plan(
-    view_key: &str,
-    cx: &Context<'_>,
-    timeline: Option<&RoomTimeline>,
-    revision: u64,
-) -> (Plan, Markers, Markers) {
+fn cached_plan(view_key: &str, cx: &Context<'_>, timeline: Option<&RoomTimeline>, revision: u64) -> (Plan, Markers) {
     PLANS.with(|plans| {
         let mut plans = plans.borrow_mut();
         if revision != 0
-            && let Some((account, key, planned, plan, markers, days)) = plans.get(view_key)
+            && let Some((account, key, planned, plan, markers)) = plans.get(view_key)
             && account == cx.account
             && key == cx.key
             && *planned == revision
         {
-            return (Rc::clone(plan), Rc::clone(markers), Rc::clone(days));
+            return (Rc::clone(plan), Rc::clone(markers));
         }
         let plan = Rc::new(plan(cx, timeline));
-        let rows_where = |kind: fn(&Row) -> bool| -> Markers {
-            plan.iter().enumerate().filter(|(_, (_, row))| kind(row)).map(|(at, _)| at).collect()
-        };
-        let markers = rows_where(|row| matches!(row, Row::ReadMarker(_)));
-        let days = rows_where(|row| matches!(row, Row::Divider(_)));
-        let entry =
-            (cx.account.clone(), cx.key.clone(), revision, Rc::clone(&plan), Rc::clone(&markers), Rc::clone(&days));
+        let markers: Markers = plan
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, row))| matches!(row, Row::ReadMarker(_)))
+            .map(|(at, _)| at)
+            .collect();
+        let entry = (cx.account.clone(), cx.key.clone(), revision, Rc::clone(&plan), Rc::clone(&markers));
         plans.insert(view_key.to_owned(), entry);
-        (plan, markers, days)
+        (plan, markers)
     })
 }
 
@@ -568,12 +562,8 @@ fn build_row(cx: &Context<'_>, timeline: &RoomTimeline, key: &str, row: &Row, p:
             _ => el().key(key.to_owned()),
         },
         Row::Divider(entry) => match entries.get(*entry).map(|e| &e.kind) {
-            // The day scrolled into stays at the top, over the messages under it, until the next
-            // day's pushes it out (the list's `virtual_sticky_headers`).
             Some(EntryView::DateDivider(at)) => {
                 rule_with_label(key, &date_label(local_ms(*at), local_ms(now_ms())), p.text_muted, p)
-                    .fill(p.bg)
-                    .sticky_top(0.0)
             }
             _ => el().key(key.to_owned()),
         },
@@ -606,7 +596,7 @@ pub fn timeline(
     // The plan leaves out people the user ignores: it is made again when that list changes too.
     // Everyone left out as ignored (shown, saved or being saved): the rows change with them.
     let version = plan_version(revision, cx.data.ignores_fingerprint());
-    let (plan, markers, days) = cached_plan(view_key, cx, timeline, version);
+    let (plan, markers) = cached_plan(view_key, cx, timeline, version);
     // The "New" divider that stays, if any: following new messages stops before it scrolls away.
     let unread = timeline.and_then(|timeline| {
         markers.iter().find_map(|&at| match plan.get(at) {
@@ -715,10 +705,6 @@ pub fn timeline(
     if revision != 0 {
         list = list.virtual_rows_version(version);
     }
-    // Each day's divider stays at the top while its messages scroll under it.
-    if !days.is_empty() {
-        list = list.virtual_sticky_headers(days.iter().copied());
-    }
 
     let flag = Arc::clone(near_top);
     let bottom = at_bottom.map(Arc::clone);
@@ -730,8 +716,6 @@ pub fn timeline(
         .shrink()
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: true })
-        // A message scrolled into view stays clear of the day's divider stuck at the top.
-        .scroll_margin(RULE_HEIGHT)
         // Hold the reading position when older messages arrive above it.
         .scroll_anchor()
         // Within a screen of the oldest loaded message: ask for the page before it.
@@ -993,9 +977,6 @@ fn message_parts(
     if interactive && !message.reactions.is_empty() {
         below.push(reactions(cx, message, p));
     }
-    if let (true, Some(thread), false) = (interactive, &message.thread, cx.in_thread()) {
-        below.push(thread_link(&message.event_id, thread, cx, p));
-    }
     // Too narrow a timeline for the readers' column: the indicator takes a line of its own.
     if !cx.in_thread() && !cx.readers_column && is_read(message) {
         let indicator = super::readers::indicator(cx.data, cx.key, message, cx.reader_faces, cx.media, cx.settings, p);
@@ -1137,7 +1118,8 @@ fn classic_row(
     let message = &item.message;
     let interactive = !matches!(message.content, MessageContent::Call(_));
     let parts = message_parts(cx, item, latest_call, cx.content_width, p, p);
-    let body = col().w_full().gap(4.0).children(parts.inside).children(parts.below);
+    let thread = threaded(cx, &item.message).map(|thread| thread_link(&item.message.event_id, thread, cx, p));
+    let body = col().w_full().gap(4.0).children(parts.inside).children(parts.below).children(thread);
     let status = status_line(cx, message, p);
     let content = if continues {
         let mut content = col().grow(1.0).min_w(0.0).child(body);
@@ -1303,6 +1285,7 @@ fn bubble_row(cx: &Context<'_>, key: &str, item: &TimelineItem, continues: bool,
             .children(name)
             .children(parts.inside)
             .child(time.color(p.bubble_meta).self_end())
+            .children(threaded(cx, message).map(|thread| thread_footer(&message.event_id, thread, &inside)))
     } else {
         // Cards and media take the width a classic row gives them, which they are sized for: a
         // poll fills it, a picture keeps its size on the message's side, the time under it.
@@ -1329,7 +1312,9 @@ fn bubble_row(cx: &Context<'_>, key: &str, item: &TimelineItem, continues: bool,
     }
     // What hangs below keeps within the message's width, as a classic row's body holds it, so a
     // thread link's last-reply text is cut short rather than run past the row.
-    let below = parts.below.into_iter().map(|part| part.max_w(cx.content_width));
+    // Media and cards outside a bubble keep the link to their thread below them.
+    let thread = threaded(cx, message).filter(|_| !bubbled).map(|thread| thread_link(&message.event_id, thread, cx, p));
+    let below = parts.below.into_iter().chain(thread).map(|part| part.max_w(cx.content_width));
     let column = column.child(said).children(below);
 
     let mut row = row()
@@ -1627,8 +1612,75 @@ fn reactions(cx: &Context<'_>, message: &Message, p: &Palette) -> El {
     chips
 }
 
+/// The thread a message starts, when it links to it: in the room's timeline, not the thread's
+/// own, and not on a call's card.
+fn threaded<'a>(cx: &Context<'_>, message: &'a Message) -> Option<&'a ThreadSummary> {
+    let interactive = !matches!(message.content, MessageContent::Call(_));
+    message.thread.as_ref().filter(|_| interactive && !cx.in_thread())
+}
+
+/// A thread link read out: "3 replies", when the latest came, and "Unread" while a reply is.
+fn thread_label(thread: &ThreadSummary) -> String {
+    [Some(tp!("thread.replies", thread.replies)), thread.latest_at.map(reply_when)]
+        .into_iter()
+        .flatten()
+        .chain(thread.unread.then(|| t!("overview.unread").to_owned()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The dot that marks a thread with a reply the user hasn't read.
+fn unread_dot(p: &Palette) -> El {
+    el().size(7.0, 7.0).radius(3.5).fill(p.accent)
+}
+
+/// A thread's link at the foot of a bubble, under a hairline: the thread icon (a dot while a
+/// reply is unread), "3 replies", when the latest came, and a chevron; opening the thread.
+/// `said` is the bubble's palette.
+fn thread_footer(root: &str, thread: &ThreadSummary, said: &Palette) -> El {
+    let root = root.to_owned();
+    let lead = if thread.unread { unread_dot(said) } else { icon(&icons::THREAD, 14.0).color(said.text_muted) };
+    let count = text(tp!("thread.replies", thread.replies)).font(font::SECTION).color(if thread.unread {
+        said.accent
+    } else {
+        said.text
+    });
+    let when = thread
+        .latest_at
+        .map(|at| text(format!("· {}", reply_when(at))).font(font::META).color(said.text_muted).shrink().truncate());
+    row()
+        .key(format!("thread-link-{root}"))
+        .w_full()
+        .mt(2.0)
+        .pt(6.0)
+        .gap(6.0)
+        .center_y()
+        .border_sides([1.0, 0.0, 0.0, 0.0], said.text.alpha(0.1))
+        .role("button")
+        .label(thread_label(thread))
+        .cursor(rune::Cursor::Pointer)
+        .focusable(true)
+        .child(lead)
+        .child(count)
+        .children(when)
+        .child(el().grow(1.0))
+        .child(icon(&icons::CHEVRON_RIGHT, 14.0).color(said.text_muted))
+        .on_press(move |s: &mut State| s.open_thread(&root))
+}
+
+/// When a thread's latest reply came, short: its time today, "Yesterday", or its date.
+fn reply_when(at: u64) -> String {
+    const DAY: u64 = 86_400_000;
+    let (at, now) = (local_ms(at), local_ms(now_ms()));
+    match now / DAY - (at / DAY).min(now / DAY) {
+        0 => clock_time(at),
+        1 => t!("date.yesterday").to_owned(),
+        _ => date_label(at, now),
+    }
+}
+
 /// The latest replier's picture, "3 replies" and "Last reply today at 09:51", opening the
-/// thread.
+/// thread. A dot leads while a reply is unread.
 fn thread_link(root: &str, thread: &ThreadSummary, cx: &Context<'_>, p: &Palette) -> El {
     let root = root.to_owned();
     let mut link = row()
@@ -1641,7 +1693,11 @@ fn thread_link(root: &str, thread: &ThreadSummary, cx: &Context<'_>, p: &Palette
         .radius(6.0)
         .hover(p.hover.alpha(p.hover.a * 2.0))
         .role("button")
+        .label(thread_label(thread))
         .cursor(rune::Cursor::Pointer);
+    if thread.unread {
+        link = link.child(unread_dot(p));
+    }
     link = match &thread.latest {
         Some(person) => link.child(media_avatar(
             &person.id,

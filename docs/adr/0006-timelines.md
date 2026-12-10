@@ -231,7 +231,10 @@ see who is typing there.
     bubble holds sizes itself to the bubble (desktop: `message_parts`'s card width; phones:
     `ContentWidthContext`).
   - The time (with "edited" or "sending") closes the bubble in `bubble_meta`, which keeps 4.5:1
-    on either bubble, as do muted words inside it (a quote, a notice; phones: `InBubble`); reactions and the thread hang below it, on its side. The readers' column,
+    on either bubble, as do muted words inside it (a quote, a notice; phones: `InBubble`); reactions hang below it, on its side. A thread
+    closes the bubble under the time as a footer (`thread_footer`; phones: `ThreadFooter`): a hairline,
+    the thread icon (or the unread dot), the reply count, when the latest reply came and a chevron;
+    media drawn without a bubble keeps the classic row's thread link below it. The readers' column,
     menu and press-to-open-thread are the classic row's.
   - The hover toolbar is one component in both layouts (`ToolbarAt`). It floats on the top edge
     of what the message says, reaching `TOOLBAR_OVERLAP` (10 points) down over it. In a classic
@@ -372,9 +375,8 @@ see who is typing there.
   message then flashes in the accent colour for 2.4 s (`State::flash`, `FLASH`). Opening at the
   message without the history before it (an event-focused timeline) is not done: the timeline
   model is the room's or a thread's, and paging back keeps one history per timeline.
-- **Jump to newest** (desktop, room timeline): a pill near the timeline's top, under the day's
-  divider stuck there, once it is scrolled more than a screen above its end, hidden at or near
-  the bottom
+- **Jump to newest** (desktop, room timeline): a pill near the timeline's top, once it is
+  scrolled more than a screen above its end, hidden at or near the bottom
   (`state::newest::NewestJump`). While the "New" divider lies below what shows it reads "Jump
   to unread" and lands the divider under itself (`Tx::scroll_key_to`, `UNREAD_TOP`); once the divider was
   reached (it fades), the first new message it stood above takes its place until the read boundary
@@ -395,12 +397,9 @@ see who is typing there.
     where the unread ones began. Scrolling back to the bottom follows again. Rune parks it about
     a row lower than `Tx::scroll_key_to` with the same offset (a virtual-row quirk), still well
     inside the top quarter.
-- **Date dividers stick:** the divider of the day scrolled into stays at the top of a
-  timeline, over the messages under it (filled with the timeline's background), until the next
-  day's pushes it out (Rune's `virtual_sticky_headers` over the plan's date dividers,
-  `sticky_top` on each). Dividers are `RULE_HEIGHT` tall; the viewport's `scroll_margin` of one
-  keeps a message scrolled into view (a right click's menu, Tab) out from under the stuck one,
-  and the Jump to newest pill and `UNREAD_TOP` sit below it.
+- **Date dividers scroll with the messages:** each day's divider (`RULE_HEIGHT` tall) stays
+  where its day begins. They used to stick to the timeline's top until the next day's pushed
+  them out; that read as a band cut out under the header, so they don't.
 - **Room events:** `EntryKind::RoomEvent` holds the sender (a `Person`), a `RoomChange` and when
   it happened (`timestamp_ms`), converted from matrix-sdk-ui's membership, profile and state items.
   - Kinds: created; joined, left; invited, invite withdrawn or declined; removed, banned,
@@ -522,11 +521,45 @@ see who is typing there.
   (`state/readers.ts`, indexes per immutable list).
 - **Read receipts:** the desktop sends `Command::MarkRead` when an open timeline changes while
   the window is focused, and for each open timeline when focus returns.
-  - Room reads send both the read receipt (public `m.read`, or `m.read.private` when the user
-    keeps reads private, ADR 0011) and the private, cross-device `m.fully_read` marker in one
-    request. While a "New" boundary remains unseen, only the
-    receipt advances; reaching the boundary advances the fully-read marker too. Thread reads
-    use their threaded receipt and never advance the room-wide fully-read marker.
+  - Room reads send the main timeline's read receipt (public `m.read`, or `m.read.private` when
+    the user keeps reads private, ADR 0011; `thread_id: main`) and then the private,
+    cross-device `m.fully_read` marker. A room read never covers threads: a thread's reply stays
+    unread (its notification, its dot) until the thread itself is read. While a "New" boundary
+    remains unseen, only the receipt advances; reaching the boundary advances the fully-read
+    marker too. Thread reads use their threaded receipt and never advance the room-wide
+    fully-read marker. Since the SDK counts thread replies after the main timeline's receipt as
+    unread, a thread read (to the reply it settled once, so a reply arriving meanwhile isn't
+    taken along) is followed by one unthreaded receipt on the room's newest event once every
+    message the device holds back to the last room-wide read, or the room's start, is covered by
+    the main timeline's receipt or its own thread's (`read_room_once_all_read`), judged by where
+    the receipts stand, never by when they were sent; a cache reaching neither proves nothing
+    and sends nothing. The engine remembers the reads it sent this run, by room and timeline
+    (`SentReads`), every one, as a later read may go further back (a thread reopened at an
+    older reply) and the newest is how far the user read; the store holds a receipt only once
+    sync brings it back. The catch-up and thread roots' `unread` count them, so reading the room and then a thread, or two
+    threads, before sync, or reopening a room just read, judges as the server will. The room
+    list's "Mark as read" reads the whole room, threads included, when it shows unread
+    messages; with none counted it only takes the user's unread mark away.
+    A thread root's summary carries `unread`: its latest reply is someone else's and newer than
+    the event the user's thread or unthreaded receipt acknowledges, or there is neither (the
+    main timeline's receipt never counts; an event the device doesn't hold counts as older than
+    any it does). It compares send times, as summaries carry no position, so replies sent in the
+    same millisecond or from a server whose clock runs behind can read as older. The room's counts are the
+    SDK's, which with threading off take the main timeline's receipt as reading everything
+    before it: a thread's reply older than the newest main message leaves the badge on opening
+    the room, while its dot, the server's count and other clients keep it unread. The desktop
+    clears an opened room's counts ahead of sync only when its latest event isn't a thread's
+    reply or an edit, which may be of one (`RoomSummary::latest_in_thread`), as the SDK's counts
+    then outlast the opening. The room-wide read's scan counts what the SDK counts unread and
+    what notified (an edit that mentions the user); each event belongs to its thread, or to the
+    timeline of the event it relates to (an edit, a reaction, a deletion), and only receipts
+    show the user read along there: their own message may have gone without them reading
+    (sent elsewhere, or scheduled). A thread read is of the reply the app saw, so a mention added by editing a reply
+    after that read keeps the room unread until a later thread read passes the edit. A read for a
+    timeline the engine hasn't open fails rather than reading nothing. Both apps clear a thread's
+    dot at once when its read succeeds and the read message is no older than the root's latest
+    reply (by send time, as the dot itself is judged); a failed read keeps it and is marked again,
+    and a read of "the newest" without a message leaves the dot to the engine.
     Once reported, receipts target the actual viewport's last message, excluding the media
     prefetch margin, rather than new arrivals below a user reading older history.
     Scrolling receipts are coalesced at 500 ms per open timeline, with the first fully-read
@@ -549,8 +582,7 @@ see who is typing there.
     its marker, an omitted marker remains unresolved and cannot authorize a fully-read update.
     Phones hold the fully-read marker the same way until the "New" row has been in view
     (`markerAcknowledged`), and mark again once it has. Their room list's "Mark as read"
-    opens the room's timeline for the request (the engine marks through open timelines) and
-    closes it after.
+    sends `Command::MarkRoomRead`, as the desktop's does.
   - The engine re-reads rooms on the SDK's room-info updates (receipts, unread markers), so
     badges follow the counts the SDK works out after sync. Desktop keeps a locally cleared unread
     count clear while the room list repeats the same latest event and counts still settling.

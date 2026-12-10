@@ -16,4 +16,10 @@ latest: Person | null,
 /**
  * When the latest reply was sent, in milliseconds since the Unix epoch, once known.
  */
-latest_at: number | null, };
+latest_at: number | null, 
+/**
+ * Whether the latest reply is someone else's and came after the user last read the
+ * thread: its own receipt, or a room-wide (unthreaded) one. Reading the room alone
+ * doesn't read its threads.
+ */
+unread: boolean, };

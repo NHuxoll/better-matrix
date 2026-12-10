@@ -26,7 +26,7 @@ import { AttachmentView } from './Attachments';
 import { CallCardView } from './CallCard';
 import { LocationCard } from './LocationCard';
 import { MessageSideContext, usePinned, useTimelineContext } from './context';
-import { LinkCard, LinkedGif, QuoteBlock, Reactions, ThreadLink } from './Parts';
+import { LinkCard, LinkedGif, QuoteBlock, Reactions, ThreadFooter, ThreadLink } from './Parts';
 import { PollCard } from './PollCard';
 import { ReadIndicator } from './ReadIndicator';
 import {
@@ -236,7 +236,14 @@ function Said({
  * What hangs off a message, in either layout: its reactions (with the read indicator on their
  * line, on a phone) and, in a room, its thread.
  */
-function Hanging({ message }: { message: Message }) {
+/** What hangs below a message: its reactions, and its thread's link unless its bubble holds it. */
+function Hanging({
+  message,
+  threadInBubble = false,
+}: {
+  message: Message;
+  threadInBubble?: boolean;
+}) {
   const { thread } = useTimelineContext();
   const readLine = useReadLine(message);
 
@@ -249,7 +256,7 @@ function Hanging({ message }: { message: Message }) {
           trailing={readLine ? <ReadIndicator message={message} /> : null}
         />
       ) : null}
-      {message.thread && thread === null ? (
+      {message.thread && thread === null && !threadInBubble ? (
         <ThreadLink root={message.event_id} thread={message.thread} />
       ) : null}
     </>
@@ -325,7 +332,7 @@ function StatusLine({ message, color, time }: { message: Message; color: string;
 
 function BubbleRow({ message, continues, latestCall, highlighted }: MessageRowProps) {
   const palette = usePalette();
-  const { account, unnamed, openActions } = useTimelineContext();
+  const { account, unnamed, openActions, thread: inThread } = useTimelineContext();
   const pinned = usePinned(message.event_id);
   const sender = usePersonName(message.sender_name);
   const shown = useShown(message);
@@ -336,6 +343,8 @@ function BubbleRow({ message, continues, latestCall, highlighted }: MessageRowPr
   const mentions = marksMention(message, account);
   // Words get a bubble; media and cards bring their own frames.
   const bubbled = shown.gif === null && BUBBLED.has(message.content.type);
+  // A bubble holds its thread's link at its foot; media and cards keep it below them.
+  const threadInBubble = bubbled && message.thread !== null && inThread === null;
   // What a bubble leaves its words, for what sizes itself to them (a link's card): a share of
   // its column, which the user's own rows widen by the picture's gutter they leave out.
   const contentWidth = useContentWidth();
@@ -432,8 +441,13 @@ function BubbleRow({ message, continues, latestCall, highlighted }: MessageRowPr
                 time={clockTime(message.timestamp_ms)}
               />
             </View>
+            {threadInBubble && message.thread ? (
+              <InBubble>
+                <ThreadFooter root={message.event_id} thread={message.thread} />
+              </InBubble>
+            ) : null}
           </View>
-          <Hanging message={message} />
+          <Hanging message={message} threadInBubble={threadInBubble} />
           <ReadLine message={message} />
         </View>
       </MessageSideContext.Provider>

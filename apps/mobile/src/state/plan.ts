@@ -324,6 +324,37 @@ export function wantsOlder(
   return at < START_ROWS;
 }
 
+/**
+ * Whether `next` changes only what is above the newest thing `shown` draws, which stays as it was: a
+ * page of older messages arriving (which may join the top group of events), or a change further
+ * up; or it brings the first content of a timeline that drew nothing. Such a change waits until
+ * the changes have settled (`useLandedRows`), so a page shows at once rather than row by row; one
+ * that reaches the newest row (a new message, an edit of it) shows as it comes.
+ */
+export function bringsHistory(shown: readonly Row[], next: readonly Row[]): boolean {
+  const before = shown.filter(drawn);
+  const after = next.filter(drawn);
+  const newest = before.at(-1);
+  const now = after.at(-1);
+
+  // A thread showing only its root and replies divider has drawn none of its own yet.
+  if (newest === undefined || newest.kind === 'replies') return after.length > before.length;
+
+  return now !== undefined && shownLast(now) === shownLast(newest);
+}
+
+/**
+ * What a row shows last, the same object while that stays as it was (the store keeps entries a
+ * change leaves): a message, a group's newest event (older ones joining it change its key).
+ */
+function shownLast(row: Row): Message | RoomEvent | string | undefined {
+  if (row.kind === 'message') return row.message;
+
+  if (row.kind === 'events') return row.events.at(-1);
+
+  return row.key;
+}
+
 /** The row showing the message with this event ID. */
 export function rowOf(rows: readonly Row[], eventId: string): number {
   return rows.findIndex((row) => row.kind === 'message' && row.message.event_id === eventId);

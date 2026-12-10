@@ -125,6 +125,10 @@ pub struct RoomSummary {
     /// Identifies the latest event even when two messages have the same timestamp.
     #[cfg_attr(feature = "ffi", serde(skip), ts(skip))]
     pub latest_event_id: Option<String>,
+    /// Whether the latest event is a reply in a thread, or an edit (which may be of one). Reading
+    /// the room doesn't read a thread, so its counts may then outlast the room being opened.
+    #[cfg_attr(feature = "ffi", serde(skip), ts(skip))]
+    pub latest_in_thread: bool,
     /// Whether messages here are end-to-end encrypted.
     pub encrypted: bool,
     /// Whether anyone may join (the public join rule): strangers may speak, so media may wait
@@ -846,6 +850,10 @@ pub struct ThreadSummary {
     pub latest: Option<Person>,
     /// When the latest reply was sent, in milliseconds since the Unix epoch, once known.
     pub latest_at: Option<u64>,
+    /// Whether the latest reply is someone else's and came after the user last read the
+    /// thread: its own receipt, or a room-wide (unthreaded) one. Reading the room alone
+    /// doesn't read its threads.
+    pub unread: bool,
 }
 
 /// Which timeline of a room: the room itself, or one thread in it (by its root event).

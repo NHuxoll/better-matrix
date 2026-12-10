@@ -2051,6 +2051,8 @@ struct OpenTimeline {
     first_page: Option<FirstPage>,
     read_boundary: Option<String>,
     items: eyeball_im::Vector<Arc<matrix_sdk_ui::timeline::TimelineItem>>,
+    /// The account's reads sent this run, which thread roots' dots take in.
+    reads: crate::account::SentReads,
 }
 
 type FirstPage = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<crate::TimelineEntry>, Error>> + Send>>;
@@ -3104,8 +3106,33 @@ impl State {
                     let _done = wait_turn(turn).await;
                     if let Some((account, timeline)) = reader {
                         let receipt = account.read_receipt_type().await;
-                        let fully_read = fully_read && key.thread.is_none();
-                        mark_timeline_read(&timeline, event_id.as_deref(), fully_read, receipt).await?;
+                        if let Some(root) = &key.thread {
+                            // The reply read is settled once, so the room's read that may follow
+                            // goes no further than the thread's receipt did.
+                            let thread = matrix_sdk::ruma::EventId::parse(root)?;
+                            let read = match event_id.as_deref() {
+                                Some(id) => Some(matrix_sdk::ruma::EventId::parse(id)?),
+                                None => timeline.latest_event_id().await,
+                            };
+                            if let Some(read) = read {
+                                let along = matrix_sdk::ruma::events::receipt::ReceiptThread::Thread(thread.clone());
+                                timeline.room().send_single_receipt(receipt.clone(), along, read.clone()).await?;
+                                account.reads.note(&key.room_id, Some(thread), read);
+                                // The thread is read once its receipt went; the room's catch-up is
+                                // extra, and comes again with the next thread read.
+                                let reads = account.reads.of(&key.room_id);
+                                if let Err(error) = read_room_once_all_read(timeline.room(), &reads, receipt).await {
+                                    tracing::warn!(%error, "the room-wide read after a thread's failed");
+                                }
+                            }
+                        } else if let Some(read) =
+                            mark_timeline_read(&timeline, event_id.as_deref(), fully_read, receipt).await?
+                        {
+                            account.reads.note(&key.room_id, None, read);
+                        }
+                    } else {
+                        // Nothing read: the timeline isn't open here (yet, or any more).
+                        return Err(Error::TimelineClosed(key.room_id.clone()));
                     }
                     Ok(Outcome::Done)
                 })
@@ -5495,28 +5522,178 @@ async fn wait_turn(
 }
 
 /// Sends a timeline's read as `receipt` (public `m.read` or `m.read.private`, as the user chose),
-/// with the fully-read marker when `fully_read`.
+/// with the fully-read marker when `fully_read`. The receipt is the timeline's own: a room's
+/// covers its main timeline alone, so opening a room leaves its threads' replies unread until each
+/// thread is read; a thread's covers that thread. The event read, when a receipt went.
 async fn mark_timeline_read(
     timeline: &matrix_sdk_ui::timeline::Timeline,
     event_id: Option<&str>,
     fully_read: bool,
     receipt: matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType,
-) -> Result<(), Error> {
-    if fully_read {
-        let event_id = match event_id {
-            Some(id) => Some(matrix_sdk::ruma::EventId::parse(id)?),
-            None => timeline.latest_event_id().await,
-        };
-        if let Some(event_id) = event_id {
-            let receipts = crate::account::read_receipts(event_id, receipt);
-            timeline.send_multiple_receipts(receipts).await?;
+) -> Result<Option<matrix_sdk::ruma::OwnedEventId>, Error> {
+    let event_id = match event_id {
+        Some(id) => Some(matrix_sdk::ruma::EventId::parse(id)?),
+        None if fully_read => timeline.latest_event_id().await,
+        None => {
+            let latest = timeline.latest_event_id().await;
+            let sent = timeline.mark_as_read(receipt).await?;
+            return Ok(latest.filter(|_| sent));
         }
-    } else if let Some(event_id) = event_id {
-        timeline.send_single_receipt(receipt, matrix_sdk::ruma::EventId::parse(event_id)?).await?;
-    } else {
-        timeline.mark_as_read(receipt).await?;
+    };
+    let Some(event_id) = event_id else { return Ok(None) };
+    // The marker first: a read that fails after its receipt went would go unremembered.
+    if fully_read {
+        let marker = matrix_sdk::room::Receipts::new().fully_read_marker(event_id.clone());
+        timeline.send_multiple_receipts(marker).await?;
+    }
+    timeline.send_single_receipt(receipt, event_id.clone()).await?;
+    Ok(Some(event_id))
+}
+
+/// After a thread's read, with `reads` the room's reads sent this run (which the store holds
+/// only once sync brings them back): once every message the room holds since the user's
+/// last room-wide (unthreaded) read is read too, by the main timeline's receipt or its thread's,
+/// reads the whole room with an unthreaded receipt on its newest event. The room's counts take
+/// in thread replies after the main timeline's receipt, so without it they'd keep a thread read
+/// there as unread. Judged on the events this device holds, newest first, back to the user's
+/// last room-wide read or the room's start; one message from someone else that no receipt covers,
+/// or a cache that holds neither, leaves the room as it is.
+async fn read_room_once_all_read(
+    room: &matrix_sdk::Room,
+    reads: &crate::account::Reads,
+    receipt: matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType,
+) -> Result<(), Error> {
+    use matrix_sdk::ruma::events::receipt::{ReceiptThread, ReceiptType};
+    use matrix_sdk::serde_helpers::extract_thread_root;
+    use std::collections::{HashMap, HashSet};
+    let Ok((cache, _handles)) = room.event_cache().await else { return Ok(()) };
+    let Ok(events) = cache.events().await else { return Ok(()) };
+    let me = room.own_user_id();
+    let Some(newest) = events.iter().rev().find_map(|event| event.event_id()) else { return Ok(()) };
+
+    // Where the user's receipts stand: by event, the timelines read along there (`None` the main
+    // one), and the events read room-wide.
+    let mut marks: HashMap<matrix_sdk::ruma::OwnedEventId, Vec<Option<matrix_sdk::ruma::OwnedEventId>>> =
+        HashMap::new();
+    let mut room_wide = HashSet::new();
+    let threads: HashSet<_> = events.iter().filter_map(|event| extract_thread_root(event.raw())).collect();
+    let along = threads.into_iter().map(Some).chain([None]);
+    for thread in along {
+        let receipt_thread = thread.clone().map_or(ReceiptThread::Main, ReceiptThread::Thread);
+        for kind in [ReceiptType::Read, ReceiptType::ReadPrivate] {
+            if let Ok(Some((event_id, _))) = room.load_user_receipt(kind.clone(), &receipt_thread, me).await {
+                marks.entry(event_id).or_default().push(thread.clone());
+            }
+            if thread.is_none()
+                && let Ok(Some((event_id, _))) = room.load_user_receipt(kind, &ReceiptThread::Unthreaded, me).await
+            {
+                room_wide.insert(event_id);
+            }
+        }
+    }
+    // The reads sent this run, which the store may not hold yet: along their timeline, a thread's
+    // even on its root.
+    for (along, read) in reads {
+        marks.entry(read.clone()).or_default().push(along.clone());
+    }
+
+    let timeline_of = timelines_of(&events);
+
+    // Only a scan that reaches what the user last read room-wide, or the room's very start, saw
+    // every message since: a cache that begins later may hide an unread reply further back.
+    let mut read_along = HashSet::new();
+    let mut reached = false;
+    for event in events.iter().rev() {
+        let Some(event_id) = event.event_id() else { continue };
+        if room_wide.contains(event_id) {
+            reached = true;
+            break;
+        }
+        if event.raw().get_field::<String>("type").ok().flatten().as_deref() == Some("m.room.create") {
+            reached = true;
+        }
+        let timeline = timeline_of.get(event_id);
+        // Only receipts show the user read along: their own message may have gone without them
+        // reading (sent from elsewhere, or scheduled).
+        read_along.extend(marks.get(event_id).into_iter().flatten().cloned());
+        // What the SDK counts unread, or what notified (an edit that mentions the user).
+        let notified = event.sender().as_deref() != Some(me)
+            && event.push_actions().is_some_and(|actions| actions.iter().any(|action| action.should_notify()));
+        if (marks_unread(event.raw(), me) || notified) && timeline.is_none_or(|timeline| !read_along.contains(timeline))
+        {
+            return Ok(());
+        }
+    }
+    if reached {
+        room.send_single_receipt(receipt, ReceiptThread::Unthreaded, newest.to_owned()).await?;
     }
     Ok(())
+}
+
+/// The timeline each of `events` (oldest first) belongs to, where known: a thread's reply its
+/// thread's (`Some`), an event relating to another (an edit, a reaction, a redaction) that one's,
+/// anything else the main one (`None`). What relates to an event not among them has none known.
+fn timelines_of(
+    events: &[matrix_sdk::deserialized_responses::TimelineEvent],
+) -> std::collections::HashMap<&matrix_sdk::ruma::EventId, Option<matrix_sdk::ruma::OwnedEventId>> {
+    use matrix_sdk::ruma::events::relation::RelationType;
+    let mut timelines = std::collections::HashMap::new();
+    for event in events {
+        let Some(event_id) = event.event_id() else { continue };
+        let raw = event.raw();
+        let redacts = raw.get_field::<matrix_sdk::ruma::OwnedEventId>("redacts").ok().flatten().or_else(|| {
+            raw.get_field::<serde_json::Value>("content")
+                .ok()
+                .flatten()
+                .and_then(|content| content.get("redacts").and_then(|id| id.as_str()).map(str::to_owned))
+                .and_then(|id| matrix_sdk::ruma::OwnedEventId::try_from(id).ok())
+        });
+        let timeline = match (matrix_sdk::serde_helpers::extract_relation(raw), redacts) {
+            (Some((RelationType::Thread, root)), _) => Some(Some(root)),
+            (Some((_, target)), _) | (None, Some(target)) => timelines.get(&*target).cloned(),
+            (None, None) => Some(None),
+        };
+        if let Some(timeline) = timeline {
+            timelines.insert(event_id, timeline);
+        }
+    }
+    timelines
+}
+
+/// Whether an event from the timeline counts as something to read, as the SDK counts unread
+/// messages: a message from someone else ([`is_message`]).
+fn marks_unread(
+    event: &matrix_sdk::ruma::serde::Raw<matrix_sdk::ruma::events::AnySyncTimelineEvent>,
+    me: &matrix_sdk::ruma::UserId,
+) -> bool {
+    event.get_field::<matrix_sdk::ruma::OwnedUserId>("sender").ok().flatten().as_deref() != Some(me)
+        && is_message(event)
+}
+
+/// Whether an event is a message, as the SDK counts unread ones: a message, sticker or poll,
+/// not an edit, not redacted.
+fn is_message(event: &matrix_sdk::ruma::serde::Raw<matrix_sdk::ruma::events::AnySyncTimelineEvent>) -> bool {
+    use matrix_sdk::ruma::events::{MessageLikeEventType, relation::RelationType};
+    let counted = matches!(
+        event.get_field::<MessageLikeEventType>("type").ok().flatten(),
+        Some(
+            MessageLikeEventType::Message
+                | MessageLikeEventType::PollStart
+                | MessageLikeEventType::UnstablePollStart
+                | MessageLikeEventType::PollEnd
+                | MessageLikeEventType::UnstablePollEnd
+                | MessageLikeEventType::RoomEncrypted
+                | MessageLikeEventType::RoomMessage
+                | MessageLikeEventType::Sticker
+        )
+    );
+    let edit = matches!(matrix_sdk::serde_helpers::extract_relation(event), Some((RelationType::Replacement, _)));
+    let redacted = event
+        .get_field::<serde_json::Value>("unsigned")
+        .ok()
+        .flatten()
+        .is_some_and(|unsigned| unsigned.get("redacted_because").is_some());
+    counted && !edit && !redacted
 }
 
 /// Builds a timeline (or takes a warm one) and subscribes to it. Nothing reaches the app yet:
@@ -5553,8 +5730,13 @@ async fn open_timeline(
         None
     };
     let loaded = crate::timeline::message_count(&items);
-    let reset =
-        crate::timeline::diff(eyeball_im::VectorDiff::Reset { values: items.clone() }, &me, timeline.room()).await;
+    let reset = crate::timeline::diff(
+        eyeball_im::VectorDiff::Reset { values: items.clone() },
+        &me,
+        timeline.room(),
+        &account.reads.of(&key.room_id),
+    )
+    .await;
     let first_page: Option<FirstPage> = if key.thread.is_some() && loaded <= 1 {
         let (account, key) = (account.clone(), key.clone());
         Some(Box::pin(async move { account.thread_first_page(&key).await }))
@@ -5572,6 +5754,7 @@ async fn open_timeline(
         first_page,
         read_boundary,
         items,
+        reads: account.reads.clone(),
     })
 }
 
@@ -5602,6 +5785,7 @@ fn start_timeline(open: OpenTimeline, sink: &Arc<dyn EventSink>) -> TimelineWatc
         mut first_page,
         read_boundary,
         items,
+        reads,
     } = open;
     let mut bootstrap = first_page
         .as_ref()
@@ -5658,8 +5842,9 @@ fn start_timeline(open: OpenTimeline, sink: &Arc<dyn EventSink>) -> TimelineWatc
                             }
                         }
                         let mut diffs = Vec::with_capacity(batch.len());
+                        let sent = reads.of(&key.room_id);
                         for diff in batch {
-                            diffs.push(crate::timeline::diff(diff, &me, &timeline_room).await);
+                            diffs.push(crate::timeline::diff(diff, &me, &timeline_room, &sent).await);
                         }
                         let diffs = match &mut bootstrap { Some(bootstrap) => bootstrap.update(diffs), None => diffs };
                         if let Some(bootstrap) = &bootstrap {
@@ -6784,7 +6969,7 @@ mod tests {
     async fn marking_a_room_fully_read_should_send_both_cross_device_and_public_markers() {
         let (requests, received) = std::sync::mpsc::channel();
         let server = crate::test_server::Server::new(move |request| {
-            if request.contains("/read_markers") {
+            if request.contains("/read_markers") || request.contains("/receipt/") {
                 requests.send(request.to_owned()).expect("capture read markers");
             }
             crate::test_server::thread_response(request)
@@ -6797,17 +6982,18 @@ mod tests {
             .expect("sync room");
         let timeline = account.timeline(&TimelineKey::room("!room:example.org")).await.expect("timeline");
         mark_timeline_read(&timeline, None, true, ReceiptType::Read).await.expect("mark fully read");
-        let request = received.recv_timeout(Duration::from_secs(1)).expect("read markers request");
-        let body: serde_json::Value =
-            serde_json::from_str(request.split_once("\r\n\r\n").expect("request body").1).expect("read markers JSON");
-        assert_eq!(body, serde_json::json!({"m.fully_read":"$root","m.read":"$root"}));
+        let markers = received.recv_timeout(Duration::from_secs(1)).expect("read markers request");
+        assert_eq!(body(&markers), serde_json::json!({"m.fully_read":"$root"}));
+        let receipt = received.recv_timeout(Duration::from_secs(1)).expect("receipt request");
+        assert!(receipt.contains("/receipt/m.read/$root"), "{receipt}");
+        assert_eq!(body(&receipt), serde_json::json!({"thread_id":"main"}));
     }
 
     #[tokio::test]
     async fn viewport_receipts_should_not_advance_to_a_newer_unseen_message() {
         let (requests, received) = std::sync::mpsc::channel();
         let server = crate::test_server::Server::new(move |request| {
-            if request.contains("/read_markers") {
+            if request.contains("/read_markers") || request.contains("/receipt/") {
                 requests.send(request.to_owned()).expect("capture markers");
             }
             let mut response = crate::test_server::thread_response(request);
@@ -6823,17 +7009,17 @@ mod tests {
         let timeline = account.timeline(&TimelineKey::room("!room:example.org")).await.expect("timeline");
         assert_eq!(timeline.latest_event_id().await.as_deref().map(|id| id.as_str()), Some("$unseen"));
         mark_timeline_read(&timeline, Some("$root"), true, ReceiptType::Read).await.expect("mark viewport read");
-        let request = received.recv_timeout(Duration::from_secs(1)).expect("markers request");
-        let body: serde_json::Value =
-            serde_json::from_str(request.split_once("\r\n\r\n").expect("HTTP body").1).expect("JSON body");
-        assert_eq!(body, serde_json::json!({"m.fully_read":"$root","m.read":"$root"}));
+        let markers = received.recv_timeout(Duration::from_secs(1)).expect("markers request");
+        assert_eq!(body(&markers), serde_json::json!({"m.fully_read":"$root"}));
+        let receipt = received.recv_timeout(Duration::from_secs(1)).expect("receipt request");
+        assert!(receipt.contains("/receipt/m.read/$root"), "{receipt}");
     }
 
     #[tokio::test]
     async fn a_private_read_should_send_no_public_receipt() {
         let (requests, received) = std::sync::mpsc::channel();
         let server = crate::test_server::Server::new(move |request| {
-            if request.contains("/read_markers") {
+            if request.contains("/read_markers") || request.contains("/receipt/") {
                 requests.send(request.to_owned()).expect("capture read markers");
             }
             crate::test_server::thread_response(request)
@@ -6842,10 +7028,317 @@ mod tests {
         account.client().sync_once(SyncSettings::default().timeout(Duration::ZERO)).await.expect("sync room");
         let timeline = account.timeline(&TimelineKey::room("!room:example.org")).await.expect("timeline");
         mark_timeline_read(&timeline, None, true, ReceiptType::ReadPrivate).await.expect("mark read privately");
-        let request = received.recv_timeout(Duration::from_secs(1)).expect("read markers request");
-        let body: serde_json::Value =
-            serde_json::from_str(request.split_once("\r\n\r\n").expect("request body").1).expect("read markers JSON");
-        assert_eq!(body, serde_json::json!({"m.fully_read":"$root","m.read.private":"$root"}));
+        let markers = received.recv_timeout(Duration::from_secs(1)).expect("read markers request");
+        assert_eq!(body(&markers), serde_json::json!({"m.fully_read":"$root"}));
+        let receipt = received.recv_timeout(Duration::from_secs(1)).expect("receipt request");
+        assert!(receipt.contains("/receipt/m.read.private/$root"), "{receipt}");
+    }
+
+    /// A server whose room holds a thread root from someone else (`$root`, sent at 1) with two
+    /// replies (`$reply` and `$reply2`, sent at 2 and 3), and the user's own unthreaded receipt
+    /// on `read`, sent at `sent`. It reports every receipt and read-marker request it takes.
+    fn read_thread_server(read: &str, sent: u64) -> (crate::test_server::Server, std::sync::mpsc::Receiver<String>) {
+        receipt_server(read, serde_json::json!({"ts": sent}))
+    }
+
+    /// [`read_thread_server`] with the user's own receipt on `read` as `receipt` says.
+    fn receipt_server(
+        read: &str,
+        receipt: serde_json::Value,
+    ) -> (crate::test_server::Server, std::sync::mpsc::Receiver<String>) {
+        later_server(read, receipt, Vec::new())
+    }
+
+    /// [`receipt_server`] with the events `later` after the replies.
+    fn later_server(
+        read: &str,
+        receipt: serde_json::Value,
+        later: Vec<serde_json::Value>,
+    ) -> (crate::test_server::Server, std::sync::mpsc::Receiver<String>) {
+        let (requests, received) = std::sync::mpsc::channel();
+        let read = read.to_owned();
+        let server = crate::test_server::Server::new(move |request| {
+            if request.contains("/receipt/") || request.contains("/read_markers") {
+                requests.send(request.to_owned()).expect("capture read");
+            }
+            let mut response = crate::test_server::thread_response(request);
+            if request.contains("/sync?") {
+                let reply = |id: &str, at: u64| serde_json::json!({"type":"m.room.message","room_id":"!room:example.org","event_id":id,"sender":"@b:example.org","origin_server_ts":at,"content":{"msgtype":"m.text","body":"Reply","m.relates_to":{"rel_type":"m.thread","event_id":"$root"}}});
+                let room = &mut response["rooms"]["join"]["!room:example.org"];
+                room["timeline"]["events"][0]["unsigned"] = serde_json::json!({"m.relations":{"m.thread":{"latest_event":reply("$reply2", 3),"count":2,"current_user_participated":false}}});
+                let events = room["timeline"]["events"].as_array_mut().expect("events");
+                events.extend([reply("$reply", 2), reply("$reply2", 3)]);
+                events.extend(later.iter().cloned());
+                room["ephemeral"] = serde_json::json!({"events":[{"type":"m.receipt","content":{read.as_str():{"m.read":{"@a:example.org":receipt.clone()}}}}]});
+            }
+            response
+        });
+        (server, received)
+    }
+
+    /// The thread under `root` read up to `read`, as the only thread read sent.
+    fn thread_read(root: &str, read: &matrix_sdk::ruma::EventId) -> crate::account::Reads {
+        crate::account::Reads::from([(Some(matrix_sdk::ruma::EventId::parse(root).expect("root")), read.to_owned())])
+    }
+
+    /// The JSON body of an HTTP request.
+    fn body(request: &str) -> serde_json::Value {
+        serde_json::from_str(request.split_once("\r\n\r\n").expect("request body").1).expect("JSON body")
+    }
+
+    /// The test room, synced, with the room's timeline open (which holds its events in the cache).
+    async fn synced_room(server: &crate::test_server::Server) -> (Account, matrix_sdk::Room) {
+        let account = Account::for_test(&server.url()).await;
+        account.client().sync_once(SyncSettings::default().timeout(Duration::ZERO)).await.expect("sync room");
+        account.timeline(&TimelineKey::room("!room:example.org")).await.expect("timeline");
+        let room = account.client().get_room(matrix_sdk::ruma::room_id!("!room:example.org")).expect("room");
+        (account, room)
+    }
+
+    #[tokio::test]
+    async fn a_thread_root_should_be_unread_when_its_reply_came_after_the_users_last_read() {
+        let (server, _received) = read_thread_server("$reply", 2);
+        let (_account, room) = synced_room(&server).await;
+        assert!(crate::timeline::thread_unread(&room, &Default::default(), "$root", "@b:example.org", 3).await);
+        assert!(!crate::timeline::thread_unread(&room, &Default::default(), "$root", "@b:example.org", 2).await);
+        assert!(!crate::timeline::thread_unread(&room, &Default::default(), "$root", "@a:example.org", 3).await);
+    }
+
+    #[tokio::test]
+    async fn a_receipt_sent_late_should_read_a_thread_only_as_far_as_its_event() {
+        let (server, _received) = read_thread_server("$root", 99);
+        let (_account, room) = synced_room(&server).await;
+        assert!(crate::timeline::thread_unread(&room, &Default::default(), "$root", "@b:example.org", 3).await);
+    }
+
+    #[tokio::test]
+    async fn reading_a_room_should_read_only_its_main_timeline() {
+        let (server, received) = read_thread_server("$reply2", 3);
+        let (account, _room) = synced_room(&server).await;
+        let timeline = account.timeline(&TimelineKey::room("!room:example.org")).await.expect("timeline");
+        mark_timeline_read(&timeline, Some("$root"), true, ReceiptType::Read).await.expect("mark read");
+        let markers = received.recv_timeout(Duration::from_secs(1)).expect("markers request");
+        assert_eq!(body(&markers), serde_json::json!({"m.fully_read":"$root"}));
+        let receipt = received.recv_timeout(Duration::from_secs(1)).expect("receipt request");
+        assert!(receipt.contains("/receipt/m.read/$root"), "{receipt}");
+        assert_eq!(body(&receipt), serde_json::json!({"thread_id":"main"}));
+    }
+
+    #[tokio::test]
+    async fn reading_a_thread_to_its_end_should_read_the_whole_room_once_the_rest_is_read() {
+        let (server, received) = read_thread_server("$root", 1);
+        let (_account, room) = synced_room(&server).await;
+        let read = matrix_sdk::ruma::event_id!("$reply2");
+        read_room_once_all_read(&room, &thread_read("$root", read), ReceiptType::Read).await.expect("read room");
+        let receipt = received.recv_timeout(Duration::from_secs(1)).expect("receipt request");
+        assert!(receipt.contains("/receipt/m.read/$reply2"), "{receipt}");
+        assert_eq!(body(&receipt), serde_json::json!({}));
+    }
+
+    #[tokio::test]
+    async fn reading_a_thread_part_way_should_leave_the_room_alone() {
+        let (server, received) = read_thread_server("$root", 1);
+        let (_account, room) = synced_room(&server).await;
+        let read = matrix_sdk::ruma::event_id!("$reply");
+        read_room_once_all_read(&room, &thread_read("$root", read), ReceiptType::Read).await.expect("read room");
+        assert!(received.recv_timeout(Duration::from_millis(300)).is_err(), "nothing sent");
+    }
+
+    #[tokio::test]
+    async fn a_first_reply_after_the_room_was_read_should_be_unread() {
+        let (server, _received) = receipt_server("$root", serde_json::json!({"ts": 1, "thread_id": "main"}));
+        let (_account, room) = synced_room(&server).await;
+        assert!(crate::timeline::thread_unread(&room, &Default::default(), "$root", "@b:example.org", 3).await);
+    }
+
+    #[tokio::test]
+    async fn reading_only_the_room_past_a_threads_reply_should_leave_the_thread_unread() {
+        let (server, _received) = receipt_server("$reply2", serde_json::json!({"ts": 3, "thread_id": "main"}));
+        let (_account, room) = synced_room(&server).await;
+        assert!(crate::timeline::thread_unread(&room, &Default::default(), "$root", "@b:example.org", 3).await);
+    }
+
+    #[tokio::test]
+    async fn reading_a_thread_should_leave_the_room_alone_without_its_last_room_wide_read_in_reach() {
+        // Everything held is read, the main timeline by its own receipt, but what came before
+        // the cache can't be told.
+        let (server, received) = receipt_server("$root", serde_json::json!({"ts": 1, "thread_id": "main"}));
+        let (_account, room) = synced_room(&server).await;
+        let read = matrix_sdk::ruma::event_id!("$reply2");
+        read_room_once_all_read(&room, &thread_read("$root", read), ReceiptType::Read).await.expect("read room");
+        assert!(received.recv_timeout(Duration::from_millis(300)).is_err(), "nothing sent");
+    }
+
+    #[tokio::test]
+    async fn reacting_in_a_thread_should_not_count_as_reading_the_main_timeline() {
+        let later = vec![
+            serde_json::json!({"type":"m.room.message","room_id":"!room:example.org","event_id":"$main","sender":"@b:example.org","origin_server_ts":4,"content":{"msgtype":"m.text","body":"Unseen"}}),
+            serde_json::json!({"type":"m.reaction","room_id":"!room:example.org","event_id":"$react","sender":"@a:example.org","origin_server_ts":5,"content":{"m.relates_to":{"rel_type":"m.annotation","event_id":"$reply2","key":"👍"}}}),
+        ];
+        let (server, received) = later_server("$root", serde_json::json!({"ts": 1}), later);
+        let (_account, room) = synced_room(&server).await;
+        let read = matrix_sdk::ruma::event_id!("$reply2");
+        read_room_once_all_read(&room, &thread_read("$root", read), ReceiptType::Read).await.expect("read room");
+        assert!(received.recv_timeout(Duration::from_millis(300)).is_err(), "nothing sent");
+    }
+
+    #[tokio::test]
+    async fn reading_a_thread_should_leave_the_room_alone_while_an_edit_mentioning_the_user_is_unread() {
+        // An edit of a reply the user read, after their thread's read, now mentions them.
+        let edit = serde_json::json!({"type":"m.room.message","room_id":"!room:example.org","event_id":"$edit","sender":"@b:example.org","origin_server_ts":4,"content":{"msgtype":"m.text","body":"* @a:example.org look","m.mentions":{"user_ids":["@a:example.org"]},"m.new_content":{"msgtype":"m.text","body":"@a:example.org look","m.mentions":{"user_ids":["@a:example.org"]}},"m.relates_to":{"rel_type":"m.replace","event_id":"$reply"}}});
+        let (server, received) = later_server("$root", serde_json::json!({"ts": 1}), vec![edit]);
+        let (_account, room) = synced_room(&server).await;
+        let read = matrix_sdk::ruma::event_id!("$reply2");
+        read_room_once_all_read(&room, &thread_read("$root", read), ReceiptType::Read).await.expect("read room");
+        assert!(received.recv_timeout(Duration::from_millis(300)).is_err(), "nothing sent");
+    }
+
+    #[tokio::test]
+    async fn deleting_a_reply_in_a_thread_should_not_count_as_reading_the_main_timeline() {
+        let later = vec![
+            serde_json::json!({"type":"m.room.message","room_id":"!room:example.org","event_id":"$main","sender":"@b:example.org","origin_server_ts":4,"content":{"msgtype":"m.text","body":"Unseen"}}),
+            serde_json::json!({"type":"m.room.redaction","room_id":"!room:example.org","event_id":"$redact","sender":"@a:example.org","origin_server_ts":5,"redacts":"$reply","content":{"redacts":"$reply"}}),
+        ];
+        let (server, received) = later_server("$root", serde_json::json!({"ts": 1}), later);
+        let (_account, room) = synced_room(&server).await;
+        let read = matrix_sdk::ruma::event_id!("$reply2");
+        read_room_once_all_read(&room, &thread_read("$root", read), ReceiptType::Read).await.expect("read room");
+        assert!(received.recv_timeout(Duration::from_millis(300)).is_err(), "nothing sent");
+    }
+
+    #[tokio::test]
+    async fn a_thread_read_to_a_reply_known_only_from_its_roots_summary_should_be_read() {
+        // The latest reply comes only inside its root's summary; the receipt is on it.
+        let server = crate::test_server::Server::new(move |request| {
+            let mut response = crate::test_server::thread_response(request);
+            if request.contains("/sync?") {
+                let reply = serde_json::json!({"type":"m.room.message","room_id":"!room:example.org","event_id":"$reply2","sender":"@b:example.org","origin_server_ts":200,"content":{"msgtype":"m.text","body":"Reply","m.relates_to":{"rel_type":"m.thread","event_id":"$root"}}});
+                let room = &mut response["rooms"]["join"]["!room:example.org"];
+                room["timeline"]["events"][0]["origin_server_ts"] = serde_json::json!(100);
+                room["timeline"]["events"][0]["unsigned"] = serde_json::json!({"m.relations":{"m.thread":{"latest_event":reply,"count":1,"current_user_participated":false}}});
+                room["ephemeral"] = serde_json::json!({"events":[{"type":"m.receipt","content":{"$reply2":{"m.read":{"@a:example.org":{"ts":200,"thread_id":"$root"}}}}}]});
+            }
+            response
+        });
+        let (_account, room) = synced_room(&server).await;
+        assert!(!crate::timeline::thread_unread(&room, &Default::default(), "$root", "@b:example.org", 200).await);
+    }
+
+    #[tokio::test]
+    async fn reading_a_room_to_its_newest_should_tell_the_event_it_read() {
+        let main = serde_json::json!({"type":"m.room.message","room_id":"!room:example.org","event_id":"$main","sender":"@b:example.org","origin_server_ts":4,"content":{"msgtype":"m.text","body":"Main"}});
+        let (server, received) = later_server("$root", serde_json::json!({"ts": 1}), vec![main]);
+        let (account, _room) = synced_room(&server).await;
+        let timeline = account.timeline(&TimelineKey::room("!room:example.org")).await.expect("timeline");
+        let read = mark_timeline_read(&timeline, None, false, ReceiptType::Read).await.expect("room read");
+        received.recv_timeout(Duration::from_secs(1)).expect("room's receipt");
+        assert_eq!(read.as_ref().map(|id| id.as_str()), Some("$main"));
+    }
+
+    #[tokio::test]
+    async fn a_thread_read_sent_this_run_should_count_before_sync_brings_it_back() {
+        let (server, _received) = read_thread_server("$root", 1);
+        let (_account, room) = synced_room(&server).await;
+        let read = thread_read("$root", matrix_sdk::ruma::event_id!("$reply2"));
+        assert!(!crate::timeline::thread_unread(&room, &read, "$root", "@b:example.org", 3).await);
+        assert!(crate::timeline::thread_unread(&room, &Default::default(), "$root", "@b:example.org", 3).await);
+    }
+
+    #[tokio::test]
+    async fn reading_a_room_then_its_thread_before_the_next_sync_should_read_the_whole_room() {
+        let main = serde_json::json!({"type":"m.room.message","room_id":"!room:example.org","event_id":"$main","sender":"@b:example.org","origin_server_ts":4,"content":{"msgtype":"m.text","body":"Main"}});
+        let (server, received) = later_server("$root", serde_json::json!({"ts": 1}), vec![main]);
+        let (account, room) = synced_room(&server).await;
+        // As the room's read does: its receipt, noted.
+        let timeline = account.timeline(&TimelineKey::room("!room:example.org")).await.expect("timeline");
+        let read = mark_timeline_read(&timeline, Some("$main"), false, ReceiptType::Read).await.expect("room read");
+        account.reads.note(room.room_id().as_str(), None, read.expect("read sent"));
+        received.recv_timeout(Duration::from_secs(1)).expect("room's receipt");
+        let (root, read) = (matrix_sdk::ruma::owned_event_id!("$root"), matrix_sdk::ruma::owned_event_id!("$reply2"));
+        account.reads.note(room.room_id().as_str(), Some(root), read);
+        let reads = account.reads.of(room.room_id().as_str());
+        read_room_once_all_read(&room, &reads, ReceiptType::Read).await.expect("read room");
+        let receipt = received.recv_timeout(Duration::from_secs(1)).expect("room-wide receipt");
+        assert!(receipt.contains("/receipt/m.read/$main"), "{receipt}");
+        assert_eq!(body(&receipt), serde_json::json!({}));
+    }
+
+    #[tokio::test]
+    async fn the_users_own_reply_in_a_thread_should_not_count_as_reading_it() {
+        // Thread `$root`'s replies are unread, though the user's own (scheduled) reply went after
+        // them; the user reads another thread, under their own message.
+        let message = |id: &str, sender: &str, at: u64, thread: Option<&str>| {
+            let mut event = serde_json::json!({"type":"m.room.message","room_id":"!room:example.org","event_id":id,"sender":sender,"origin_server_ts":at,"content":{"msgtype":"m.text","body":"Text"}});
+            if let Some(root) = thread {
+                event["content"]["m.relates_to"] = serde_json::json!({"rel_type":"m.thread","event_id":root});
+            }
+            event
+        };
+        let later = vec![
+            message("$mine", "@a:example.org", 4, Some("$root")),
+            message("$root2", "@a:example.org", 5, None),
+            message("$other", "@b:example.org", 6, Some("$root2")),
+        ];
+        let (server, received) = later_server("$root", serde_json::json!({"ts": 1}), later);
+        let (_account, room) = synced_room(&server).await;
+        let read = matrix_sdk::ruma::event_id!("$other");
+        read_room_once_all_read(&room, &thread_read("$root2", read), ReceiptType::Read).await.expect("read room");
+        assert!(received.recv_timeout(Duration::from_millis(300)).is_err(), "nothing sent");
+    }
+
+    #[tokio::test]
+    async fn reading_two_threads_before_the_next_sync_should_read_the_whole_room() {
+        read_two_threads(false).await;
+    }
+
+    #[tokio::test]
+    async fn a_thread_reopened_further_back_should_still_count_as_read_to_its_end() {
+        read_two_threads(true).await;
+    }
+
+    /// Reads thread `$root` and then another before the next sync, the first again at an older
+    /// reply in between when `reopened_further_back`; the room should be read whole.
+    async fn read_two_threads(reopened_further_back: bool) {
+        // A second thread, under the user's own message, with one reply from someone else.
+        let later = vec![
+            serde_json::json!({"type":"m.room.message","room_id":"!room:example.org","event_id":"$root2","sender":"@a:example.org","origin_server_ts":4,"content":{"msgtype":"m.text","body":"Mine"}}),
+            serde_json::json!({"type":"m.room.message","room_id":"!room:example.org","event_id":"$other","sender":"@b:example.org","origin_server_ts":5,"content":{"msgtype":"m.text","body":"Reply","m.relates_to":{"rel_type":"m.thread","event_id":"$root2"}}}),
+        ];
+        let (server, received) = later_server("$root", serde_json::json!({"ts": 1}), later);
+        let (account, room) = synced_room(&server).await;
+        // As a thread's read does: its receipt, then the room's catch-up with the reads sent.
+        let read = async |root: &str, read: &str| {
+            let (root, read) = (
+                matrix_sdk::ruma::EventId::parse(root).expect("root"),
+                matrix_sdk::ruma::EventId::parse(read).expect("read"),
+            );
+            let thread = matrix_sdk::ruma::events::receipt::ReceiptThread::Thread(root.clone());
+            room.send_single_receipt(ReceiptType::Read, thread, read.clone()).await.expect("thread receipt");
+            account.reads.note(room.room_id().as_str(), Some(root), read);
+            let reads = account.reads.of(room.room_id().as_str());
+            read_room_once_all_read(&room, &reads, ReceiptType::Read).await.expect("read room");
+        };
+        read("$root", "$reply2").await;
+        received.recv_timeout(Duration::from_secs(1)).expect("first thread's receipt");
+        assert!(received.recv_timeout(Duration::from_millis(300)).is_err(), "the other thread is unread");
+        if reopened_further_back {
+            read("$root", "$reply").await;
+            received.recv_timeout(Duration::from_secs(1)).expect("first thread's older receipt");
+            assert!(received.recv_timeout(Duration::from_millis(300)).is_err(), "the other thread is unread");
+        }
+        read("$root2", "$other").await;
+        received.recv_timeout(Duration::from_secs(1)).expect("second thread's receipt");
+        let receipt = received.recv_timeout(Duration::from_secs(1)).expect("room-wide receipt");
+        assert_eq!(body(&receipt), serde_json::json!({}));
+    }
+
+    #[tokio::test]
+    async fn reading_a_thread_should_leave_the_room_alone_while_its_main_timeline_is_unread() {
+        let (server, received) = read_thread_server("$elsewhere", 1);
+        let (_account, room) = synced_room(&server).await;
+        let read = matrix_sdk::ruma::event_id!("$reply2");
+        read_room_once_all_read(&room, &thread_read("$root", read), ReceiptType::Read).await.expect("read room");
+        assert!(received.recv_timeout(Duration::from_millis(300)).is_err(), "nothing sent");
     }
 
     fn start() -> (EngineHandle, std_mpsc::Receiver<Event>) {

@@ -160,9 +160,7 @@ fn newest_button(s: &State, p: &Palette) -> Option<El> {
         .child(text(label).font(font::BODY_STRONG).color(p.on_accent))
         .child(hide)
         .on_press(|s: &mut State, tx: &mut rune::Tx| s.jump_to_newest(tx));
-    // Under the day's divider stuck at the timeline's top.
-    let top = super::timeline::RULE_HEIGHT + 8.0;
-    Some(row().pin(Some(0.0), Some(top), Some(0.0), None).center().child(pill))
+    Some(row().pin(Some(0.0), Some(8.0), Some(0.0), None).center().child(pill))
 }
 
 /// The jump to newest button's key, and its cross's.

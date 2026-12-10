@@ -631,6 +631,7 @@ function general(): Message[] {
       replies: 3,
       latest: person(GRACE, 'Grace Hopper'),
       latest_at: report.timestamp_ms + 21 * 60_000,
+      unread: true,
     },
   };
 

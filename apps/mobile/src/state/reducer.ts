@@ -196,6 +196,67 @@ export function updateTimeline(
   }));
 }
 
+/** When the message `eventId` was sent, if `key`'s timeline shows it. */
+export function sentAt(
+  state: State,
+  account: AccountId,
+  key: TimelineKey,
+  eventId: string | null,
+): number | null {
+  const timeline = state.accounts.find((a) => a.summary.id === account)?.timelines[timelineId(key)];
+
+  const entry = timeline?.entries.find(
+    (e) => e.kind.type === 'Message' && e.kind.data.event_id === eventId,
+  );
+
+  return entry?.kind.type === 'Message' ? entry.kind.data.timestamp_ms : null;
+}
+
+/**
+ * The thread under `root` was read up to a message sent at `readAt`: its root's summary in the
+ * room's timeline stops showing an unread reply at once, rather than when the engine next
+ * converts the root, if that message is no older than the root's latest reply.
+ */
+export function threadRead(
+  state: State,
+  account: AccountId,
+  roomId: string,
+  root: string,
+  readAt: number,
+): State {
+  const room = { room_id: roomId, thread: null };
+
+  const timeline = state.accounts.find((a) => a.summary.id === account)?.timelines[
+    timelineId(room)
+  ];
+
+  const unread = timeline?.entries.some(
+    (e) =>
+      e.kind.type === 'Message' &&
+      e.kind.data.event_id === root &&
+      e.kind.data.thread?.unread === true &&
+      e.kind.data.thread.latest_at !== null &&
+      readAt >= e.kind.data.thread.latest_at,
+  );
+
+  if (!unread) return state;
+
+  return updateTimeline(state, account, room, (t) => ({
+    ...t,
+    entries: t.entries.map((e) =>
+      e.kind.type === 'Message' && e.kind.data.event_id === root && e.kind.data.thread
+        ? {
+            ...e,
+            kind: {
+              ...e.kind,
+              data: { ...e.kind.data, thread: { ...e.kind.data.thread, unread: false } },
+            },
+          }
+        : e,
+    ),
+  }));
+}
+
 function upsertSummary(state: State, summary: AccountSummary): State {
   const exists = state.accounts.some((a) => a.summary.id === summary.id);
 

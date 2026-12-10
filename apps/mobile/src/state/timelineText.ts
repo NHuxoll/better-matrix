@@ -74,6 +74,11 @@ export function lastReplyText(at: number, now: number): string {
   return t('thread.last_reply', { date: dateLabel(at, now), time });
 }
 
+/** When a thread's latest reply came, short: its time today, "Yesterday", or its date. */
+export function replyWhen(at: number, now: number): string {
+  return daysBefore(at, now) === 0 ? clockTime(at) : dateLabel(at, now);
+}
+
 /** A date divider's and the preview's "Today at 09:51"-style line. */
 export function sentAt(at: number, now: number): string {
   return `${dateLabel(at, now)} · ${clockTime(at)}`;

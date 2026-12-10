@@ -3,7 +3,7 @@
 // (every row, avatar and pill), and one subscription serves them all.
 
 import { createContext, type ReactNode, useContext, useMemo } from 'react';
-import { Platform, useColorScheme } from 'react-native';
+import { useColorScheme } from 'react-native';
 
 import { dark, light, type Palette } from '../theme/palette';
 import { useStore } from '../state/react';
@@ -41,9 +41,10 @@ export function InBubble({ children }: { children: ReactNode }) {
 }
 
 /**
- * The colour of a header's buttons and back arrow, as each platform draws them: iOS tints them
- * with the accent, Material draws its navigation arrow and actions in the text colour.
+ * The colour of a header's buttons and back arrow: the text colour on both platforms. Material
+ * draws its navigation arrow and actions so, and iOS 26 sets header buttons on glass, where an
+ * accent-tinted glyph reads as a stray blue icon.
  */
 export function headerTint(palette: Palette): string {
-  return Platform.OS === 'android' ? palette.text : palette.accent;
+  return palette.text;
 }

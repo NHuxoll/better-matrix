@@ -403,6 +403,7 @@ mod tests {
                 call: matrix_core::RoomCall::default(),
                 activity_ms: None,
                 latest_event_id: None,
+                latest_in_thread: false,
                 encrypted: false,
                 public: false,
                 can_rename: false,

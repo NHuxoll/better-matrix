@@ -169,48 +169,19 @@ describe('room actions', () => {
     expect([room.notifications, room.custom_notifications]).toEqual(['AllMessages', false]);
   });
 
-  it('marking a room read should open its main timeline, mark it and close it again', async () => {
+  it('marking a room read should read the whole room, threads included', () => {
+    const { store, sent } = setUp();
+    void markRoomRead(store, ADA, '!a');
+    expect(sent.map((s) => s.command)).toEqual([
+      { type: 'MarkRoomRead', data: { account: ADA, room_id: '!a' } },
+    ]);
+  });
+
+  it('a room read that failed should settle quietly', async () => {
     const { store, sent, finish } = setUp();
     const done = markRoomRead(store, ADA, '!a');
-    expect(ofType(sent, 'VisitRoom')).toEqual([]);
-    finish(sent.find((s) => s.command.type === 'OpenTimeline')!.request);
-    await settled();
-    expect(ofType(sent, 'MarkRead')[0]!.data).toMatchObject({
-      key: { room_id: '!a', thread: null },
-      event_id: null,
-      fully_read: true,
-    });
-    finish(sent.find((s) => s.command.type === 'MarkRead')!.request);
-    await done;
-    expect(sent.map((s) => s.command.type).slice(-1)).toEqual(['CloseTimeline']);
-  });
-
-  it('a room whose timeline did not open should not be marked', async () => {
-    const { store, sent, finish } = setUp();
-    const done = markRoomRead(store, ADA, '!a');
-    finish(sent.find((s) => s.command.type === 'OpenTimeline')!.request, 'store locked');
-    await done;
-    expect(ofType(sent, 'MarkRead')).toEqual([]);
-  });
-
-  it('a marked room whose timeline did not open should stay marked', async () => {
-    const { store, sent, finish, account } = setUp();
-    setUnread(store, ADA, '!a', true);
-    const done = markRoomRead(store, ADA, '!a');
-    finish(sent.find((s) => s.command.type === 'OpenTimeline')!.request, 'store locked');
-    await done;
-    expect(account().rooms.find((r) => r.room_id === '!a')!.marked_unread).toBe(true);
-  });
-
-  it('a marked room read through its timeline should lose the mark', async () => {
-    const { store, sent, finish, account } = setUp();
-    setUnread(store, ADA, '!a', true);
-    const done = markRoomRead(store, ADA, '!a');
-    finish(sent.find((s) => s.command.type === 'OpenTimeline')!.request);
-    await settled();
-    finish(sent.find((s) => s.command.type === 'MarkRead')!.request);
-    await done;
-    expect(account().rooms.find((r) => r.room_id === '!a')!.marked_unread).toBe(false);
+    finish(sent.find((s) => s.command.type === 'MarkRoomRead')!.request, 'offline');
+    await expect(done).resolves.toBeUndefined();
   });
 
   it('deleting a direct chat should also forget it', () => {

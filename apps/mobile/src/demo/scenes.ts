@@ -5,11 +5,14 @@
 // open, in order.
 
 import type { EngineEvent } from '@better-matrix/matrix-native/client';
+import type { TimelineDiff } from '@better-matrix/matrix-native/types';
 import type { Href } from 'expo-router';
 
 import { routes } from '../routes';
 import { setCallLayout, showCallChat } from '../state/actions/calls';
 import { setActive, setScope } from '../state/actions/core';
+import { updateTimeline } from '../state/reducer';
+import { timeline } from '../state/selectors';
 import { updateComposer } from '../state/composer';
 import { pathFromUri } from '../state/outgoing';
 import { pillAt, userPill } from '../state/pills';
@@ -87,6 +90,41 @@ export interface Scene {
 const NAME_RULE = { pattern: '^(\\S+)\\s+(\\S+)$', replacement: '$2, $1' };
 
 const general = (store: Store) => setScope(store, ADA, { space: WORK_SPACE });
+
+/** How long the paging scene waits before history starts arriving, and between its messages. */
+const PAGE_START_MS = 1500;
+
+const PAGE_STEP_MS = 90;
+
+/**
+ * The general room with only its newest messages, then its history arriving one message at a
+ * time, as the engine's diffs bring a page, and the page's end after them: history lands whole.
+ */
+const paging = (store: Store) => {
+  general(store);
+  const key = roomKey(GENERAL);
+  const entries = timeline(store.getState(), ADA, key).entries;
+  const older = entries.slice(0, -3).reverse();
+
+  const emit = (diffs: TimelineDiff[]) =>
+    store.engine.emit({ type: 'TimelineChanged', data: { account: ADA, key, diffs } });
+
+  emit([{ type: 'Reset', data: entries.slice(-3) }]);
+  store.update((s) =>
+    updateTimeline(s, ADA, key, (t) => ({ ...t, reachedStart: false, loadingOlder: true })),
+  );
+  older.forEach((entry, i) =>
+    setTimeout(() => emit([{ type: 'PushFront', data: entry }]), PAGE_START_MS + i * PAGE_STEP_MS),
+  );
+  setTimeout(
+    () =>
+      store.engine.emit({
+        type: 'HistoryLoaded',
+        data: { account: ADA, key, reached_start: true },
+      }),
+    PAGE_START_MS + older.length * PAGE_STEP_MS,
+  );
+};
 
 /** #general with `draft` in its composer, the caret at its end. */
 const drafting = (draft: string) => (store: Store) => {
@@ -211,6 +249,12 @@ export const scenes = {
   room: {
     about: 'The general room: replies, reactions, a poll, a thread, a link card',
     setup: general,
+    routes: [routes.room(ADA, GENERAL)],
+  },
+  'room-paging': {
+    about: 'The general room’s history arriving message by message: it lands whole',
+    settings: { messageLayout: 'bubbles' },
+    setup: paging,
     routes: [routes.room(ADA, GENERAL)],
   },
   'room-bubbles': {

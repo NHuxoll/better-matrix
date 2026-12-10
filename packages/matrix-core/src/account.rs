@@ -66,6 +66,37 @@ pub struct ClientIdentity {
     pub uri: Url,
 }
 
+/// A room's reads sent this run: each the timeline read along (a thread's root, `None` the main
+/// one) and the event read up to. All of them, as a later read may go to an older event (a thread
+/// reopened further back), and how far one went is the newest. The store holds a receipt only
+/// once sync brings it back.
+pub(crate) type Reads =
+    std::collections::HashSet<(Option<matrix_sdk::ruma::OwnedEventId>, matrix_sdk::ruma::OwnedEventId)>;
+
+/// The reads an account sent this run, by room. Cheap to clone; clones share them.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SentReads(Arc<Mutex<HashMap<String, Reads>>>);
+
+impl SentReads {
+    /// Notes that a timeline of `room_id` (a thread's root, `None` the main one) was read up to
+    /// `read`.
+    pub(crate) fn note(
+        &self,
+        room_id: &str,
+        along: Option<matrix_sdk::ruma::OwnedEventId>,
+        read: matrix_sdk::ruma::OwnedEventId,
+    ) {
+        if let Ok(mut reads) = self.0.lock() {
+            reads.entry(room_id.to_owned()).or_default().insert((along, read));
+        }
+    }
+
+    /// The reads of `room_id` sent this run.
+    pub(crate) fn of(&self, room_id: &str) -> Reads {
+        self.0.lock().ok().and_then(|reads| reads.get(room_id).cloned()).unwrap_or_default()
+    }
+}
+
 /// A signed-in account and the client that talks to its homeserver. Cheap to clone.
 #[derive(Clone, Debug)]
 pub struct Account {
@@ -110,6 +141,8 @@ pub struct Account {
     pub(crate) pack_edits: Arc<tokio::sync::Mutex<()>>,
     /// The rooms open timelines show, which the room list's sliding sync subscribes to.
     followed: Arc<Mutex<std::collections::HashSet<String>>>,
+    /// The reads sent this run, by room.
+    pub(crate) reads: SentReads,
     /// Held while the room list's subscriptions are updated (`Account::subscribe_followed`).
     subscribing: Arc<tokio::sync::Mutex<()>>,
     /// Call memberships in Element Call's matrix_2_0 mode, which the SDK doesn't keep.
@@ -499,6 +532,7 @@ impl Account {
             extra_state: Arc::default(),
             pack_edits: Arc::default(),
             followed: Arc::default(),
+            reads: SentReads::default(),
             subscribing: Arc::default(),
             sticky: crate::calls::StickyMembers::default(),
             organising: crate::drafts::DraftQueue::default(),
@@ -545,6 +579,7 @@ impl Account {
             extra_state: Arc::default(),
             pack_edits: Arc::default(),
             followed: Arc::default(),
+            reads: SentReads::default(),
             subscribing: Arc::default(),
             sticky: crate::calls::StickyMembers::default(),
             organising: crate::drafts::DraftQueue::default(),
@@ -708,6 +743,7 @@ impl Account {
             extra_state: Arc::default(),
             pack_edits: Arc::default(),
             followed: Arc::default(),
+            reads: SentReads::default(),
             subscribing: Arc::default(),
             sticky: crate::calls::StickyMembers::default(),
             organising: crate::drafts::DraftQueue::default(),
@@ -1818,6 +1854,7 @@ mod tests {
             extra_state: Arc::default(),
             pack_edits: Arc::default(),
             followed: Arc::default(),
+            reads: SentReads::default(),
             subscribing: Arc::default(),
             sticky: crate::calls::StickyMembers::default(),
             organising: crate::drafts::DraftQueue::default(),

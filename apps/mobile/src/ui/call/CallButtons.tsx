@@ -21,7 +21,7 @@ import { openWidget } from '../widgets/launch';
 import { font } from '../../theme/palette';
 import { IconButton } from '../components';
 import { Icon, type IconName } from '../icons';
-import { usePalette } from '../theme';
+import { headerTint, usePalette } from '../theme';
 import { headerCall } from './stage';
 import { useOpenStage } from './useOpenStage';
 
@@ -101,7 +101,7 @@ export function CallButtons({ account, roomId }: { account: AccountId; roomId: s
         icon="video"
         label={optionLabel(first)}
         hint={options.length > 1 ? t('mobile.widgets.video_more') : undefined}
-        color={palette.textMuted}
+        color={headerTint(palette)}
         onPress={() => run(first)}
         onLongPress={options.length > 1 ? chooseVideo : undefined}
       />
@@ -137,7 +137,7 @@ export function CallButtons({ account, roomId }: { account: AccountId; roomId: s
             testID="call-start"
             icon="call"
             label={t('call.start')}
-            color={palette.textMuted}
+            color={headerTint(palette)}
             onPress={() => call(false)}
           />
           {video}

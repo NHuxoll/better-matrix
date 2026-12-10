@@ -313,8 +313,13 @@ mod tests {
         let timeline = account.timeline(&crate::TimelineKey::room("!room:example.org")).await.unwrap();
         let (items, _) = timeline.subscribe().await;
         let me = account.user_id().unwrap();
-        let crate::TimelineDiff::Reset(entries) =
-            crate::timeline::diff(eyeball_im::VectorDiff::Reset { values: items }, &me, timeline.room()).await
+        let crate::TimelineDiff::Reset(entries) = crate::timeline::diff(
+            eyeball_im::VectorDiff::Reset { values: items },
+            &me,
+            timeline.room(),
+            &Default::default(),
+        )
+        .await
         else {
             panic!("timeline reset")
         };

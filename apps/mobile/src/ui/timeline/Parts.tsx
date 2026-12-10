@@ -20,7 +20,7 @@ import { react } from '../../state/actions/timeline';
 import { useAppStore, useStore } from '../../state/react';
 import { Lru } from '../../state/lru';
 import { previewKey } from '../../state/reducer';
-import { lastReplyText, quoteText, repliesText } from '../../state/timelineText';
+import { lastReplyText, quoteText, repliesText, replyWhen } from '../../state/timelineText';
 import { routes } from '../../routes';
 import { font } from '../../theme/palette';
 import { Avatar } from '../Avatar';
@@ -159,7 +159,61 @@ export const Reactions = memo(function Reactions({
   );
 });
 
-/** The latest replier's face, "3 replies" and "Last reply today at 09:51", opening the thread. */
+/** A thread link read out: the replies, when the latest came, and whether one is unread. */
+function threadLabel(thread: ThreadSummary, now: number): string {
+  return [
+    repliesText(thread.replies),
+    ...(thread.latest_at !== null ? [replyWhen(thread.latest_at, now)] : []),
+    ...(thread.unread ? [t('overview.unread')] : []),
+  ].join(', ');
+}
+
+/**
+ * A thread's link at the foot of a bubble, under a hairline: the thread icon (a dot while a reply
+ * is unread), "3 replies", when the latest came, and a chevron; opening the thread. Drawn inside
+ * the bubble, so its colours are the bubble's (`InBubble`).
+ */
+export function ThreadFooter({ root, thread }: { root: string; thread: ThreadSummary }) {
+  const now = useNow();
+  const palette = usePalette();
+  const { account, timelineKey } = useTimelineContext();
+
+  return (
+    <Pressable
+      testID={`thread-footer-${root}`}
+      onPress={() => router.push(routes.thread(account, timelineKey.room_id, root))}
+      accessibilityRole="button"
+      accessibilityLabel={threadLabel(thread, now)}
+      accessibilityHint={t('mobile.conversation.open_thread')}
+      style={[styles.footer, { borderTopColor: palette.divider }]}
+    >
+      {thread.unread ? (
+        <View
+          testID={`thread-unread-${root}`}
+          style={[styles.dot, { backgroundColor: palette.accent }]}
+        />
+      ) : (
+        <Icon name="thread" size={15} color={palette.textMuted} />
+      )}
+      <Text style={[font.section, { color: thread.unread ? palette.accent : palette.text }]}>
+        {repliesText(thread.replies)}
+      </Text>
+      {thread.latest_at !== null ? (
+        <Text style={[font.meta, styles.grow, { color: palette.textMuted }]} numberOfLines={1}>
+          {`· ${replyWhen(thread.latest_at, now)}`}
+        </Text>
+      ) : (
+        <View style={styles.grow} />
+      )}
+      <Icon name="chevronRight" size={14} color={palette.textMuted} />
+    </Pressable>
+  );
+}
+
+/**
+ * The latest replier's face, "3 replies" and "Last reply today at 09:51", opening the thread:
+ * under media and cards, which have no bubble to hold it. A dot leads while a reply is unread.
+ */
 export function ThreadLink({ root, thread }: { root: string; thread: ThreadSummary }) {
   const now = useNow();
   const palette = usePalette();
@@ -170,9 +224,11 @@ export function ThreadLink({ root, thread }: { root: string; thread: ThreadSumma
     <Pressable
       onPress={() => router.push(routes.thread(account, timelineKey.room_id, root))}
       accessibilityRole="button"
+      accessibilityLabel={threadLabel(thread, now)}
       accessibilityHint={t('mobile.conversation.open_thread')}
       style={[styles.thread, { alignSelf: side }]}
     >
+      {thread.unread ? <View style={[styles.dot, { backgroundColor: palette.accent }]} /> : null}
       {thread.latest ? (
         <Avatar
           account={account}
@@ -398,6 +454,16 @@ const styles = StyleSheet.create({
     paddingVertical: 3,
   },
   shrink: { flexShrink: 1 },
+  grow: { flexGrow: 1, flexShrink: 1 },
+  footer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 2,
+    paddingTop: 7,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  dot: { width: 7, height: 7, borderRadius: 3.5 },
   card: {
     marginTop: 4,
     maxWidth: 460,

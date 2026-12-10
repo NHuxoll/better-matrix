@@ -153,9 +153,9 @@ Date: 2026-11-16
   its type scale and identity colours; icons are SF Symbols on iOS and Material Symbols on
   Android through one name table (`src/ui/icons.tsx`) mirroring the desktop's icon set.
 - **Each platform's own conventions,** decided in the shared components so screens don't branch:
-  - _Headers:_ iOS tints buttons and the back chevron with the accent; Android draws the
-    Material back arrow and actions in the text colour (`headerTint`), and titles sit at the
-    start. A modal leaves by Cancel (or Done, at the right) on iOS and by a close icon at the left
+  - _Headers:_ buttons and the back arrow are drawn in the text colour on both platforms
+    (`headerTint`): iOS 26 sets them on glass, where an accent glyph reads as a stray blue icon.
+    Android's titles sit at the start. A modal leaves by Cancel (or Done, at the right) on iOS and by a close icon at the left
     on Android (`ui/HeaderButtons`).
   - _Lists:_ iOS's inset grouped sections (an upper-case caption over a rounded card), a
     disclosure chevron on rows that open something, a checkmark on the chosen row; Android's
@@ -702,7 +702,18 @@ Date: 2026-11-16
   the timeline also asks for the page before by itself while nothing draws or the topmost row on
   screen (found by its key, or at its last reported place when the SDK replaced it, as a date
   divider; the loading and failure rows aside) is one of the plan's first three (`wantsOlder`),
-  until a page moves the start off screen or history begins. Room info
+  until a page moves the start off screen or history begins. History lands whole: while a
+  timeline opens every change is held, and a change that leaves the newest drawn row as it was
+  (older history arriving, which may join the top group of events, or a change further up) is
+  held until the pages stop arriving and a moment passes (`useLandedRows`, `bringsHistory`), so
+  a page appears in one frame instead of row by row; a change reaching the newest row (a new
+  message, an edit of it) draws at once, with whatever was held. An engine reset or update keeps
+  the entries it leaves as they were as the same objects (`applyDiffs`), so a snapshot that
+  only adds history is held too. What is
+  held isn't on screen: a linked message is looked for once it lands, and read receipts wait
+  for the newest message to be drawn. The page's spinner floats over the list's top as a pill rather than being its first row:
+  FlashList holds its first visible row in place as rows land above it, and a loading row there
+  would be that row, so the history pushed the view down before it settled. Room info
   opens the room log (`app/room-log.tsx`, pushed): every
   room event of the room's main timeline, newest first, without what ignored people did
   (`roomLogOf`), each with the sender's picture, the timeline's sentence and its date and time.

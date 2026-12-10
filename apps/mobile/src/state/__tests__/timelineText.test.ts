@@ -8,6 +8,7 @@ import {
   inlineName,
   lastReplyText,
   quoteText,
+  replyWhen,
   roomEventText,
   typingText,
 } from '../timelineText';
@@ -41,6 +42,14 @@ describe('dates and times', () => {
     expect(lastReplyText(at(2025, 11, 13, 9, 51), at(2025, 11, 13, 10))).toBe(
       'Last reply today at 09:51',
     );
+  });
+
+  it('should give a thread reply from today its time alone', () => {
+    expect(replyWhen(at(2025, 11, 13, 9, 51), at(2025, 11, 13, 10))).toBe('09:51');
+  });
+
+  it('should give a thread reply from yesterday its day', () => {
+    expect(replyWhen(at(2025, 11, 12, 9, 51), at(2025, 11, 13, 10))).toBe('Yesterday');
   });
 });
 

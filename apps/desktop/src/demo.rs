@@ -1019,6 +1019,7 @@ fn room(id: &str, name: &str, topic: Option<&str>, unread: u64, mentions: u64) -
         call: matrix_core::RoomCall { via: Some(matrix_core::CallVia::Rtc), ..matrix_core::RoomCall::default() },
         activity_ms: None,
         latest_event_id: None,
+        latest_in_thread: false,
         encrypted: true,
         public: false,
         can_rename: true,
@@ -1186,6 +1187,7 @@ fn work() -> Fixture {
         replies: 3,
         latest: Some(Person { id: "@grace:example.org".into(), name: "Grace Hopper".into(), avatar: None }),
         latest_at: general[5].timestamp_ms.checked_add(21 * 60_000),
+        unread: true,
     });
     let root = general[5].clone();
     let thread = messages(vec![

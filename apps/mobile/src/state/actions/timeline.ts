@@ -27,29 +27,6 @@ export function retainTimeline(store: Store, account: AccountId, key: TimelineKe
   if (count === 0) openTimeline(store, account, key);
 }
 
-/**
- * Resolves once the timeline isn't opening any more: true when it is open, false when it didn't
- * open.
- */
-export function untilOpened(store: Store, account: AccountId, key: TimelineKey): Promise<boolean> {
-  return new Promise((resolve) => {
-    const settled = () => {
-      const now = timelineOf(store.getState(), account, key);
-
-      if (now.opening) return false;
-      resolve(!now.openFailed);
-
-      return true;
-    };
-
-    if (settled()) return;
-
-    const stop = store.subscribe(() => {
-      if (settled()) stop();
-    });
-  });
-}
-
 /** A screen stops showing a timeline: the last one closes it. */
 export function releaseTimeline(store: Store, account: AccountId, key: TimelineKey): void {
   const counts = shown.get(store);

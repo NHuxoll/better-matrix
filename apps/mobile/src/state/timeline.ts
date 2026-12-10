@@ -22,6 +22,21 @@ export function threadKey(roomId: string, root: string): TimelineKey {
   return { room_id: roomId, thread: root };
 }
 
+/**
+ * `entry`, or `was` while `entry` leaves it as it was: what a diff leaves stays the same object,
+ * so a snapshot that only adds history doesn't look like a change to every row.
+ */
+function kept(was: TimelineEntry | undefined, entry: TimelineEntry): TimelineEntry {
+  return was && was.id === entry.id && JSON.stringify(was) === JSON.stringify(entry) ? was : entry;
+}
+
+/** `entries` reset to `data`, keeping each entry the reset leaves as it was. */
+function reset(entries: readonly TimelineEntry[], data: readonly TimelineEntry[]): TimelineEntry[] {
+  const before = new Map(entries.map((e) => [e.id, e]));
+
+  return data.map((e) => kept(before.get(e.id), e));
+}
+
 /** `entries` after `diffs`, as a new array; `entries` is left as it was. */
 export function applyDiffs(
   entries: readonly TimelineEntry[],
@@ -32,7 +47,7 @@ export function applyDiffs(
   for (const diff of diffs) {
     switch (diff.type) {
       case 'Reset':
-        next = diff.data.slice();
+        next = reset(next, diff.data);
         break;
       case 'Append':
         next.push(...diff.data);
@@ -56,7 +71,7 @@ export function applyDiffs(
         next.splice(diff.data.index, 0, diff.data.entry);
         break;
       case 'Set':
-        next[diff.data.index] = diff.data.entry;
+        next[diff.data.index] = kept(next[diff.data.index], diff.data.entry);
         break;
       case 'Remove':
         next.splice(diff.data.index, 1);
